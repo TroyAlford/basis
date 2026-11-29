@@ -193,7 +193,7 @@ describe('codegen', () => {
     expect(types).toContain('export interface Note extends Entity')
     expect(types).toContain('export interface Reference')
     expect(types).toContain('readonly owner: Reference | null')
-    expect(types).toContain('export type $BasisMutationNote = Note & $BasisMutationRecord')
+    expect(types).toContain('export type $BasisEntityMutationNote = Note & $BasisMutationRecord')
     expect(types).toContain('export interface $BasisRelationshipMembership extends $BasisMutationRecord')
     expect(types).toContain('readonly role: string,')
     expect(types).toContain('interface MutationTargets')
@@ -454,6 +454,7 @@ readonly entity: $BasisEntities.OnlyChild,
         { fields: [], name: 'FooMutationRecord' },
         { fields: [], name: 'MutationRecord' },
         { fields: [], name: 'CollectionMutationTarget' },
+        { fields: [], name: 'Record' },
       ],
       relationships: [{
         between: [
@@ -471,9 +472,12 @@ readonly entity: $BasisEntities.OnlyChild,
     expect(types).toContain('export interface FooMutationRecord extends Entity')
     expect(types).toContain('export interface MutationRecord extends Entity')
     expect(types).toContain('export interface CollectionMutationTarget extends Entity')
+    expect(types).toContain('export interface Record extends Entity')
     expect(types).toContain('export interface Reference {')
     expect(types).toContain('export interface Entity extends Reference')
-    expect(types).toContain('export type $BasisMutationFoo = Foo & $BasisMutationRecord')
+    expect(types).toContain('export type $BasisEntityMutationFoo = Foo & $BasisMutationRecord')
+    expect(types).toContain('export type $BasisEntityMutationRecord = Record & $BasisMutationRecord')
+    expect(types).not.toContain('export type $BasisMutationRecord = Record')
     expect(types).toContain('export interface $BasisRelationshipEntities extends $BasisMutationRecord')
     expect(types).not.toContain('export type FooCreate =')
     expect(types).not.toContain('export type FooUpdate =')

@@ -153,7 +153,7 @@ function collectionItemType(
  * @returns Generated type name.
  */
 function mutationRecordName(entity: Pick<EntityDefinition, 'name'>): string {
-  return `$BasisMutation${entity.name}`
+  return `$BasisEntityMutation${entity.name}`
 }
 
 /**
