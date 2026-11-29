@@ -173,6 +173,35 @@ type NavigableRecord = MutationRecord & Readonly<Record<
   CollectionMutationTarget
 >>
 
+const endpointReadGraph = new Graph({
+  entities: [
+    {
+      fields: [
+        { field: 'email', type: 'String' },
+        { field: 'visible', type: 'Boolean' },
+      ],
+      name: 'User',
+      security: {
+        [Action.Read]: { where: 'visible = true' },
+      },
+    },
+    {
+      fields: [{ field: 'title', type: 'String' }],
+      name: 'Project',
+      security: publicActions,
+    },
+  ],
+  relationships: [{
+    between: [
+      { field: 'project', inverse: 'members', target: 'Project' },
+      { field: 'user', inverse: 'projects', target: 'User' },
+    ],
+    fields: [{ default: 'member', field: 'role', type: 'String' }],
+    name: 'Membership',
+    security: publicActions,
+  }],
+})
+
 /** One collection envelope. */
 interface Envelope<T> {
   readonly $matched: number,
@@ -701,8 +730,68 @@ describe('Graph relationship and collection mutations', () => {
           edited: 1,
           record: { project: upsert.id, role: 'owner', user: ada.id },
         })
+
+        const invalid = await failure(() => sql.delete('Membership', {
+          field: 'user.missing',
+          operator: Operator.Comparison.Equal,
+          value: 'missing',
+        }))
+        expect(invalid.code).toBe('filter')
       })
     }, { graph })
+  })
+
+  test('restricts endpoint predicates to read-visible target records', async () => {
+    const projectId = randomUUID()
+    const visibleUser = randomUUID()
+    const hiddenUser = randomUUID()
+    await withDatabase('relationship-endpoint-read-authorization', null, async database => {
+      await database.tx(async sql => {
+        expect(await sql.delete('Membership', {
+          field: 'user.email',
+          operator: Operator.Comparison.Equal,
+          value: 'hidden@example.com',
+        })).toEqual({ deleted: 0 })
+        expect(await sql.delete('Membership', {
+          field: 'user.email',
+          operator: Operator.Comparison.Equal,
+          value: 'visible@example.com',
+        })).toEqual({ deleted: 1 })
+        const [remaining] = await sql<{ readonly count: number }[]>`
+          SELECT COUNT(*)::INT AS count
+          FROM "Membership"
+          WHERE "user.id" = ${hiddenUser}
+        `
+        expect(remaining?.count).toBe(1)
+      })
+    }, {
+      graph: endpointReadGraph,
+      setup: async owner => {
+        await owner.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES
+            (${projectId}, 'Project', 'Project'),
+            (${visibleUser}, 'Visible', 'User'),
+            (${hiddenUser}, 'Hidden', 'User')
+        `
+        await owner.sql`
+          INSERT INTO "Project" ("id", "title")
+          VALUES (${projectId}, 'Project')
+        `
+        await owner.sql`
+          INSERT INTO "User" ("id", "email", "visible")
+          VALUES
+            (${visibleUser}, 'visible@example.com', TRUE),
+            (${hiddenUser}, 'hidden@example.com', FALSE)
+        `
+        await owner.sql`
+          INSERT INTO "Membership" ("project.id", "user.id", "role")
+          VALUES
+            (${projectId}, ${visibleUser}, 'member'),
+            (${projectId}, ${hiddenUser}, 'member')
+        `
+      },
+    })
   })
 
   test('applies relationship validation, invalid references, and transaction-bound targets', async () => {
@@ -776,6 +865,15 @@ describe('Graph relationship and collection mutations', () => {
           { role: 'fixed', user: identify(fixed) },
           { role: 'removable', user: identify(removableB) },
         )
+        expect(await sql.delete('Membership', {
+          field: 'user.email',
+          operator: Operator.Comparison.Equal,
+          value: 'fixed@example.com',
+        })).toEqual({ deleted: 0 })
+        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+          fields: ['memberships.user'],
+          where: { id: projectId },
+        })).toMatchObject([{ memberships: { $matched: 3, $total: 3 } }])
         expect(await sql.delete('Membership', {
           field: 'user.email',
           operator: Operator.Comparison.Equal,

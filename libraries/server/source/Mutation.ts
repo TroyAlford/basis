@@ -1831,12 +1831,17 @@ async function selectRelationshipMatches(
   filter: MutationFilter,
   scope?: ScopeCondition,
 ): Promise<readonly SelectedRelationship[]> {
-  const compiled = compileRelationshipMutationQuery(
-    options.entities,
-    relationship,
-    filter,
-    scope,
-  )
+  let compiled: ReturnType<typeof compileRelationshipMutationQuery>
+  try {
+    compiled = compileRelationshipMutationQuery(
+      options.entities,
+      relationship,
+      filter,
+      scope,
+    )
+  } catch (error) {
+    throw filterFailure(error)
+  }
   try {
     const rows = await options.sql.unsafe<Record<string, unknown>[]>(compiled.sql, [...compiled.values])
     return rows.map(row => ({
