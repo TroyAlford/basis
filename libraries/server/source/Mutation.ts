@@ -1786,6 +1786,7 @@ async function applyRelationshipChanges(
     const column = field.type === FieldType.Entity ? field.column : name
     return `${quote(column)} = ${bindValue(value, field, assignmentBindings)}`
   })
+  if (matches.length === 0) return []
   if (assignments.length === 0) {
     return [...matches]
   }

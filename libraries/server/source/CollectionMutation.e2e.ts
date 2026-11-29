@@ -949,4 +949,54 @@ describe('Graph relationship and collection mutations', () => {
       },
     })
   })
+
+  test('returns zero when an entire relationship update population is unauthorized', async () => {
+    const actor = randomUUID()
+    const projectId = randomUUID()
+    const userA = randomUUID()
+    const userB = randomUUID()
+    await withDatabase('collection-unauthorized-update', actor, async database => {
+      expect(await database.edit('Membership', { project: projectId }, { role: 'viewer' }))
+        .toEqual({ edited: 0 })
+
+      await database.tx(async sql => {
+        const edited = await sql.edit('Project', { id: projectId }, { title: 'Unauthorized' })
+        const memberships = (edited.record as NavigableRecord | undefined)?.memberships
+        if (memberships === undefined) throw new Error('Project record lost its memberships')
+        expect(await memberships.edit({}, { role: 'viewer' })).toMatchObject({
+          $matched: 0,
+          items: [],
+        })
+      })
+    }, {
+      graph: restrictedGraph,
+      setup: async owner => {
+        await owner.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES
+            (${actor}, 'Viewer', 'User'),
+            (${projectId}, 'Unauthorized', 'Project'),
+            (${userA}, 'A', 'User'),
+            (${userB}, 'B', 'User')
+        `
+        await owner.sql`
+          INSERT INTO "User" ("id", "email")
+          VALUES
+            (${actor}, 'viewer@example.com'),
+            (${userA}, 'a@example.com'),
+            (${userB}, 'b@example.com')
+        `
+        await owner.sql`
+          INSERT INTO "Project" ("id", "title")
+          VALUES (${projectId}, 'Unauthorized')
+        `
+        await owner.sql`
+          INSERT INTO "Membership" ("project.id", "user.id", "role")
+          VALUES
+            (${projectId}, ${userA}, 'member'),
+            (${projectId}, ${userB}, 'member')
+        `
+      },
+    })
+  })
 })
