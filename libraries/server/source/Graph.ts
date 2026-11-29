@@ -1195,7 +1195,7 @@ export class Graph {
     nextPolicyFieldAlias: () => string,
     suffix: string,
   ): CollectionScope {
-    const record = collection.kind === 'explicit' && collection.targetEndpoint === undefined
+    const record = collection.persistence.kind === 'record'
     const target = this.#collectionTarget(collection)
     const relationshipAlias = `__policy_${suffix}_rel`
     const targetAlias = `__policy_${suffix}_target`
@@ -1219,7 +1219,7 @@ export class Graph {
       true,
       nextPolicyFieldAlias,
     )
-    const recordIdentities = record
+    const recordIdentities = record && 'relationship' in collection
       ? new Set(collection.relationship.between.map(endpoint => endpoint.field))
       : new Set<string>()
     const expressions = new Map<string, string>()

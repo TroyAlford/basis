@@ -116,6 +116,31 @@ const graph = new Graph({
   }],
 })
 
+const inverseShadowGraph = new Graph({
+  entities: [{
+    fields: [
+      { field: 'title', type: 'String' },
+      { field: 'parent', nullable: true, target: 'Parent', type: 'Entity' },
+      {
+        cardinality: 'Many',
+        field: 'children',
+        inverse: 'parent',
+        target: 'Child',
+        type: 'Inverse',
+      },
+    ],
+    name: 'Parent',
+    security: publicActions,
+  }, {
+    fields: [
+      { field: 'title', type: 'String' },
+      { field: 'parent', inverse: 'children', nullable: true, target: 'Parent', type: 'Entity' },
+    ],
+    name: 'Child',
+    security: publicActions,
+  }],
+})
+
 const restrictedGraph = new Graph({
   entities: [
     { fields: [{ field: 'email', type: 'String' }], name: 'User', security: publicActions },
@@ -1129,5 +1154,292 @@ describe('Graph relationship and collection mutations', () => {
         `
       },
     })
+  })
+
+  test('rolls back the complete operation when an authorized row fails to write', async () => {
+    await withDatabase('relationship-partial-write', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Partial', title: 'Partial' })
+        const keep = await sql.create('User', { email: 'keep@example.com', name: 'Keep' })
+        const skip = await sql.create('User', { email: 'skip@example.com', name: 'Skip' })
+        await sql.create('Membership', [
+          { project: project.id, role: 'keep', user: keep.id },
+          { project: project.id, role: 'skip', user: skip.id },
+        ])
+        const failed = await failure(() => sql.edit(
+          'Membership',
+          { project: project.id },
+          { role: 'viewer' },
+        ))
+        expect(failed.code).toBe('authorization')
+        expect(failed.message).toContain('not authorized for update')
+        const [row] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: ['memberships.role', 'memberships.user'],
+          where: { id: project.id },
+        })
+        expect(row?.memberships.items).toEqual(expect.arrayContaining([
+          { role: 'keep', user: keep.id },
+          { role: 'skip', user: skip.id },
+        ]))
+        expect(row?.memberships.items.every(item => item.role !== 'viewer')).toBe(true)
+      })
+    }, {
+      graph,
+      setup: async setup => {
+        await setup.sql.unsafe(`
+          CREATE FUNCTION "basis_skip_membership_update"() RETURNS trigger AS $$
+          BEGIN
+            IF OLD."role" = 'skip' AND NEW."role" = 'viewer' THEN RETURN NULL; END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql
+        `).simple()
+        await setup.sql.unsafe(`
+          CREATE TRIGGER "basis_skip_membership_update"
+          BEFORE UPDATE ON "Membership"
+          FOR EACH ROW EXECUTE FUNCTION "basis_skip_membership_update"()
+        `).simple()
+      },
+    })
+  })
+
+  test('rejects unknown relationship fields without creating projected entities', async () => {
+    await withDatabase('collection-unknown-fields', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const image = await sql.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
+        const before = await sql.query('Asset', { fields: ['id'], limit: null })
+        const unknown = await failure(() => project.assets.add({
+          asset: image.id,
+          surprise: 'unknown',
+        }))
+        expect(unknown).toMatchObject({ code: 'validation' })
+        expect(unknown.message).toContain('Unknown field "surprise"')
+        const nested = await failure(() => project.assets.add({
+          name: 'Nested',
+          title: 'Nested',
+          url: 'nested.png',
+        }))
+        expect(nested).toMatchObject({ code: 'validation' })
+        expect(await sql.query('Asset', { fields: ['id'], limit: null })).toEqual(before)
+        expect(await project.assets.edit({}, {})).toMatchObject({ $matched: 0, $total: 0 })
+      })
+    }, { graph })
+  })
+
+  test('keeps collection-relative and direct relationship creation equivalent', async () => {
+    await withDatabase('collection-direct-equivalence', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const ada = await sql.create('User', { email: 'equiv-ada@example.com', name: 'Ada' })
+        const grace = await sql.create('User', { email: 'equiv-grace@example.com', name: 'Grace' })
+        expect(await project.members.add({ role: 'owner', user: ada.id })).toMatchObject({
+          $matched: 1,
+          $total: 1,
+        })
+        expect(await sql.create('Membership', {
+          project: project.id,
+          role: 'owner',
+          user: grace.id,
+        })).toMatchObject({ project: project.id, role: 'owner', user: grace.id })
+        expect(await project.memberships.edit({}, {})).toMatchObject({
+          $matched: 2,
+          $total: 2,
+          items: expect.arrayContaining([
+            { project: project.id, role: 'owner', user: ada.id },
+            { project: project.id, role: 'owner', user: grace.id },
+          ]),
+        })
+        const relativeUnknown = await failure(() => project.members.add({
+          bogus: 'relative',
+          role: 'member',
+          user: ada.id,
+        }))
+        expect(relativeUnknown).toMatchObject({ code: 'validation' })
+        const directUnknown = await failure(() => sql.create('Membership', {
+          bogus: 'direct',
+          project: project.id,
+          role: 'member',
+          user: grace.id,
+        }))
+        expect(directUnknown).toMatchObject({ code: 'validation' })
+        expect(await project.memberships.edit({}, {})).toMatchObject({ $matched: 2, $total: 2 })
+      })
+    }, { graph })
+  })
+
+  test('aligns query and mutation scoping across collection kinds', async () => {
+    await withDatabase('collection-scope-agreement', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const users = [
+          await sql.create('User', { email: 'scope-a@example.com', name: 'Scope A' }),
+          await sql.create('User', { email: 'scope-b@example.com', name: 'Scope B' }),
+          await sql.create('User', { email: 'scope-c@example.com', name: 'Scope C' }),
+        ]
+        await project.members.add(
+          { role: 'member', user: users[0]?.id },
+          { role: 'locked', user: users[1]?.id },
+          { role: 'member', user: users[2]?.id },
+        )
+        const image = await sql.create('ImageAsset', {
+          name: 'Scope image',
+          title: 'Scope image',
+          url: 'scope.png',
+        })
+        await project.assets.add(image)
+        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
+        await parent.children.add(
+          { name: 'Child A', title: 'Child A' },
+          { name: 'Child B', title: 'Child B' },
+        )
+
+        const [projectQuery] = await sql.query<{
+          readonly assets: Envelope<{ readonly id: string, readonly title: string }>,
+          readonly editableMemberships: Envelope<MembershipItem>,
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: [
+            'assets{$limit:null}',
+            'assets.title',
+            'editableMemberships.role',
+            'editableMemberships.user',
+            'memberships.role',
+            'memberships.user',
+          ],
+          where: { id: project.id },
+        })
+        const allMemberships = await project.memberships.edit({}, {})
+        const editableMemberships = await project.editableMemberships.edit({}, {})
+        const projectMembers = (projectQuery?.memberships.items ?? [])
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => String(left.user).localeCompare(String(right.user)))
+        const editedMembers = allMemberships.items
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => String(left.user).localeCompare(String(right.user)))
+        expect(allMemberships.$matched).toBe(projectQuery?.memberships.$matched)
+        expect(editedMembers).toEqual(projectMembers)
+        const projectEditable = (projectQuery?.editableMemberships.items ?? [])
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => String(left.user).localeCompare(String(right.user)))
+        const editedEditable = editableMemberships.items
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => String(left.user).localeCompare(String(right.user)))
+        expect(editableMemberships.$matched).toBe(projectQuery?.editableMemberships.$matched)
+        expect(editedEditable).toEqual(projectEditable)
+        expect(editableMemberships.items.every(item => item.role !== 'locked')).toBe(true)
+        const projectedAssets = await project.assets.edit({}, {})
+        expect(projectedAssets.$matched).toBe(projectQuery?.assets.$matched)
+        expect(projectedAssets.items.map(item => String(item.asset)).sort())
+          .toEqual((projectQuery?.assets.items ?? []).map(item => item.id).sort())
+
+        const [parentQuery] = await sql.query<{
+          readonly children: Envelope<{ readonly title: string }>,
+        }>('Parent', {
+          fields: ['children.title'],
+          where: { id: parent.id },
+        })
+        const children = await parent.children.edit({}, {})
+        const queriedTitles = (parentQuery?.children.items ?? [])
+          .map(item => item.title)
+          .sort()
+        const editedTitles = children.items.map(item => String(item.title)).sort()
+        expect(children.$matched).toBe(parentQuery?.children.$matched)
+        expect(editedTitles).toEqual(queriedTitles)
+      })
+    }, { graph })
+  })
+
+  test('uses the declared inverse reference when the owner has a same-named field', async () => {
+    await withDatabase('inverse-shadow-reference', null, async database => {
+      await database.tx(async sql => {
+        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
+        const shadow = await sql.create('Parent', { name: 'Shadow', title: 'Shadow' })
+        expect(await sql.edit('Parent', { id: parent.id }, { parent: shadow.id }))
+          .toMatchObject({ edited: 1 })
+        expect(await parent.children.add({ name: 'Child', title: 'Child' })).toMatchObject({
+          $matched: 1,
+          items: [{ parent: { id: parent.id }, title: 'Child' }],
+        })
+        expect(await parent.children.edit({}, {})).toMatchObject({
+          $matched: 1,
+          items: [{ parent: { id: parent.id }, title: 'Child' }],
+        })
+      })
+    }, { graph: inverseShadowGraph })
+  })
+
+  test('resolves compatible records and rejects incompatible references consistently', async () => {
+    await withDatabase('record-identity-resolution', null, async database => {
+      await database.tx(async sql => {
+        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
+        const other = await sql.create('Parent', { name: 'Other', title: 'Other' }) as NavigableRecord
+        const user = await sql.create('User', { email: 'record@example.com', name: 'Record' })
+        const child = await sql.create('Child', { name: 'Child', parent: other.id, title: 'Child' })
+        expect(await parent.children.add(child)).toMatchObject({
+          $matched: 1,
+          items: [{ id: child.id, parent: { id: parent.id }, title: 'Child' }],
+        })
+        const incompatibleAssociation = await failure(() => parent.children.add(user))
+        expect(incompatibleAssociation).toMatchObject({ code: 'validation' })
+        const incompatibleReference = await failure(() => sql.create('Child', {
+          name: 'Invalid',
+          parent: user,
+          title: 'Invalid',
+        }))
+        expect(incompatibleReference).toMatchObject({ code: 'validation' })
+        expect(incompatibleReference.path).toBe('/values/parent')
+        expect(await sql.create('Child', {
+          name: 'Compatible',
+          parent,
+          title: 'Compatible',
+        })).toMatchObject({ parent: { id: parent.id } })
+        expect(await parent.children.remove(child))
+          .toMatchObject({ $matched: 1, items: [{ parent: { id: parent.id }, title: 'Child' }] })
+        const second = await sql.create('Child', {
+          name: 'Second',
+          parent: parent.id,
+          title: 'Second',
+        })
+        expect(await parent.children.remove(second.id)).toMatchObject({ $matched: 1 })
+      })
+    }, { graph })
+  })
+
+  test('keeps large scalar and composite keyed populations set-based', async () => {
+    await withDatabase('large-keyed-populations', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Large', title: 'Large' })
+        const userIds = Array.from({ length: 1_000 }, (_value, index) => (
+          `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+        ))
+        expect(await sql.create('User', userIds.map((id, index) => ({
+          email: `large-${index}@example.com`,
+          id,
+          name: `Large ${index}`,
+        })))).toEqual({ created: 1_000 })
+        const created = await sql.create('Membership', userIds.map(user => ({
+          project: project.id,
+          role: 'member',
+          user,
+        })))
+        expect(created).toEqual({ created: 1_000 })
+        expect(await sql.edit('Membership', { project: project.id }, { role: 'viewer' }))
+          .toMatchObject({ edited: 1_000 })
+        const [row] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: ['memberships{$limit:null}'],
+          where: { id: project.id },
+        })
+        expect(row?.memberships).toMatchObject({ $matched: 1_000, $total: 1_000 })
+        expect(row?.memberships.items.every(item => item.role === 'viewer')).toBe(true)
+        expect(await sql.delete('Membership', { project: randomUUID() })).toEqual({ deleted: 0 })
+        expect(await sql.delete('Membership', { project: project.id })).toEqual({ deleted: 1_000 })
+        expect(await sql.delete('Membership', { project: project.id })).toEqual({ deleted: 0 })
+      })
+    }, { graph })
   })
 })

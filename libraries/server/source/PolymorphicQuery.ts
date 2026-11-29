@@ -1,7 +1,7 @@
 import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
 import type { AssociationDefinition, DerivedCollectionDefinition, DerivedSingularDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, QueryFieldDefinition, RelationshipDefinition, RelationshipEndpointDefinition } from './EntityDefinitions'
-import { Constraint, FieldType, identityDefinition, logicalFieldContract, relationshipView } from './EntityDefinitions'
+import { Constraint, FieldType, identityDefinition, logicalFieldContract, relationshipRecordFields, relationshipView } from './EntityDefinitions'
 import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant, ResolvedPredicatePath } from './PathResolution'
 import { resolvePredicatePath } from './PathResolution'
@@ -1273,11 +1273,7 @@ class QueryProjection {
     }
     const sourceSql = typeof parentSource === 'string' ? parentSource : parentSource.sql
     const collection = plan.collection
-    const owner = collection.kind === 'relationship'
-      ? collection.endpoint
-      : collection.kind === 'explicit'
-        ? collection.ownerEndpoint.field
-        : collection.reference.name
+    const owner = collection.persistence.ownerField
     const key = `${sourceSql}\u0000${relationship.name}\u0000${owner}\u0000` +
       `${plan.predicate?.sql ?? ''}`
     const cached = this.#shared.sources.get(key)
@@ -3053,8 +3049,9 @@ class QueryProjection {
     if (collection.kind !== 'explicit') return true
     const relationship = collection.relationship
     if (relationship.between.length === 2) return true
-    const target = collection.targetEndpoint
-    if (!target) return false
+    const persistence = collection.persistence
+    if (persistence.kind !== 'relationship') return false
+    const target = persistence.remote
     return relationship.constraints.some(constraint => (
       constraint.type === Constraint.Structural
       && constraint.fields.length === 2
@@ -4824,14 +4821,7 @@ function parseCollectionOrder(
  * @returns A synthetic entity view over the relationship row.
  */
 function recordProjectionView(relationship: RelationshipDefinition): EntityDefinition {
-  const fields: EffectiveFieldDefinition[] = [
-    ...relationship.between.map(endpoint => ({
-      name: endpoint.field,
-      owner: relationship.name,
-      type: FieldType.ID as const,
-    })),
-    ...relationship.fields.map(field => ({ ...field, owner: relationship.name })),
-  ]
+  const fields = relationshipRecordFields(relationship).map(field => field.projection)
   return {
     abstract: false,
     collections: [],
@@ -4862,12 +4852,9 @@ function recordColumn(
   if (relationship === undefined || alias === undefined) {
     throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
   }
-  const endpoint = relationship.between.find(candidate => candidate.field === name)
-  if (endpoint !== undefined) return `${quote(alias)}.${quote(`${endpoint.field}.id`)}`
-  if (!relationship.fields.some(field => field.name === name)) {
-    throw new Error(`Unknown collection record field "${name}"`)
-  }
-  return `${quote(alias)}.${quote(name)}`
+  const field = relationshipRecordFields(relationship).find(candidate => candidate.name === name)
+  if (field === undefined) throw new Error(`Unknown collection record field "${name}"`)
+  return `${quote(alias)}.${quote(field.column)}`
 }
 
 /**
@@ -4884,10 +4871,7 @@ function recordFields(
   if (relationship === undefined) {
     throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
   }
-  const available = [
-    ...relationship.between.map(endpoint => endpoint.field),
-    ...relationship.fields.map(field => field.name),
-  ]
+  const available = relationshipRecordFields(relationship).map(field => field.name)
   if (requested.size === 0) return available
   const fields: string[] = []
   for (const name of requested) {
@@ -4926,7 +4910,7 @@ function relationshipProperty(
   path: string,
 ): QueryFieldDefinition | undefined {
   if (collection.kind === 'inverse') return undefined
-  if (collection.kind === 'explicit' && collection.targetEndpoint === undefined) return undefined
+  if (collection.persistence.kind === 'record') return undefined
   const relationship = collection.kind === 'relationship' || collection.kind === 'explicit'
     ? collection.relationship
     : undefined

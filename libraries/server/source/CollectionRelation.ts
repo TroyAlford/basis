@@ -1,5 +1,5 @@
 import type { DerivedCollectionDefinition, EntityDefinition, EntityReferenceFieldDefinition, RelationshipDefinition, RelationshipEndpointDefinition } from './EntityDefinitions'
-import { identityDefinition, relationshipView } from './EntityDefinitions'
+import { FieldType, identityDefinition, relationshipRecordFields, relationshipView } from './EntityDefinitions'
 import type { Filter } from './Predicate'
 
 /** Physical adapter that retrieves a collection's source rows. */
@@ -122,52 +122,55 @@ export function resolveCollectionRelation(
   }
 
   if (collection.kind === 'relationship') {
-    const owner = collection.relationship.between[collection.endpoint]
-    const remote = collection.relationship.between[collection.endpoint === 0 ? 1 : 0]
+    const persistence = collection.persistence
+    if (persistence.kind !== 'relationship') {
+      throw new Error(`Relationship collection "${collection.name}" has reference persistence`)
+    }
     return {
       collection,
       identity: { kind: 'entity' },
-      owner: { column: `${owner.field}.id`, endpoint: owner },
+      owner: { column: `${persistence.ownerField}.id`, endpoint: collection.relationship.between[collection.endpoint] },
       predicates: { filters: [] },
       resultType: 'entity',
       source: {
         kind: 'relationship',
         relationship: collection.relationship,
-        remote,
+        remote: persistence.remote,
       },
       target: { definition: entityView(collection.target, resolveEntity), kind: 'entity' },
     }
   }
 
-  const targetEndpoint = collection.targetEndpoint
-  const remote = targetEndpoint ?? (
-    collection.relationship.between.length === 2
-      ? collection.relationship.between.find(endpoint => endpoint !== collection.ownerEndpoint)
-      : undefined
-  )
-  const recordColumns = collection.relationship.between.map(endpoint => `${endpoint.field}.id`)
+  const persistence = collection.persistence
+  if (persistence.kind === 'reference') {
+    throw new Error(`Explicit collection "${collection.name}" resolved as a reference`)
+  }
+  const recordColumns = relationshipRecordFields(collection.relationship)
+    .filter(field => field.field.type === FieldType.Entity)
+    .map(field => field.column)
   const recordView = relationshipView(collection.relationship)
-  const identity: CollectionResultIdentity = targetEndpoint === undefined
+  const identity: CollectionResultIdentity = persistence.kind === 'record'
     ? { columns: recordColumns, kind: 'record' }
     : { kind: 'entity' }
-  const target: CollectionTargetView = targetEndpoint === undefined
+  const target: CollectionTargetView = persistence.kind === 'record'
     ? { definition: recordView, kind: 'record', relationship: collection.relationship }
-    : { definition: entityView(targetEndpoint.target, resolveEntity), kind: 'entity' }
+    : { definition: entityView(persistence.projectedTarget, resolveEntity), kind: 'entity' }
+  const restrictions = persistence.restriction === undefined ? [] : [persistence.restriction]
   return {
     collection,
     identity,
     owner: {
-      column: `${collection.ownerEndpoint.field}.id`,
+      column: `${persistence.ownerField}.id`,
       endpoint: collection.ownerEndpoint,
     },
     predicates: {
-      filters: collection.viaFilter === undefined ? [] : [collection.viaFilter],
+      filters: restrictions,
     },
-    resultType: targetEndpoint === undefined ? 'record' : 'entity',
+    resultType: persistence.kind === 'record' ? 'record' : 'entity',
     source: {
       kind: 'relationship',
-      ...(remote === undefined ? {} : { remote }),
       relationship: collection.relationship,
+      remote: persistence.remote,
     },
     target,
   }
