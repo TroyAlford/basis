@@ -631,7 +631,7 @@ export class Server<
       }
 
       const response = await Bun.fetch(this.#devShellURL())
-      const origin = this.#publicOrigin ?? (request ? new URL(request.url).origin : '')
+      const origin = this.#publicOrigin ?? ''
       const html = this.#vendorScripts.length > 0
         ? this.#injectVendorScripts(await response.text(), origin)
         : await response.text()
