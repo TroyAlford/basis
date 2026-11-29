@@ -52,6 +52,8 @@ class FakeSQL {
   readonly calls: SQLCall[] = []
   /** Rows returned by SELECT statements. */
   rows: Record<string, unknown>[] = []
+  /** Rows returned by each keyed statement. */
+  readonly keyedRows: { readonly rows: Record<string, unknown>[], readonly sql: string }[] = []
   /** Rows returned by the most recent keyed write. */
   lastKeyedRows: Record<string, unknown>[] = []
 
@@ -87,6 +89,7 @@ class FakeSQL {
           return row
         })
         .reverse()
+      this.keyedRows.push({ rows: this.lastKeyedRows, sql })
       return this.lastKeyedRows
     }
     if (
@@ -354,11 +357,12 @@ describe('Mutation', () => {
     expect(relationshipKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
     const oversizedSql = new FakeSQL()
+    const returnedPet = '00000000-0000-4000-8001-999999999999'
     oversizedSql.rows = Array.from({ length: 40_000 }, (_value, index) => ({
       'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
       'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
     }))
-    expect(await runner(oversizedSql).edit('PetJob', {}, { note: 'done' }))
+    expect(await runner(oversizedSql).edit('PetJob', {}, { pet: returnedPet }))
       .toEqual({ edited: 40_000 })
     const oversizedKeyed = oversizedSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
@@ -367,6 +371,26 @@ describe('Mutation', () => {
     expect(oversizedKeyed.length).toBeLessThanOrEqual(8)
     expect(oversizedKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
+    let lastApply = -1
+    oversizedSql.keyedRows.forEach((entry, index) => {
+      if (/ SET "pet\.id" = \$/u.test(entry.sql)) lastApply = index
+    })
+    const verification = oversizedSql.keyedRows.slice(lastApply + 1)
+    expect(verification.length).toBeGreaterThan(1)
+    expect(verification.length).toBeLessThanOrEqual(4)
+    for (const statement of verification) {
+      expect(statement.rows.length).toBeGreaterThan(0)
+      expect(statement.rows.every((row, index, rows) => (
+        index === 0 || Number(rows[index - 1]?.ord) > Number(row.ord)
+      ))).toBe(true)
+    }
+    const returnedTuples = verification.flatMap(statement => statement.rows.map(row => (
+      `${String(row['pet.id'])}:${String(row['job.id'])}`
+    )))
+    const expectedTuples = Array.from({ length: 40_000 }, (_value, index) => (
+      `${returnedPet}:00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+    ))
+    expect(new Set(returnedTuples)).toEqual(new Set(expectedTuples))
     const beforeDelete = oversizedSql.calls.length
     expect(await runner(oversizedSql).delete('PetJob', {})).toEqual({ deleted: 40_000 })
     const oversizedDeletes = oversizedSql.calls.slice(beforeDelete).filter(call => (
@@ -389,15 +413,5 @@ describe('Mutation', () => {
     expect(scalarDeletes.length).toBeGreaterThan(1)
     expect(scalarDeletes.length).toBeLessThanOrEqual(4)
     expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
-
-    const changedSql = new FakeSQL()
-    const job = '00000000-0000-4000-8000-000000000010'
-    const oldPet = '00000000-0000-4000-8001-000000000010'
-    const newPet = '00000000-0000-4000-8001-000000000011'
-    changedSql.rows = [{ 'job.id': job, 'pet.id': oldPet }]
-    expect(await runner(changedSql).edit('PetJob', {}, { pet: newPet })).toMatchObject({
-      edited: 1,
-      record: { job, pet: newPet },
-    })
   })
 })
