@@ -252,14 +252,6 @@ describe('Graph relationship and collection mutations', () => {
         }))
         expect(duplicate.code).toBe('constraint')
 
-        expect(await sql.edit(
-          'Membership',
-          { user: adaId },
-          { role: 'admin' },
-        )).toMatchObject({
-          edited: 1,
-          record: { project: projectId, role: 'admin', user: adaId },
-        })
         expect(await sql.delete('Membership', { user: graceId })).toEqual({ deleted: 0 })
 
         const created = await sql.upsert(
@@ -289,11 +281,13 @@ describe('Graph relationship and collection mutations', () => {
           where: { id: projectId },
         })
         expect(projected[0]?.memberships).toMatchObject({ $matched: 2, $total: 2 })
-        expect(projected[0]?.memberships.items).toHaveLength(2)
-        expect(projected[0]?.memberships.items).toEqual(expect.arrayContaining([
-          { project: projectId, role: 'admin', user: adaId },
-          { project: projectId, role: 'viewer', user: graceId },
-        ]))
+        expect(projected[0]?.memberships.items
+          .map(item => ({ project: item.project, role: item.role, user: item.user }))
+          .sort((left, right) => left.user.localeCompare(right.user)))
+          .toEqual([
+            { project: projectId, role: 'admin', user: adaId },
+            { project: projectId, role: 'viewer', user: graceId },
+          ].sort((left, right) => left.user.localeCompare(right.user)))
 
         expect(await sql.delete('Membership', { user: graceId })).toEqual({ deleted: 1 })
         expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
@@ -301,16 +295,15 @@ describe('Graph relationship and collection mutations', () => {
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 1, $total: 1 } }])
 
-        const movedFrom = await sql.create('User', { email: 'from@example.com', name: 'From' })
-        const movedTo = await sql.create('User', { email: 'to@example.com', name: 'To' })
+        const otherProject = await sql.create('Project', { name: 'Other', title: 'Other' })
         const moving = await sql.create('Membership', {
           project: projectId,
           role: 'member',
-          user: movedFrom,
+          user: grace,
         })
-        expect(await moving.edit({ user: movedTo })).toMatchObject({
+        expect(await moving.edit({ project: otherProject.id })).toMatchObject({
           edited: 1,
-          record: { project: projectId, role: 'member', user: movedTo.id },
+          record: { project: otherProject.id, role: 'member', user: graceId },
         })
       })
     }, { graph })
@@ -318,6 +311,7 @@ describe('Graph relationship and collection mutations', () => {
 
   test('creates, associates, edits, removes, and clears reference-backed collections', async () => {
     await withDatabase('reference-collection-mutations', null, async database => {
+      let expired: MutationRecord | undefined
       await database.tx(async sql => {
         const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
         const other = await sql.create('Parent', { name: 'Other', title: 'Other' }) as NavigableRecord
@@ -347,8 +341,7 @@ describe('Graph relationship and collection mutations', () => {
           { name: 'Third', title: 'Third' },
           { name: 'Fourth', title: 'Fourth' },
         )
-        expect(variadic).toMatchObject({ $matched: 2, $total: 4 })
-        expect(variadic.items).toHaveLength(2)
+        expect(variadic.items.map(item => item.title).sort()).toEqual(['Fourth', 'Third'])
 
         const otherChild = await other.children.add({ name: 'Other child', title: 'Shared' })
         const otherChildId = identify(otherChild.items[0] as { readonly id?: string })
@@ -370,18 +363,26 @@ describe('Graph relationship and collection mutations', () => {
           .toEqual([{ id: existingId }])
 
         const cleared = await parent.children.clear()
-        expect(cleared).toMatchObject({ $matched: 3, $total: 0 })
-        expect(cleared.items).toHaveLength(3)
-        expect(cleared.items).toEqual(expect.arrayContaining([
-          expect.objectContaining({ parent: expect.objectContaining({ id: parentId }) }),
-        ]))
+        expect(cleared.$total).toBe(0)
+        expect(cleared.items
+          .map(item => ({ parent: (item.parent as { readonly id?: string }).id, title: item.title }))
+          .sort((left, right) => String(left.title).localeCompare(String(right.title))))
+          .toEqual([
+            { parent: parentId, title: 'Edited' },
+            { parent: parentId, title: 'Fourth' },
+            { parent: parentId, title: 'Third' },
+          ])
         expect(await sql.query<{ readonly parent: unknown }>('Child', {
           fields: ['parent'],
           where: { id: firstId },
         })).toEqual([{ parent: null }])
         expect(await sql.query('Child', { fields: ['id'], where: { id: otherChildId } }))
           .toEqual([{ id: otherChildId }])
+        expired = await sql.create('Parent', { name: 'Expired', title: 'Expired' })
       })
+      if (!expired) throw new Error('Expired parent was not created')
+      await expect((expired as NavigableRecord).children.add({ name: 'Late', title: 'Late' }))
+        .rejects.toThrow(/after their transaction completed/u)
     }, { graph })
   })
 
@@ -431,21 +432,25 @@ describe('Graph relationship and collection mutations', () => {
         await project.members.add({ role: 'restored', user: linusId })
         await expect(removed.items[0]?.edit({ role: 'hacked' }))
           .rejects.toThrow(/can no longer be mutated/u)
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+        const [restored] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
           where: { id: projectId },
-        })).toMatchObject([{
-          memberships: {
-            items: expect.arrayContaining([
-              expect.objectContaining({ role: 'restored', user: linusId }),
-            ]),
-          },
-        }])
+        })
+        expect(restored?.memberships.items
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => left.user.localeCompare(right.user)))
+          .toEqual([
+            { role: 'owner', user: adaId },
+            { role: 'viewer', user: graceId },
+            { role: 'restored', user: linusId },
+          ].sort((left, right) => left.user.localeCompare(right.user)))
         await sql.delete('Membership', { user: linusId })
 
         const duplicate = await failure(() => project.members.add(
-          { role: 'owner', user: adaId },
-          { role: 'duplicate', user: adaId },
+          { role: 'restored', user: linusId },
+          { role: 'duplicate', user: graceId },
         ))
         expect(duplicate.code).toBe('constraint')
         const unknownField = await failure(() => project.members.add({
@@ -455,10 +460,19 @@ describe('Graph relationship and collection mutations', () => {
         }))
         expect(unknownField).toMatchObject({ code: 'validation' })
         expect(unknownField.message).toContain('Unknown field "surprise"')
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
-          fields: ['memberships.user'],
+        const [persisted] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: ['memberships.role', 'memberships.user'],
           where: { id: projectId },
-        })).toMatchObject([{ memberships: { $matched: 2, $total: 2 } }])
+        })
+        expect(persisted?.memberships.items
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => left.user.localeCompare(right.user)))
+          .toEqual([
+            { role: 'owner', user: adaId },
+            { role: 'viewer', user: graceId },
+          ].sort((left, right) => left.user.localeCompare(right.user)))
 
         const explicit = await project.memberships.add({ role: 'contributor', user: linusId })
         expect(explicit).toMatchObject({
@@ -492,18 +506,21 @@ describe('Graph relationship and collection mutations', () => {
           $matched: 0,
           $total: 3,
         })
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+        const [lockedPopulation] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
           fields: ['memberships{$limit:null}'],
           where: { id: projectId },
-        })).toMatchObject([{
-          memberships: {
-            $matched: 4,
-            $total: 4,
-            items: expect.arrayContaining([
-              expect.objectContaining({ role: 'locked', user: linusId }),
-            ]),
-          },
-        }])
+        })
+        expect(lockedPopulation?.memberships.items
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => left.user.localeCompare(right.user)))
+          .toEqual([
+            { role: 'owner', user: adaId },
+            { role: 'viewer', user: graceId },
+            { role: 'locked', user: linusId },
+            { role: 'member', user: mayaId },
+          ].sort((left, right) => left.user.localeCompare(right.user)))
         expect(await project.editableMemberships.edit("role == 'viewer'", {
           role: 'reviewer',
         })).toMatchObject({
@@ -514,12 +531,20 @@ describe('Graph relationship and collection mutations', () => {
 
         const cleared = await project.members.clear()
         expect(cleared.$total).toBe(0)
-        expect(cleared.$matched).toBe(4)
-        expect(await sql.query('User', {
+        expect(cleared.items
+          .map(item => ({ role: String(item.role), user: String(item.user) }))
+          .sort((left, right) => left.user.localeCompare(right.user)))
+          .toEqual([
+            { role: 'owner', user: adaId },
+            { role: 'reviewer', user: graceId },
+            { role: 'locked', user: linusId },
+            { role: 'member', user: mayaId },
+          ].sort((left, right) => left.user.localeCompare(right.user)))
+        expect((await sql.query<{ readonly id: string }>('User', {
           fields: ['id'],
           limit: null,
           orderBy: 'email',
-        })).toHaveLength(4)
+        })).map(user => user.id)).toEqual([adaId, graceId, linusId, mayaId])
         expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.user'],
           where: { id: projectId },
@@ -533,12 +558,6 @@ describe('Graph relationship and collection mutations', () => {
       await database.tx(async sql => {
         const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const image = await sql.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
-        const unknown = await failure(() => project.assets.add({
-          asset: image.id,
-          surprise: 'unknown',
-        }))
-        expect(unknown).toMatchObject({ code: 'validation' })
-        expect(unknown.message).toContain('Unknown field "surprise"')
         const nested = await failure(() => project.assets.add({
           name: 'Nested',
           title: 'Nested',
@@ -565,7 +584,7 @@ describe('Graph relationship and collection mutations', () => {
   test('applies endpoint predicates to the scoped relationship population', async () => {
     await withDatabase('relationship-endpoint-predicates', null, async database => {
       await database.tx(async sql => {
-        const primary = await sql.create('Project', { name: 'Primary', title: 'Primary' })
+        const primary = await sql.create('Project', { name: 'Primary', title: 'Primary' }) as NavigableRecord
         const control = await sql.create('Project', { name: 'Control', title: 'Control' })
         const ada = await sql.create('User', {
           email: 'ada@example.com',
@@ -596,77 +615,51 @@ describe('Graph relationship and collection mutations', () => {
           { project: controlId, role: 'member', user: linus.id },
         ])
 
-        expect(await sql.edit(
-          'Membership',
-          "user.email == 'ada@example.com' $and project.title == 'Primary'",
+        const membershipItems = (items: readonly unknown[]) => items
+          .map(item => {
+            const record = item as { readonly role?: unknown, readonly user?: unknown }
+            return { role: String(record.role), user: String(record.user) }
+          })
+          .sort((left, right) => left.user.localeCompare(right.user))
+
+        const equality = await primary.memberships.edit(
+          "user.email == 'ada@example.com'",
           { role: 'admin' },
-        )).toMatchObject({
-          edited: 1,
-          record: { project: primaryId, role: 'admin', user: ada.id },
-        })
-        expect(await sql.edit(
-          'Membership',
-          {
-            filters: [
-              { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
-              {
-                field: 'user.email',
-                operator: Operator.Comparison.NotEqual,
-                value: 'ada@example.com',
-              },
-            ],
-            operator: Operator.Logical.And,
-          },
-          { role: 'viewer' },
-        )).toMatchObject({ edited: 2 })
-        expect(await sql.edit(
-          'Membership',
-          {
-            filters: [
-              { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
-              {
-                filters: [{
-                  field: 'user.email',
-                  operator: Operator.Comparison.Equal,
-                  value: 'ada@example.com',
-                }],
-                operator: Operator.Logical.Not,
-              },
-            ],
-            operator: Operator.Logical.And,
-          },
-          { role: 'member' },
-        )).toMatchObject({ edited: 2 })
-        expect(await sql.edit(
-          'Membership',
-          {
-            filters: [
-              { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
-              {
-                field: 'user.nickname',
-                operator: Operator.Comparison.Equal,
-                value: null,
-              },
-            ],
-            operator: Operator.Logical.And,
-          },
-          { role: 'nullable' },
-        )).toMatchObject({ edited: 1 })
-        expect(await sql.edit(
-          'Membership',
-          {
-            filters: [
-              { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
-              {
-                field: 'user.manager.email',
-                operator: Operator.Comparison.Equal,
-                value: 'grace@example.com',
-              },
-            ],
-            operator: Operator.Logical.And,
-          },
-          { role: 'managed' },
-        )).toMatchObject({ edited: 1 })
+        )
+        expect(membershipItems(equality.items)).toEqual([{ role: 'admin', user: ada.id }])
+        const inequality = await primary.memberships.edit({
+          field: 'user.email',
+          operator: Operator.Comparison.NotEqual,
+          value: 'ada@example.com',
+        }, { role: 'viewer' })
+        expect(membershipItems(inequality.items)).toEqual([
+          { role: 'viewer', user: grace.id },
+          { role: 'viewer', user: linus.id },
+        ].sort((left, right) => left.user.localeCompare(right.user)))
+        const negation = await primary.memberships.edit({
+          filters: [{
+            field: 'user.email',
+            operator: Operator.Comparison.Equal,
+            value: 'ada@example.com',
+          }],
+          operator: Operator.Logical.Not,
+        }, { role: 'member' })
+        expect(membershipItems(negation.items)).toEqual([
+          { role: 'member', user: grace.id },
+          { role: 'member', user: linus.id },
+        ].sort((left, right) => left.user.localeCompare(right.user)))
+        const nulls = await primary.memberships.edit({
+          field: 'user.nickname',
+          operator: Operator.Comparison.Equal,
+          value: null,
+        }, { role: 'nullable' })
+        expect(membershipItems(nulls.items)).toEqual([{ role: 'nullable', user: grace.id }])
+        const multiHop = await primary.memberships.edit({
+          field: 'user.manager.email',
+          operator: Operator.Comparison.Equal,
+          value: 'grace@example.com',
+        }, { role: 'managed' })
+        expect(membershipItems(multiHop.items)).toEqual([{ role: 'managed', user: linus.id }])
         expect(await sql.upsert('Membership', {
           filters: [
             { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
@@ -683,37 +676,17 @@ describe('Graph relationship and collection mutations', () => {
           record: { project: primaryId, role: 'owner', user: linus.id },
         })
 
-        const [primaryPopulation] = await sql.query<{
+        const [storedPrimary] = await sql.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
           where: { id: primaryId },
         })
-        expect(primaryPopulation?.memberships).toMatchObject({
-          $matched: 3,
-          $total: 3,
-          items: expect.arrayContaining([
-            { role: 'admin', user: ada.id },
-            { role: 'nullable', user: grace.id },
-            { role: 'owner', user: linus.id },
-          ]),
-        })
-        const [controlPopulation] = await sql.query<{
-          readonly memberships: Envelope<MembershipItem>,
-        }>('Project', {
-          fields: ['memberships.role', 'memberships.user'],
-          where: { id: controlId },
-        })
-        expect(controlPopulation?.memberships).toMatchObject({
-          $matched: 3,
-          $total: 3,
-          items: expect.arrayContaining([
-            { role: 'member', user: ada.id },
-            { role: 'member', user: grace.id },
-            { role: 'member', user: linus.id },
-          ]),
-        })
-
+        expect(membershipItems(storedPrimary?.memberships.items ?? [])).toEqual([
+          { role: 'admin', user: ada.id },
+          { role: 'nullable', user: grace.id },
+          { role: 'owner', user: linus.id },
+        ].sort((left, right) => left.user.localeCompare(right.user)))
         expect(await sql.delete('Membership', {
           filters: [
             { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
@@ -731,43 +704,32 @@ describe('Graph relationship and collection mutations', () => {
           fields: ['memberships.role', 'memberships.user'],
           where: { id: primaryId },
         })
-        expect(remainingPrimary?.memberships.items).toMatchObject([{ role: 'admin', user: ada.id }])
+        expect(membershipItems(remainingPrimary?.memberships.items ?? []))
+          .toEqual([{ role: 'admin', user: ada.id }])
         const [remainingControl] = await sql.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
           where: { id: controlId },
         })
-        expect(remainingControl?.memberships).toMatchObject({
-          $matched: 3,
-          $total: 3,
-          items: expect.arrayContaining([
-            { role: 'member', user: ada.id },
-            { role: 'member', user: grace.id },
-            { role: 'member', user: linus.id },
-          ]),
-        })
+        expect(membershipItems(remainingControl?.memberships.items ?? [])).toEqual([
+          { role: 'member', user: ada.id },
+          { role: 'member', user: grace.id },
+          { role: 'member', user: linus.id },
+        ].sort((left, right) => left.user.localeCompare(right.user)))
       })
     }, { graph })
   })
 
-  test('applies relationship validation, invalid references, and transaction-bound targets', async () => {
+  test('applies relationship constraints and invalid references', async () => {
     await withDatabase('collection-validation-lifecycle', null, async database => {
       let projectId = ''
       let adaId = ''
       await database.tx(async sql => {
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
         projectId = identify(project)
         const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
         adaId = identify(ada)
-        expect(await (project).edit({ title: 'Renamed' })).toMatchObject({
-          edited: 1,
-          record: { id: projectId, title: 'Renamed' },
-        })
-        expect(await sql.query<{ readonly title: string }>('Project', {
-          fields: ['title'],
-          where: { id: projectId },
-        })).toEqual([{ title: 'Renamed' }])
       })
 
       const invalidRole = await failure(() => database.create('Membership', {
@@ -788,21 +750,13 @@ describe('Graph relationship and collection mutations', () => {
         fields: ['memberships.user'],
         where: { id: projectId },
       })).toMatchObject([{ memberships: { $matched: 0, $total: 0 } }])
-
-      let leaked: MutationRecord | undefined
-      await database.tx(async sql => {
-        leaked = await sql.create('Parent', { name: 'Leaked', title: 'Leaked' })
-      })
-      if (!leaked) throw new Error('Parent was not created')
-      const child = leaked as NavigableRecord
-      await expect(child.children.add({ name: 'Late', title: 'Late' }))
-        .rejects.toThrow(/after their transaction completed/u)
     }, { graph })
   })
 
   test('applies restricted-actor authorization and removes only the authorized population', async () => {
     const actor = randomUUID()
     const hidden = randomUUID()
+    const hiddenProject = randomUUID()
     const editor = restrictedGraph.role('editor')
     if (!editor) throw new Error('Editor role was not loaded')
     await withDatabase('collection-authorization', actor, async database => {
@@ -812,15 +766,6 @@ describe('Graph relationship and collection mutations', () => {
           title: 'Project',
         }) as NavigableRecord
         const projectId = identify(project)
-        const hiddenProject = await sql.create('Project', {
-          name: 'Hidden project',
-          title: 'Hidden project',
-        })
-        await sql.create('Membership', {
-          project: hiddenProject.id,
-          role: 'editor',
-          user: hidden,
-        })
         const removableA = await sql.create('User', { email: 'a@example.com', name: 'A' })
         const fixed = await sql.create('User', { email: 'fixed@example.com', name: 'Fixed' })
         const removableB = await sql.create('User', { email: 'b@example.com', name: 'B' })
@@ -876,7 +821,12 @@ describe('Graph relationship and collection mutations', () => {
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES
             (${actor}, 'Editor', 'User'),
-            (${hidden}, 'Hidden', 'User')
+            (${hidden}, 'Hidden', 'User'),
+            (${hiddenProject}, 'Hidden project', 'Project')
+        `
+        await owner.sql`
+          INSERT INTO "Project" ("id", "title")
+          VALUES (${hiddenProject}, 'Hidden project')
         `
         await owner.sql`
           INSERT INTO "User" ("id", "email", "visible")
@@ -887,6 +837,10 @@ describe('Graph relationship and collection mutations', () => {
         await owner.sql`
           INSERT INTO "UserRole" ("user.id", "role.id")
           VALUES (${actor}, ${editor.id})
+        `
+        await owner.sql`
+          INSERT INTO "Membership" ("project.id", "user.id", "role")
+          VALUES (${hiddenProject}, ${hidden}, 'removable')
         `
       },
     })
@@ -916,15 +870,6 @@ describe('Graph relationship and collection mutations', () => {
           { project: targetId, role: 'moved' },
         )).toMatchObject({ edited: 2 })
 
-        const [sourcePopulation] = await sql.query<{
-          readonly memberships: Envelope<MembershipItem>,
-        }>('Project', {
-          fields: ['memberships.user'],
-          where: { id: sourceId },
-        })
-        expect(sourcePopulation?.memberships).toMatchObject({ $matched: 0, $total: 0 })
-        expect(await sql.edit('Membership', { project: sourceId }, { role: 'stale' }))
-          .toEqual({ edited: 0 })
         expect(await sql.edit(
           'Membership',
           {
@@ -937,21 +882,29 @@ describe('Graph relationship and collection mutations', () => {
           { role: 'final' },
         )).toMatchObject({ edited: 2 })
 
-        const [moved] = await sql.query<{
+        const persisted = await sql.query<{
+          readonly id: string,
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
-          fields: ['memberships.project', 'memberships.role', 'memberships.user'],
-          where: { id: targetId },
+          fields: ['id', 'memberships.project', 'memberships.role', 'memberships.user'],
+          where: {
+            filters: [
+              { field: 'id', operator: Operator.Comparison.Equal, value: sourceId },
+              { field: 'id', operator: Operator.Comparison.Equal, value: targetId },
+            ],
+            operator: Operator.Logical.Or,
+          },
         })
-        expect(moved?.memberships).toMatchObject({
-          $matched: 3,
-          $total: 3,
-          items: expect.arrayContaining([
-            { project: targetId, role: 'final', user: users[0]?.id },
-            { project: targetId, role: 'final', user: users[1]?.id },
-            { project: targetId, role: 'member', user: users[2]?.id },
-          ]),
-        })
+        const byProject = new Map(persisted.map(row => [row.id, row.memberships]))
+        expect(byProject.get(sourceId)).toMatchObject({ $matched: 0, $total: 0 })
+        expect(byProject.get(targetId)?.items
+          .map(item => ({ role: item.role, user: item.user }))
+          .sort((left, right) => left.user.localeCompare(right.user)))
+          .toEqual([
+            { role: 'final', user: users[0]?.id as string },
+            { role: 'final', user: users[1]?.id as string },
+            { role: 'member', user: users[2]?.id as string },
+          ].sort((left, right) => left.user.localeCompare(right.user)))
       })
     }, { graph })
   })

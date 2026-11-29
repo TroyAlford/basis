@@ -63,7 +63,17 @@ class FakeSQL {
     this.calls.push({ sql, values })
     if (sql.includes('pg_advisory_xact_lock')) return []
     if (sql.includes('RETURNING "population"."ord"')) {
-      return this.rows.map((row, index) => ({ ord: index, ...row }))
+      const tail = sql.slice(sql.indexOf('RETURNING "population"."ord"'))
+      const keys = [...tail.matchAll(/"r"\."([^"]+)"/gu)].map(match => match[1] as string)
+      const tuples = [...sql.matchAll(/\((\d+), ((?:\$\d+)(?:, \$\d+)*)\)/gu)]
+      return tuples.map(match => {
+        const row: Record<string, unknown> = { ord: Number(match[1]) }
+        const parameters = [...(match[2] as string).matchAll(/\$(\d+)/gu)]
+        keys.forEach((key, index) => {
+          row[key] = values[Number(parameters[index]?.[1]) - 1]
+        })
+        return row
+      })
     }
     if (/^(?:SELECT|WITH)\b/u.test(sql.trimStart())) return this.rows
     if (sql.includes('RETURNING "id"')) return this.rows
@@ -297,7 +307,7 @@ describe('Mutation', () => {
     expect(entityKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
     const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
     expect(entityValues).toBeGreaterThanOrEqual(30_000)
-    expect(entityValues).toBeLessThan(65_535)
+    expect(entityKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
     const relationshipSql = new FakeSQL()
     relationshipSql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
@@ -313,7 +323,7 @@ describe('Mutation', () => {
     expect(relationshipKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
     const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
     expect(relationshipValues).toBeGreaterThanOrEqual(60_000)
-    expect(relationshipValues).toBeLessThan(65_535)
+    expect(relationshipKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
     const oversizedSql = new FakeSQL()
     oversizedSql.rows = Array.from({ length: 40_000 }, (_value, index) => ({
@@ -325,7 +335,18 @@ describe('Mutation', () => {
     const oversizedKeyed = oversizedSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
-    expect(oversizedKeyed.length).toBeLessThanOrEqual(4)
-    expect(Math.max(...oversizedKeyed.map(call => call.values.length))).toBeGreaterThan(65_535)
+    expect(oversizedKeyed.length).toBeGreaterThan(relationshipKeyed.length)
+    expect(oversizedKeyed.length).toBeLessThanOrEqual(8)
+    expect(oversizedKeyed.every(call => call.values.length < 65_535)).toBe(true)
+
+    const beforeDelete = oversizedSql.calls.length
+    expect(await runner(oversizedSql).delete('PetJob', {})).toEqual({ deleted: 40_000 })
+    const oversizedDeletes = oversizedSql.calls.slice(beforeDelete).filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(oversizedDeletes.length).toBeGreaterThan(1)
+    expect(oversizedDeletes.length).toBeLessThanOrEqual(4)
+    expect(oversizedDeletes.every(call => call.values.length < 65_535)).toBe(true)
+    expect(oversizedSql.calls.every(call => call.values.length < 65_535)).toBe(true)
   })
 })

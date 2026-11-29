@@ -12,6 +12,9 @@ import { sqlConcat, sqlFragment, sqlText, sqlValue } from './SQL'
 /** Maximum records accepted by one bulk mutation. */
 export const MAX_MUTATION_BATCH = 1_000
 
+/** Conservative per-statement parameter budget for keyed identity populations. */
+const KEYED_POPULATION_PARAMETER_LIMIT = 65_000
+
 /** Final Graph-native subject state inside one native transaction. */
 type SubjectState = 'deleted' | 'written'
 /** Entity or relationship subjects touched by Graph-native verbs inside one transaction. */
@@ -1644,6 +1647,31 @@ function keyedPopulation(
 }
 
 /**
+ * Split one selected identity population into parameter-safe chunks.
+ * @param keyColumns - Physical key columns in identity order.
+ * @param matches - Selected identities.
+ * @param reserved - Parameters reserved for the statement's assignments.
+ * @returns One population per executable statement.
+ */
+function keyedPopulations(
+  keyColumns: readonly string[],
+  matches: readonly RecordIdentity[],
+  reserved = 0,
+): readonly KeyedPopulation[] {
+  if (matches.length === 0) return []
+  const keyCount = Math.max(1, keyColumns.length)
+  const capacity = Math.max(
+    1,
+    Math.floor((KEYED_POPULATION_PARAMETER_LIMIT - reserved) / keyCount),
+  )
+  const populations: KeyedPopulation[] = []
+  for (let offset = 0; offset < matches.length; offset += capacity) {
+    populations.push(keyedPopulation(keyColumns, matches.slice(offset, offset + capacity)))
+  }
+  return populations
+}
+
+/**
  * Map one keyed statement's returned rows back to their explicit identity correspondence.
  * @param population - Population used by the statement.
  * @param rows - Returned rows ordered by population ordinal.
@@ -1717,21 +1745,28 @@ async function writeKeyedIdentities(
     const column = target.keyColumns[0] as string
     assignments.push(sqlText(`${quote(column)} = ${quote(column)}`))
   }
-  const population = keyedPopulation(target.keyColumns, identities)
   const returning = target.keyColumns.map(column => `${quote('r')}.${quote(column)}`)
-  const statement = sqlFragment`WITH ${population.cte} UPDATE ${
-    sqlText(quote(target.table))} AS ${sqlText(quote('r'))} SET ${
-    sqlConcat(assignments, ', ')} FROM ${sqlText(quote('population'))} WHERE ${
-    sqlText(population.join)} RETURNING ${sqlText(quote('population'))}.${
-    sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}, ${sqlText(returning.join(', '))}`
-  const rows = await execute(sql, fragmentStatement(statement))
-  return keyedTransitions(
-    population,
-    rows,
-    target.target,
-    `The resulting ${target.target} state is not authorized for update`,
-    requireComplete,
-  )
+  const transitions: IdentityTransition[] = []
+  for (const population of keyedPopulations(
+    target.keyColumns,
+    identities,
+    changes.size,
+  )) {
+    const statement = sqlFragment`WITH ${population.cte} UPDATE ${
+      sqlText(quote(target.table))} AS ${sqlText(quote('r'))} SET ${
+      sqlConcat(assignments, ', ')} FROM ${sqlText(quote('population'))} WHERE ${
+      sqlText(population.join)} RETURNING ${sqlText(quote('population'))}.${
+      sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}, ${sqlText(returning.join(', '))}`
+    const rows = await execute(sql, fragmentStatement(statement))
+    transitions.push(...keyedTransitions(
+      population,
+      rows,
+      target.target,
+      `The resulting ${target.target} state is not authorized for update`,
+      requireComplete,
+    ))
+  }
+  return transitions
 }
 
 /**
@@ -1747,21 +1782,24 @@ async function deleteKeyedIdentities(
   identities: readonly RecordIdentity[],
 ): Promise<readonly IdentityTransition[]> {
   if (identities.length === 0) return []
-  const population = keyedPopulation(target.keyColumns, identities)
   const returning = target.keyColumns.map(column => `${quote('r')}.${quote(column)}`)
-  const statement = sqlFragment`WITH ${population.cte} DELETE FROM ${
-    sqlText(quote(target.table))} AS ${sqlText(quote('r'))} USING ${
-    sqlText(quote('population'))} WHERE ${sqlText(population.join)} RETURNING ${
-    sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${
-    sqlText(quote('ord'))}, ${sqlText(returning.join(', '))}`
-  const rows = await execute(sql, fragmentStatement(statement))
-  return keyedTransitions(
-    population,
-    rows,
-    target.target,
-    `The resulting ${target.target} state is not authorized for delete`,
-    false,
-  )
+  const transitions: IdentityTransition[] = []
+  for (const population of keyedPopulations(target.keyColumns, identities)) {
+    const statement = sqlFragment`WITH ${population.cte} DELETE FROM ${
+      sqlText(quote(target.table))} AS ${sqlText(quote('r'))} USING ${
+      sqlText(quote('population'))} WHERE ${sqlText(population.join)} RETURNING ${
+      sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${
+      sqlText(quote('ord'))}, ${sqlText(returning.join(', '))}`
+    const rows = await execute(sql, fragmentStatement(statement))
+    transitions.push(...keyedTransitions(
+      population,
+      rows,
+      target.target,
+      `The resulting ${target.target} state is not authorized for delete`,
+      false,
+    ))
+  }
+  return transitions
 }
 
 /**
@@ -1932,24 +1970,27 @@ async function readRelationshipSnapshots(
   const { sql } = options
   const relationship = target.relationship
   const fields = relationshipRecordFields(relationship)
-  const population = keyedPopulation(target.keyColumns, matches)
   const projections = fields.map(field => (
     `${quote('r')}.${quote(field.column)} AS ${quote(field.name)}`
   ))
-  const statement = sqlFragment`WITH ${population.cte} SELECT ${
-    sqlText(`${quote('population')}.${quote('ord')} AS ${quote('ord')}`)}, ${
-    sqlText(projections.join(', '))} FROM ${sqlText(quote(relationship.name))} AS ${
-    sqlText(quote('r'))} JOIN ${sqlText(quote('population'))} ON ${
-    sqlText(population.join)} ORDER BY ${sqlText(`${quote('population')}.${quote('ord')}`)}`
-  const rows = await execute(sql, fragmentStatement(statement))
-  return rows.flatMap(row => {
-    const ordinal = Number(row.ord)
-    const identity = matches[ordinal]
-    if (identity === undefined) return []
-    const record = hydrateRelationshipRow(relationship, row)
-    attachRecordEdit(options, record, identity)
-    return [record]
-  })
+  const records: MutationRecord[] = []
+  for (const population of keyedPopulations(target.keyColumns, matches)) {
+    const statement = sqlFragment`WITH ${population.cte} SELECT ${
+      sqlText(`${quote('population')}.${quote('ord')} AS ${quote('ord')}`)}, ${
+      sqlText(projections.join(', '))} FROM ${sqlText(quote(relationship.name))} AS ${
+      sqlText(quote('r'))} JOIN ${sqlText(quote('population'))} ON ${
+      sqlText(population.join)} ORDER BY ${sqlText(`${quote('population')}.${quote('ord')}`)}`
+    const rows = await execute(sql, fragmentStatement(statement))
+    for (const row of rows) {
+      const ordinal = Number(row.ord)
+      const identity = population.matches[ordinal]
+      if (identity === undefined) continue
+      const record = hydrateRelationshipRow(relationship, row)
+      attachRecordEdit(options, record, identity)
+      records.push(record)
+    }
+  }
+  return records
 }
 
 /**
