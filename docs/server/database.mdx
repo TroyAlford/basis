@@ -388,7 +388,7 @@ Mutation values use logical field names. `id` may be supplied on create when it 
 
 ### Collection mutations
 
-Inside one active transaction, a returned record exposes its declared Collection navigations as mutation targets. A reference-backed Collection (`inverse`) derives the forward reference; a named-relationship or explicit Collection derives the relationship table and owning endpoint. These forms are equivalent for a reference-backed Collection:
+Inside one active transaction, a returned record exposes its declared Collection navigations as mutation targets. The public mutation record type exposes those navigations as `CollectionMutationTarget` values, so the direct consumer call is typed without a consumer-authored assertion. A reference-backed Collection (`inverse`) derives the forward reference; a named-relationship or explicit Collection derives the relationship table and owning endpoint. These forms are equivalent for a reference-backed Collection:
 
 ```ts
 const child = await tx.create('Child', {
@@ -431,7 +431,7 @@ await parent.members.edit(
 await record.edit(changes)
 ```
 
-Every collection operation composes the mutation engine and executes immediately inside the active transaction. There is no separate save operation. `add` creates or establishes associations and relies on the Graph's existing uniqueness constraints instead of implicitly upserting. `remove` detaches a reference or deletes the relationship record without deleting the associated entity. `clear` removes every association in the actor's authorized mutation population. `edit` applies the existing filter and update semantics within the owning Collection's scope. `record.edit(changes)` uses the record's own identity.
+Every collection operation composes the mutation engine and executes immediately inside the active transaction. There is no separate save operation. `add` creates or establishes associations and relies on the Graph's existing uniqueness constraints instead of implicitly upserting. `remove` detaches a reference or deletes the relationship record without deleting the associated entity, and always applies the Collection's complete authored scope, including a `via` predicate. `clear` removes every association in the actor's authorized mutation population. `edit` applies the existing filter and update semantics within the owning Collection's scope, normalizing the same string, structured, and shorthand filter forms as named-target mutations. `record.edit(changes)` uses the record's own identity. Associating or removing an existing record does not require its Collection target to be a concrete entity, so polymorphic Collections work with existing concrete records. A removed record snapshot cannot be edited again, even if a relationship with the same composite identity is later recreated.
 
 Collection operations return the existing Collection envelope:
 

@@ -38,6 +38,8 @@ interface RecordMetadata {
 
 /** Hidden metadata key carried by every hydrated mutation record. */
 const RECORD_METADATA = Symbol.for('basis.mutation.record')
+/** Records whose persisted identity has been removed in this transaction. */
+const retiredRecords = new WeakSet<object>()
 
 /**
  * Controls whether transaction-bound collection navigators remain usable.
@@ -111,6 +113,31 @@ function recordRelationshipSubject(
   entries.set(compositeKey(endpoints), { endpoints: [...endpoints], state })
   subjects.set(relationship, entries)
   affectedRelationships.set(sql, subjects)
+}
+
+/**
+ * Record a relationship edit, retiring any previous composite identity.
+ * @param sql - Transaction-scoped SQL client.
+ * @param relationship - Relationship name.
+ * @param previous - Selected pre-edit identities.
+ * @param written - Resulting post-edit identities.
+ */
+function recordRelationshipTransition(
+  sql: object,
+  relationship: string,
+  previous: readonly SelectedRelationship[],
+  written: readonly SelectedRelationship[],
+): void {
+  for (const [index, identity] of written.entries()) {
+    const before = previous[index]
+    if (
+      before !== undefined
+      && compositeKey(before.endpoints) !== compositeKey(identity.endpoints)
+    ) {
+      recordRelationshipSubject(sql, relationship, before.endpoints, 'deleted')
+    }
+    recordRelationshipSubject(sql, relationship, identity.endpoints)
+  }
 }
 
 /**
@@ -201,7 +228,7 @@ export class MutationError extends Error {
 }
 
 /** One hydrated persisted mutation record. */
-export type MutationRecord = Readonly<Record<string, unknown>> & {
+export type MutationRecord = Readonly<Record<string, CollectionMutationTarget>> & {
   /** Edit this persisted record by identity inside the active transaction. */
   readonly edit: (changes: MutationValues) => Promise<EditResult>,
   /** Concrete entity discriminator, absent on relationship records. */
@@ -598,6 +625,7 @@ async function edit(
  * @param changes - Field values to patch.
  * @param scope - Optional owning-collection constraint.
  * @param collect - Whether to materialize every edited record.
+ * @param snapshotBefore - Whether collected records represent pre-edit state.
  * @returns The edited count and records.
  */
 async function editEntity(
@@ -607,11 +635,12 @@ async function editEntity(
   changes: MutationValues,
   scope?: ScopeCondition,
   collect = false,
+  snapshotBefore = false,
 ): Promise<EditResult & { readonly records?: readonly MutationRecord[] }> {
   const { entities, sql } = options
   const normalized = prepareChanges(entities, definition, changes, '/changes')
   const matches = await selectMatches(options, definition, filter, scope)
-  const edited = await applyEdit(options, definition, matches, normalized, collect)
+  const edited = await applyEdit(options, definition, matches, normalized, collect, snapshotBefore)
   const mutable = edited.mutable
   for (const identity of mutable) recordSubject(sql, identity.entity, identity.id)
   if (collect) return { edited: mutable.length, records: edited.records ?? [] }
@@ -785,6 +814,7 @@ async function createUpsert(
  * @param matches - Selected identities.
  * @param changes - Normalized field patches.
  * @param collect - Whether to hydrate every edited record.
+ * @param snapshotBefore - Whether collected records represent pre-edit state.
  * @returns The number of root rows PostgreSQL allowed to update.
  */
 async function applyEdit(
@@ -793,6 +823,7 @@ async function applyEdit(
   matches: readonly SelectedIdentity[],
   changes: ReadonlyMap<string, unknown>,
   collect = false,
+  snapshotBefore = false,
 ): Promise<{
   readonly mutable: readonly SelectedIdentity[],
   readonly record?: MutationRecord,
@@ -801,10 +832,14 @@ async function applyEdit(
   if (matches.length === 0) return { mutable: [] }
   return withMutationSavepoint(options.sql, async () => {
     const mutable = await authorizeEdit(options, definition, matches)
+    const before = collect && snapshotBefore
+      ? await readEntitySnapshots(options, mutable)
+      : []
     await applyChanges(options, definition, mutable, changes)
     await verifyFinalState(options, definition, mutable)
     await writeIds(definition, options.sql, 'Entity', mutable.map(identity => identity.id), new Map())
     if (collect) {
+      if (snapshotBefore) return { mutable, records: before }
       const records: MutationRecord[] = []
       for (const identity of mutable) {
         const leaf = requireConcrete(options.entities, identity.entity)
@@ -1098,9 +1133,7 @@ async function editRelationship(
       normalized,
     )
     await verifyRelationshipState(options, relationship, written)
-    for (const identity of written) {
-      recordRelationshipSubject(sql, relationship.name, identity.endpoints)
-    }
+    recordRelationshipTransition(sql, relationship.name, mutable, written)
     if (collect) {
       const records = await readRelationshipSnapshots(options, relationship, written)
       return { edited: written.length, records }
@@ -1148,7 +1181,9 @@ async function removeRelationship(
     }
     const records = deleted.flatMap(endpoints => {
       const record = snapshotByKey.get(compositeKey(endpoints))
-      return record === undefined ? [] : [record]
+      if (record === undefined) return []
+      retireRecord(record)
+      return [record]
     })
     return collect ? { deleted: deleted.length, records } : { deleted: deleted.length }
   })
@@ -1190,9 +1225,7 @@ async function upsertRelationship(
     const changes = prepareChanges(entities, view, values, '/values')
     const written = await applyRelationshipChanges(options, relationship, mutable, changes)
     await verifyRelationshipState(options, relationship, written)
-    for (const identity of written) {
-      recordRelationshipSubject(sql, relationship.name, identity.endpoints)
-    }
+    recordRelationshipTransition(sql, relationship.name, mutable, written)
     const [identity] = written
     if (identity === undefined) {
       throw new MutationError('infrastructure', 'Upsert edit lost its mutable relationship')
@@ -1769,15 +1802,7 @@ async function selectRelationshipMatches(
 ): Promise<readonly SelectedRelationship[]> {
   const { entities, sql } = options
   const view = relationshipQueryView(relationship)
-  let normalized: Filter | undefined
-  try {
-    const field = (name: string) => recordField(view, name) as QueryFieldDefinition
-    normalized = typeof filter === 'string'
-      ? normalizeRelationshipFilter(view, filter, field)
-      : Predicate.normalize(view, filter, field) ?? undefined
-  } catch (error) {
-    throw filterFailure(error)
-  }
+  const normalized = normalizeRelationshipFilterInput(relationship, filter)
   const scopeEndpoint = scope === undefined
     ? undefined
     : relationshipEndpointForColumn(relationship, scope.column)
@@ -1851,6 +1876,27 @@ function recordField(view: EntityDefinition, name: string): EffectiveFieldDefini
   const field = view.effectiveFields.find(candidate => candidate.name === name)
   if (!field) throw new Error(`Unknown field "${view.name}.${name}"`)
   return field
+}
+
+/**
+ * Normalize any mutation filter form against a relationship record view.
+ * @param relationship - Target relationship.
+ * @param filter - Existing string, structured, or shorthand filter.
+ * @returns The canonical filter, or undefined for an empty expression.
+ */
+function normalizeRelationshipFilterInput(
+  relationship: RelationshipDefinition,
+  filter: MutationFilter,
+): Filter | undefined {
+  const view = relationshipQueryView(relationship)
+  const field = (name: string) => recordField(view, name) as QueryFieldDefinition
+  try {
+    return typeof filter === 'string'
+      ? normalizeRelationshipFilter(view, filter, field)
+      : Predicate.normalize(view, filter, field) ?? undefined
+  } catch (error) {
+    throw filterFailure(error)
+  }
 }
 
 /**
@@ -2339,9 +2385,20 @@ function attachRecordEdit(
     enumerable: false,
     value: async (changes: MutationValues) => {
       options.lifecycle.assertActive()
+      if (retiredRecords.has(record)) {
+        throw new MutationError('operation', 'This removed record can no longer be mutated')
+      }
       return apply(changes)
     },
   })
+}
+
+/**
+ * Retire one removed record handle.
+ * @param record - Removed record snapshot.
+ */
+function retireRecord(record: MutationRecord): void {
+  retiredRecords.add(record)
 }
 
 /**
@@ -2458,7 +2515,7 @@ function collectionContext(
     ))
     return {
       reference: reference?.type === FieldType.Entity ? reference : collection.reference,
-      target: requireConcrete(options.entities, collection.target),
+      target: requireEntity(options.entities, collection.target),
     }
   }
   const relationship = collection.relationship
@@ -2469,7 +2526,7 @@ function collectionContext(
       ownerField: relationship.between[collection.endpoint]?.field,
       relationship,
       remote: relationship.between[remoteIndex],
-      target: requireConcrete(options.entities, relationship.between[remoteIndex]?.target ?? ''),
+      target: requireEntity(options.entities, relationship.between[remoteIndex]?.target ?? ''),
     }
   }
   return {
@@ -2481,7 +2538,7 @@ function collectionContext(
     ),
     target: collection.targetEndpoint === undefined
       ? undefined
-      : requireConcrete(options.entities, collection.targetEndpoint.target),
+      : requireEntity(options.entities, collection.targetEndpoint.target),
     targetEndpoint: collection.targetEndpoint,
     ...(collection.viaFilter === undefined ? {} : { viaFilter: collection.viaFilter }),
   }
@@ -2556,7 +2613,8 @@ async function addReference(
   if (!isPlainRecord(value)) {
     throw new MutationError('validation', 'Collection values must be plain objects or records')
   }
-  return await createEntity(options, target, {
+  const concrete = requireConcrete(options.entities, target.name)
+  return await createEntity(options, concrete, {
     ...value,
     [reference.name]: ownerId,
   }) as MutationRecord
@@ -2629,7 +2687,8 @@ async function addRelationship(
         `Relationship ${relationship.name} cannot create an entity target`,
       )
     }
-    const created = await createEntity(options, target, entityValues) as MutationRecord
+    const concrete = requireConcrete(options.entities, target.name)
+    const created = await createEntity(options, concrete, entityValues) as MutationRecord
     remoteId = created.id
   }
   if (remoteId === undefined) {
@@ -2766,20 +2825,19 @@ async function removeRelationshipValue(
   const relationshipEndpoints = persistedRelationshipEndpoints(value, relationship)
   if (relationshipEndpoints !== undefined) {
     const endpoints = relationshipEndpoints
-    const removed = await removeRelationship(
-      options,
-      relationship,
-      {
-        filters: relationship.between.map((endpoint, index) => ({
-          field: endpoint.field,
-          operator: Operator.Comparison.Equal,
-          value: endpoints[index],
-        })),
-        operator: Operator.Logical.And,
-      },
-      scope,
-      true,
-    )
+    const endpointFilter: Filter = {
+      filters: relationship.between.map((endpoint, index) => ({
+        field: endpoint.field,
+        operator: Operator.Comparison.Equal,
+        value: endpoints[index],
+      })),
+      operator: Operator.Logical.And,
+    }
+    let filter = endpointFilter
+    if (context.viaFilter !== undefined) {
+      filter = { filters: [context.viaFilter, endpointFilter], operator: Operator.Logical.And }
+    }
+    const removed = await removeRelationship(options, relationship, filter, scope, true)
     return removed.records ?? []
   }
   const id = identityFromValue(value)
@@ -2826,7 +2884,15 @@ async function clearCollection(
       const matches = await selectMatches(options, target, {}, scope)
       const snapshots = await readEntitySnapshots(options, matches)
       if (matches.length > 0) {
-        const edited = await editEntity(options, target, {}, { [reference.name]: null }, scope, true)
+        const edited = await editEntity(
+          options,
+          target,
+          {},
+          { [reference.name]: null },
+          scope,
+          true,
+          true,
+        )
         items.push(...(edited.records ?? []))
       } else {
         items.push(...snapshots)
@@ -2891,9 +2957,12 @@ async function editCollection(
     if (!relationship || ownerField === undefined) {
       throw new MutationError('operation', 'Relationship-backed collection is unresolved')
     }
-    let scoped = filter
+    const normalized = normalizeRelationshipFilterInput(relationship, filter)
+    let scoped: MutationFilter = normalized ?? filter
     if (context.viaFilter !== undefined) {
-      scoped = { filters: [context.viaFilter, filter as Filter], operator: Operator.Logical.And }
+      scoped = normalized === undefined
+        ? context.viaFilter
+        : { filters: [context.viaFilter, normalized], operator: Operator.Logical.And }
     }
     const edited = await editRelationship(
       options,

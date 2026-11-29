@@ -5,19 +5,9 @@ import type { QueryOptions } from './Database'
 import { queryEntity, transactionClient } from './Database'
 import { Constraint } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
-import type { CollectionMutationTarget, MutationRecord } from './Mutation'
+import type { MutationRecord } from './Mutation'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
-
-type NavigableRecord = MutationRecord & Readonly<Record<
-  'children' | 'contributors' | 'members' | 'memberships',
-  CollectionMutationTarget
->> & {
-  edit(changes: Readonly<Record<string, unknown>>): Promise<{
-    readonly edited: number,
-    readonly record?: MutationRecord,
-  }>,
-}
 
 const publicActions = {
   [Action.Create]: Security.Public,
@@ -52,6 +42,16 @@ const graph = new Graph({
       security: publicActions,
     },
     {
+      fields: [{ field: 'title', type: 'String' }],
+      name: 'Asset',
+      security: publicActions,
+    },
+    {
+      extends: 'Asset',
+      fields: [{ field: 'url', type: 'String' }],
+      name: 'ImageAsset',
+    },
+    {
       fields: [
         { field: 'title', type: 'String' },
         {
@@ -61,10 +61,22 @@ const graph = new Graph({
           via: 'Membership[project = @]',
         },
         {
+          field: 'editableMemberships',
+          target: 'Membership',
+          type: 'Collection',
+          via: "Membership[project = @ $and role != 'locked']",
+        },
+        {
           field: 'contributors',
           target: 'User',
           type: 'Collection',
           via: 'Membership[project = @].user',
+        },
+        {
+          field: 'assets',
+          target: 'Asset',
+          type: 'Collection',
+          via: 'ProjectAsset[project = @].asset',
         },
       ],
       name: 'Project',
@@ -84,6 +96,14 @@ const graph = new Graph({
     }],
     fields: [{ default: 'member', field: 'role', type: 'String' }],
     name: 'Membership',
+    security: publicActions,
+  }, {
+    between: [
+      { field: 'project', target: 'Project' },
+      { field: 'asset', target: 'Asset' },
+    ],
+    fields: [],
+    name: 'ProjectAsset',
     security: publicActions,
   }],
 })
@@ -196,7 +216,7 @@ describe('Graph relationship and collection mutations', () => {
         })
         expect(membership).toMatchObject({ project: projectId, role: 'owner', user: adaId })
         expect(Object.hasOwn(membership, 'id')).toBe(false)
-        expect(await (membership as NavigableRecord).edit({ role: 'admin' })).toMatchObject({
+        expect(await membership.edit({ role: 'admin' })).toMatchObject({
           edited: 1,
           record: { project: projectId, role: 'admin', user: adaId },
         })
@@ -256,6 +276,18 @@ describe('Graph relationship and collection mutations', () => {
           fields: ['memberships.user'],
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 1, $total: 1 } }])
+
+        const movedFrom = await sql.create('User', { email: 'from@example.com', name: 'From' })
+        const movedTo = await sql.create('User', { email: 'to@example.com', name: 'To' })
+        const moving = await sql.create('Membership', {
+          project: projectId,
+          role: 'member',
+          user: movedFrom,
+        })
+        expect(await moving.edit({ user: movedTo })).toMatchObject({
+          edited: 1,
+          record: { project: projectId, role: 'member', user: movedTo.id },
+        })
       })
     }, { graph })
   })
@@ -266,8 +298,8 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
-        const other = await sql.create('Parent', { name: 'Other', title: 'Other' }) as NavigableRecord
+        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' })
+        const other = await sql.create('Parent', { name: 'Other', title: 'Other' })
         const parentId = identify(parent)
 
         const created = await parent.children.add({ name: 'First', title: 'First' })
@@ -315,6 +347,9 @@ describe('Graph relationship and collection mutations', () => {
         const cleared = await parent.children.clear()
         expect(cleared).toMatchObject({ $matched: 3, $total: 0 })
         expect(cleared.items).toHaveLength(3)
+        expect(cleared.items).toEqual(expect.arrayContaining([
+          expect.objectContaining({ parent: expect.objectContaining({ id: parentId }) }),
+        ]))
         expect(await query<{ readonly parent: unknown }>('Child', {
           fields: ['parent'],
           where: { id: firstId },
@@ -331,7 +366,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
         const projectId = identify(project)
         const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
         const grace = await sql.create('User', { email: 'grace@example.com', name: 'Grace' })
@@ -371,6 +406,20 @@ describe('Graph relationship and collection mutations', () => {
         })
         expect(await query('User', { fields: ['id'], where: { id: linusId } }))
           .toEqual([{ id: linusId }])
+        await project.members.add({ role: 'restored', user: linusId })
+        await expect(removed.items[0]?.edit({ role: 'hacked' }))
+          .rejects.toThrow(/can no longer be mutated/u)
+        expect(await query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+          fields: ['memberships.role', 'memberships.user'],
+          where: { id: projectId },
+        })).toMatchObject([{
+          memberships: {
+            items: expect.arrayContaining([
+              expect.objectContaining({ role: 'restored', user: linusId }),
+            ]),
+          },
+        }])
+        await sql.delete('Membership', { user: linusId })
 
         const duplicate = await failure(() => project.members.add(
           { role: 'owner', user: adaId },
@@ -405,9 +454,38 @@ describe('Graph relationship and collection mutations', () => {
           items: [{ project: projectId, role: 'reviewer', user: linusId }],
         })
 
+        const locked = await sql.create('Membership', {
+          project: projectId,
+          role: 'locked',
+          user: linusId,
+        })
+        expect(await project.editableMemberships.remove(locked)).toMatchObject({
+          $matched: 0,
+          $total: 3,
+        })
+        expect(await query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+          fields: ['memberships{$limit:null}'],
+          where: { id: projectId },
+        })).toMatchObject([{
+          memberships: {
+            $matched: 4,
+            $total: 4,
+            items: expect.arrayContaining([
+              expect.objectContaining({ role: 'locked', user: linusId }),
+            ]),
+          },
+        }])
+        expect(await project.editableMemberships.edit("role == 'viewer'", {
+          role: 'reviewer',
+        })).toMatchObject({
+          $matched: 1,
+          $total: 3,
+          items: [{ project: projectId, role: 'reviewer', user: graceId }],
+        })
+
         const cleared = await project.members.clear()
         expect(cleared.$total).toBe(0)
-        expect(cleared.$matched).toBeGreaterThan(0)
+        expect(cleared.$matched).toBe(4)
         expect(await query('User', {
           fields: ['id'],
           limit: null,
@@ -417,6 +495,30 @@ describe('Graph relationship and collection mutations', () => {
           fields: ['memberships.user'],
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 0, $total: 0 } }])
+      })
+    }, { graph })
+  })
+
+  test('associates and removes existing records through polymorphic collections', async () => {
+    await withDatabase('polymorphic-collection-mutations', null, async database => {
+      await database.tx(async sql => {
+        const query = <T>(entity: string, options: QueryOptions) => (
+          queryEntity<T>(transactionClient(sql), database.entities, entity, options)
+        )
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const image = await sql.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
+        expect(await project.assets.add(image)).toMatchObject({
+          $matched: 1,
+          $total: 1,
+          items: [{ asset: image.id, project: project.id }],
+        })
+        expect(await project.assets.remove(image)).toMatchObject({
+          $matched: 1,
+          $total: 0,
+          items: [{ asset: image.id, project: project.id }],
+        })
+        expect(await query('ImageAsset', { fields: ['id'], where: { id: image.id } }))
+          .toEqual([{ id: image.id }])
       })
     }, { graph })
   })
@@ -433,7 +535,7 @@ describe('Graph relationship and collection mutations', () => {
         projectId = identify(project)
         const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
         adaId = identify(ada)
-        expect(await (project as NavigableRecord).edit({ title: 'Renamed' })).toMatchObject({
+        expect(await (project).edit({ title: 'Renamed' })).toMatchObject({
           edited: 1,
           record: { id: projectId, title: 'Renamed' },
         })
@@ -467,7 +569,7 @@ describe('Graph relationship and collection mutations', () => {
         leaked = await sql.create('Parent', { name: 'Leaked', title: 'Leaked' })
       })
       if (!leaked) throw new Error('Parent was not created')
-      const child = leaked as unknown as NavigableRecord
+      const child = leaked
       await expect(child.children.add({ name: 'Late', title: 'Late' }))
         .rejects.toThrow(/after their transaction completed/u)
     }, { graph })
@@ -482,7 +584,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
         const projectId = identify(project)
         const removableA = await sql.create('User', { email: 'a@example.com', name: 'A' })
         const fixed = await sql.create('User', { email: 'fixed@example.com', name: 'Fixed' })
@@ -495,7 +597,7 @@ describe('Graph relationship and collection mutations', () => {
 
         const cleared = await project.members.clear()
         expect(cleared).toMatchObject({ $matched: 2, $total: 1 })
-        expect(cleared.items.map(item => item.role)).toEqual(['removable', 'removable'])
+        expect(cleared.items).toMatchObject([{ role: 'removable' }, { role: 'removable' }])
         expect(await query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.role'],
           where: { id: projectId },
