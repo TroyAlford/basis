@@ -66,6 +66,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
           <p>The Router system consists of several components that work together to provide complete routing functionality:</p>
           <h4>Router</h4>
           <p>The main container component that manages routing state and renders the matching route. It automatically handles browser history integration and route matching.</p>
+          <p>During server rendering and hydration, pass the request URL through the <code>url</code> prop to render the same route on both sides. Without an explicit <code>url</code>, route content resolves after mount so the initial client render matches the server shell.</p>
           <h4>Switch</h4>
           <p>Ensures only the first matching route renders. In the example above, if a user visits <code>/admin/users/123/edit</code>, only the <code>EditUser</code> component will render, not the <code>UserProfile</code> component, even though both routes match.</p>
           <h4>Route</h4>
@@ -177,7 +178,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
         </section>
         <section>
           <h3>Active Link States</h3>
-          <p>Link components automatically track their active state based on the current route. Use this to highlight the current navigation item:</p>
+          <p>Link components automatically track their active state based on the current route after mounting; server rendering and the first hydration pass use an explicit <code>active</code> prop or an inactive state so both sides agree. Use this to highlight the current navigation item:</p>
           {Code.format(`
             // Link automatically gets data-active="true" when active
             <Router.Link to="/dashboard">
