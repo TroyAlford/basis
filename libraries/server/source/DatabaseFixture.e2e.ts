@@ -52,7 +52,7 @@ const options = {
 test('custom Graph fixtures install app-role RLS and select an actor', async () => {
   await withDatabase('custom-graph-owner', owner, async database => {
     expect(await database.create('Resource', { name: 'Owner resource', workspace }))
-      .toMatchObject({ created: 1 })
+      .toMatchObject({ name: 'Owner resource' })
   }, options)
 
   await expect(withDatabase('custom-graph-viewer', viewer, async database => {

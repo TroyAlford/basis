@@ -82,7 +82,7 @@ test('serves an application directly from source with development disabled', asy
     expect(html).toContain('<h1>Native <!-- -->0</h1>')
     const source = [...html.matchAll(/<script type="module"[^>]*src="([^"]+)"/g)].map(match => match[1])[0]
     expect(source).toBeDefined()
-    expect(html).toMatch(/src="http:\/\/127\.0\.0\.1:\d+\/assets\/vendor\/vendor\.js"/)
+    expect(html).toContain('<script src="/assets/vendor/vendor.js"></script>')
     expect(html.indexOf('/assets/vendor/vendor.js')).toBeGreaterThan(-1)
     expect(html.indexOf(source ?? '')).toBeGreaterThan(html.indexOf('/assets/vendor/vendor.js'))
 
