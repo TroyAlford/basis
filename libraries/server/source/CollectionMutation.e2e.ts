@@ -794,6 +794,43 @@ describe('Graph relationship and collection mutations', () => {
     })
   })
 
+  test('edits every selected relationship in one set operation', async () => {
+    await withDatabase('relationship-batch-edit', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Batch', title: 'Batch' })
+        const users = [
+          await sql.create('User', { email: 'batch-a@example.com', name: 'Batch A' }),
+          await sql.create('User', { email: 'batch-b@example.com', name: 'Batch B' }),
+          await sql.create('User', { email: 'batch-c@example.com', name: 'Batch C' }),
+        ]
+        await sql.create('Membership', users.map(user => ({
+          project: project.id,
+          role: 'member',
+          user: user.id,
+        })))
+
+        expect(await sql.edit('Membership', { project: project.id }, { role: 'viewer' }))
+          .toMatchObject({ edited: 3 })
+
+        const [row] = await sql.query<{
+          readonly memberships: Envelope<{ readonly role: string, readonly user: string }>,
+        }>('Project', {
+          fields: ['memberships.role', 'memberships.user'],
+          where: { id: project.id },
+        })
+        expect(row?.memberships).toMatchObject({
+          $matched: 3,
+          $total: 3,
+          items: expect.arrayContaining([
+            { role: 'viewer', user: users[0]?.id },
+            { role: 'viewer', user: users[1]?.id },
+            { role: 'viewer', user: users[2]?.id },
+          ]),
+        })
+      })
+    }, { graph })
+  })
+
   test('applies relationship validation, invalid references, and transaction-bound targets', async () => {
     await withDatabase('collection-validation-lifecycle', null, async database => {
       let projectId = ''

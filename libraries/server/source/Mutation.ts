@@ -1,14 +1,11 @@
 import type { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
-import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, EntityReferenceFieldDefinition, FieldDefinition, QueryFieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
+import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, EntityReferenceFieldDefinition, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipView } from './EntityDefinitions'
 import { Operator } from './Operator'
-import { resolvePredicatePath } from './PathResolution'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
 import type { Filter } from './Predicate'
-import { ACTOR_FIELD, ACTOR_FIELD_NAME, Predicate } from './Predicate'
-import { QueryNormalizer } from './QueryNormalizer'
 import { sqlFragment, sqlText, sqlValue } from './SQL'
 
 /** Maximum records accepted by one bulk mutation. */
@@ -16,16 +13,14 @@ export const MAX_MUTATION_BATCH = 1_000
 
 /** Final Graph-native subject state inside one native transaction. */
 type SubjectState = 'deleted' | 'written'
-/** Entity ids touched by Graph-native verbs inside one native transaction. */
-const affectedSubjects = new WeakMap<object, Map<string, Map<string, SubjectState>>>()
-/** Relationship composite keys touched by Graph-native verbs inside one native transaction. */
-const affectedRelationships = new WeakMap<object, Map<string, Map<string, RelationshipSubject>>>()
+/** Entity or relationship subjects touched by Graph-native verbs inside one transaction. */
+const affectedSubjects = new WeakMap<object, Map<string, Map<string, WrittenSubject>>>()
 
-/** One written or deleted relationship subject. */
-interface RelationshipSubject {
-  /** Endpoint identities in authored order. */
-  readonly endpoints: readonly string[],
-  /** Final operation on the composite identity. */
+/** One written or deleted entity or relationship subject. */
+interface WrittenSubject {
+  /** Identity arguments in authored order: one id or the relationship endpoints. */
+  readonly args: readonly string[],
+  /** Final operation on the identity. */
   readonly state: SubjectState,
 }
 
@@ -73,47 +68,32 @@ export class MutationLifecycle {
 }
 
 /**
- * Record one Graph-native subject write or delete for transaction-final validation.
+ * Record one Graph-native entity or relationship subject for transaction-final validation.
  * @param sql - Transaction-scoped SQL client.
- * @param entity - Concrete entity name.
- * @param id - Written identity.
+ * @param name - Concrete entity or relationship name.
+ * @param args - One entity id, or relationship endpoint identities in authored order.
  * @param state - Final operation on the identity.
  */
-function recordSubject(sql: object, entity: string, id: string, state: SubjectState = 'written'): void {
-  const subjects = affectedSubjects.get(sql) ?? new Map<string, Map<string, SubjectState>>()
-  const ids = subjects.get(entity) ?? new Map<string, SubjectState>()
-  ids.set(id, state)
-  subjects.set(entity, ids)
+function recordSubject(
+  sql: object,
+  name: string,
+  args: readonly string[],
+  state: SubjectState = 'written',
+): void {
+  const subjects = affectedSubjects.get(sql) ?? new Map<string, Map<string, WrittenSubject>>()
+  const entries = subjects.get(name) ?? new Map<string, WrittenSubject>()
+  entries.set(compositeKey(args), { args: [...args], state })
+  subjects.set(name, entries)
   affectedSubjects.set(sql, subjects)
 }
 
 /**
  * Read the final Graph-native subject states inside one native transaction.
  * @param sql - Transaction-scoped SQL client.
- * @returns Entity names mapped to identities and their final operation.
+ * @returns Entity or relationship names mapped to written subjects.
  */
-function writtenSubjects(sql: object): ReadonlyMap<string, ReadonlyMap<string, SubjectState>> {
-  return affectedSubjects.get(sql) ?? new Map<string, ReadonlyMap<string, SubjectState>>()
-}
-
-/**
- * Record one Graph-native relationship write or delete for transaction-final validation.
- * @param sql - Transaction-scoped SQL client.
- * @param relationship - Relationship name.
- * @param endpoints - Endpoint identities in authored order.
- * @param state - Final operation on the composite identity.
- */
-function recordRelationshipSubject(
-  sql: object,
-  relationship: string,
-  endpoints: readonly string[],
-  state: SubjectState = 'written',
-): void {
-  const subjects = affectedRelationships.get(sql) ?? new Map<string, Map<string, RelationshipSubject>>()
-  const entries = subjects.get(relationship) ?? new Map<string, RelationshipSubject>()
-  entries.set(compositeKey(endpoints), { endpoints: [...endpoints], state })
-  subjects.set(relationship, entries)
-  affectedRelationships.set(sql, subjects)
+function writtenSubjects(sql: object): ReadonlyMap<string, ReadonlyMap<string, WrittenSubject>> {
+  return affectedSubjects.get(sql) ?? new Map<string, ReadonlyMap<string, WrittenSubject>>()
 }
 
 /**
@@ -135,21 +115,10 @@ function recordRelationshipTransition(
       before !== undefined
       && compositeKey(before.endpoints) !== compositeKey(identity.endpoints)
     ) {
-      recordRelationshipSubject(sql, relationship, before.endpoints, 'deleted')
+      recordSubject(sql, relationship, before.endpoints, 'deleted')
     }
-    recordRelationshipSubject(sql, relationship, identity.endpoints)
+    recordSubject(sql, relationship, identity.endpoints)
   }
-}
-
-/**
- * Read the final Graph-native relationship states inside one native transaction.
- * @param sql - Transaction-scoped SQL client.
- * @returns Relationship names mapped to composite identities and their final operation.
- */
-function writtenRelationships(
-  sql: object,
-): ReadonlyMap<string, ReadonlyMap<string, RelationshipSubject>> {
-  return affectedRelationships.get(sql) ?? new Map<string, ReadonlyMap<string, RelationshipSubject>>()
 }
 
 /**
@@ -172,22 +141,13 @@ function compositeKey(endpoints: readonly string[]): string {
  */
 export function snapshotWrittenSubjects(sql: object): () => void {
   const current = affectedSubjects.get(sql)
-  const snapshot = new Map<string, Map<string, SubjectState>>()
+  const snapshot = new Map<string, Map<string, WrittenSubject>>()
   if (current) {
-    for (const [entity, ids] of current) snapshot.set(entity, new Map(ids))
-  }
-  const currentRelationships = affectedRelationships.get(sql)
-  const relationshipSnapshot = new Map<string, Map<string, RelationshipSubject>>()
-  if (currentRelationships) {
-    for (const [relationship, entries] of currentRelationships) {
-      relationshipSnapshot.set(relationship, new Map(entries))
-    }
+    for (const [name, entries] of current) snapshot.set(name, new Map(entries))
   }
   return () => {
     if (snapshot.size === 0) affectedSubjects.delete(sql)
     else affectedSubjects.set(sql, snapshot)
-    if (relationshipSnapshot.size === 0) affectedRelationships.delete(sql)
-    else affectedRelationships.set(sql, relationshipSnapshot)
   }
 }
 
@@ -408,6 +368,65 @@ interface SelectedRelationship {
   readonly endpoints: readonly string[],
 }
 
+/**
+ * One persistence target's physical operations.
+ *
+ * The shared mutation lifecycle owns batching, savepoints, authorization order,
+ * cardinality, final verification, hydration and subject tracking. A target
+ * supplies only how an entity or relationship is prepared and written.
+ * @template Prepared - One prepared create value.
+ * @template Selected - One selected persisted identity.
+ */
+interface MutationTarget<Prepared, Selected> {
+  /** Apply normalized changes and return the resulting identities. */
+  apply: (
+    options: MutationOptions,
+    matches: readonly Selected[],
+    changes: ReadonlyMap<string, unknown>,
+  ) => Promise<readonly Selected[]>,
+  /** Establish write authorization and freeze the mutable set. */
+  authorize: (options: MutationOptions, matches: readonly Selected[]) => Promise<readonly Selected[]>,
+  /** Delete selected identities and return the rows PostgreSQL allowed. */
+  delete: (options: MutationOptions, matches: readonly Selected[]) => Promise<readonly Selected[]>,
+  /** Insert one prepared record. */
+  insert: (sql: BunSQL, prepared: Prepared) => Promise<void>,
+  /** Stable key for one selected identity. */
+  keySelected: (match: Selected) => string,
+  /** Concrete entity or relationship name. */
+  readonly kind: 'entity' | 'relationship',
+  /** Whether a selected identity matches one prepared create value. */
+  matchesPrepared: (match: Selected, prepared: Prepared) => boolean,
+  /** Concrete entity or relationship name. */
+  readonly name: string,
+  /** Prepare one create value. */
+  prepare: (input: MutationValues, base: string) => Prepared,
+  /** Prepare one edit value. */
+  prepareChanges: (input: MutationValues, base: string) => ReadonlyMap<string, unknown>,
+  /** Read one created record. */
+  read: (options: MutationOptions, prepared: Prepared) => Promise<MutationRecord>,
+  /** Read one selected record. */
+  readSelected: (options: MutationOptions, match: Selected) => Promise<MutationRecord>,
+  /** Record one created subject for transaction-final validation. */
+  record: (sql: object, prepared: Prepared) => void,
+  /** Record selected identities with an explicit state. */
+  recordSelected: (sql: object, matches: readonly Selected[], state?: SubjectState) => void,
+  /** Record an edit transition for transaction-final validation. */
+  recordTransition: (sql: object, before: readonly Selected[], after: readonly Selected[]) => void,
+  /** Retire hydrated snapshots that were deleted. */
+  retire: (records: readonly MutationRecord[]) => void,
+  /** Select authorized identities by filter and optional owning scope. */
+  select: (
+    options: MutationOptions,
+    filter: MutationFilter,
+    scope?: ScopeCondition,
+    restriction?: MutationFilter,
+  ) => Promise<readonly Selected[]>,
+  /** Read pre- or post-change snapshots for selected identities. */
+  snapshot: (options: MutationOptions, matches: readonly Selected[]) => Promise<readonly MutationRecord[]>,
+  /** Verify the resulting state remains writable. */
+  verify: (options: MutationOptions, matches: readonly Selected[]) => Promise<void>,
+}
+
 /** One scoped entity selection constraint. */
 interface ScopeCondition {
   /** Physical logical column carrying the owning identity. */
@@ -485,24 +504,13 @@ export async function validateTransactionState(
   entities: EntityDefinitions,
   sql: BunSQL,
 ): Promise<void> {
-  const subjects = writtenSubjects(sql)
-  for (const [name, states] of subjects) {
+  for (const [name, states] of writtenSubjects(sql)) {
     const constraints = entities.validationConstraints(name)
     if (constraints.length === 0) continue
-    const definition = entities.entity(name)
-    if (!definition || definition.abstract) continue
-    for (const [id, state] of states) {
-      if (state === 'deleted') continue
-      await validateSubject(sql, constraints, [id])
-    }
-  }
-  const relationships = writtenRelationships(sql)
-  for (const [name, states] of relationships) {
-    const constraints = entities.validationConstraints(name)
-    if (constraints.length === 0) continue
+    if (entities.entity(name)?.abstract) continue
     for (const subject of states.values()) {
       if (subject.state === 'deleted') continue
-      await validateSubject(sql, constraints, subject.endpoints)
+      await validateSubject(sql, constraints, subject.args)
     }
   }
 }
@@ -541,13 +549,11 @@ async function validateSubject(
 }
 
 /**
- * Create one entity or a finite synchronous batch atomically.
+ * Create one entity or relationship, or one finite batch, atomically.
  * @param options - Canonical definitions and transaction client.
- * @param options.entities - Canonical entity definitions.
- * @param options.sql - Transaction-scoped SQL client.
  * @param target - Exact concrete entity or relationship name.
  * @param input - One value object or a finite iterable.
- * @returns The created count.
+ * @returns The created record or the created count.
  */
 async function create(
   options: MutationOptions,
@@ -555,83 +561,43 @@ async function create(
   input: MutationValues | Iterable<MutationValues>,
 ): Promise<MutationRecord | CreateResult> {
   const relationship = options.entities.relationship(target)
-  if (relationship) return createRelationship(options, relationship, input)
-  return createEntity(options, requireConcrete(options.entities, target), input)
+  if (relationship) return createTarget(options, relationshipTarget(options.entities, relationship), input)
+  return createTarget(options, entityTarget(options.entities, requireConcrete(options.entities, target)), input)
 }
 
 /**
- * Create one entity, or one finite batch, atomically.
+ * Run one create operation through the shared mutation lifecycle.
  * @param options - Canonical definitions and transaction client.
- * @param definition - Concrete target entity.
- * @param input - One value object or finite iterable.
- * @returns The hydrated record for one object, or the created count for a batch.
+ * @param target - Resolved persistence target.
+ * @param input - One value object or a finite iterable.
+ * @returns The created record or the created count.
  */
-async function createEntity(
+async function createTarget<Prepared, Selected>(
   options: MutationOptions,
-  definition: EntityDefinition,
+  target: MutationTarget<Prepared, Selected>,
   input: MutationValues | Iterable<MutationValues>,
 ): Promise<MutationRecord | CreateResult> {
-  const { entities, sql } = options
   const single = isPlainRecord(input)
   const values = materialize(input)
-  const prepared = values.map((value, index) => prepareCreate(
-    entities,
-    definition,
-    value,
-    single ? '/values' : `/values/${index}`,
+  const prepared = values.map((value, index) => (
+    target.prepare(value, single ? '/values' : `/values/${index}`)
   ))
-  const work = async (): Promise<MutationRecord | CreateResult> => {
-    for (const item of prepared) {
-      await insert(entities, sql, definition, item)
-      recordSubject(sql, definition.name, item.id)
-    }
+  const result = await withMutationSavepoint(options.sql, async (): Promise<
+    CreateResult | { readonly item: Prepared, readonly record: MutationRecord }
+  > => {
+    for (const item of prepared) await target.insert(options.sql, item)
     if (!single) return { created: prepared.length }
     const [item] = prepared
-    if (!item) return { created: 0 }
-    return readRecord(options, definition, item.id)
-  }
-  return withMutationSavepoint(sql, work)
+    if (item === undefined) return { created: 0 }
+    return { item, record: await target.read(options, item) }
+  })
+  for (const item of prepared) target.record(options.sql, item)
+  return 'record' in result ? result.record : result
 }
 
 /**
- * Create one relationship record, or one finite batch, atomically.
+ * Patch every authorized entity or relationship selected by the filter.
  * @param options - Canonical definitions and transaction client.
- * @param relationship - Concrete named relationship.
- * @param input - One value object or finite iterable.
- * @returns The hydrated record for one object, or the created count for a batch.
- */
-async function createRelationship(
-  options: MutationOptions,
-  relationship: RelationshipDefinition,
-  input: MutationValues | Iterable<MutationValues>,
-): Promise<MutationRecord | CreateResult> {
-  const { entities, sql } = options
-  const single = isPlainRecord(input)
-  const values = materialize(input)
-  const prepared = values.map((value, index) => prepareRelationshipCreate(
-    entities,
-    relationship,
-    value,
-    single ? '/values' : `/values/${index}`,
-  ))
-  const work = async (): Promise<MutationRecord | CreateResult> => {
-    for (const item of prepared) {
-      await insertRelationship(sql, relationship, item)
-      recordRelationshipSubject(sql, relationship.name, item.endpoints)
-    }
-    if (!single) return { created: prepared.length }
-    const [item] = prepared
-    if (!item) return { created: 0 }
-    return readRelationshipRecord(options, relationship, item.endpoints)
-  }
-  return withMutationSavepoint(sql, work)
-}
-
-/**
- * Patch every authorized entity selected by the filter.
- * @param options - Canonical definitions and transaction client.
- * @param options.entities - Canonical entity definitions.
- * @param options.sql - Transaction-scoped SQL client.
  * @param target - Entity, abstract ancestor, or relationship name.
  * @param filter - Existing filter form.
  * @param changes - Field values to patch.
@@ -644,47 +610,77 @@ async function edit(
   changes: MutationValues,
 ): Promise<EditResult> {
   const relationship = options.entities.relationship(target)
-  if (relationship) return editRelationship(options, relationship, filter, changes)
-  return editEntity(options, requireEntity(options.entities, target), filter, changes)
+  if (relationship) return editTarget(options, relationshipTarget(options.entities, relationship), filter, changes)
+  return editTarget(options, entityTarget(options.entities, requireEntity(options.entities, target)), filter, changes)
 }
 
 /**
- * Patch every authorized entity selected by the filter.
+ * Run one edit operation through the shared mutation lifecycle.
  * @param options - Canonical definitions and transaction client.
- * @param definition - Entity or abstract ancestor name.
+ * @param target - Resolved persistence target.
  * @param filter - Existing filter form.
  * @param changes - Field values to patch.
  * @param scope - Optional owning-collection constraint.
  * @param collect - Whether to materialize every edited record.
  * @param snapshotBefore - Whether collected records represent pre-edit state.
+ * @param restriction - Optional authored collection predicate.
  * @returns The edited count and records.
  */
-async function editEntity(
+async function editTarget<Selected>(
   options: MutationOptions,
-  definition: EntityDefinition,
+  target: MutationTarget<unknown, Selected>,
   filter: MutationFilter,
   changes: MutationValues,
   scope?: ScopeCondition,
   collect = false,
   snapshotBefore = false,
+  restriction?: MutationFilter,
 ): Promise<EditResult & { readonly records?: readonly MutationRecord[] }> {
-  const { entities, sql } = options
-  const normalized = prepareChanges(entities, definition, changes, '/changes')
-  const matches = await selectMatches(options, definition, filter, scope)
-  const edited = await applyEdit(options, definition, matches, normalized, collect, snapshotBefore)
-  const mutable = edited.mutable
-  for (const identity of mutable) recordSubject(sql, identity.entity, identity.id)
-  if (collect) return { edited: mutable.length, records: edited.records ?? [] }
-  if (mutable.length !== 1) return { edited: mutable.length }
-  if (!edited.record) throw new MutationError('infrastructure', 'Edit record was not materialized')
-  return { edited: 1, record: edited.record }
+  const normalized = target.prepareChanges(changes, '/changes')
+  const matches = await target.select(options, filter, scope, restriction)
+  if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
+  const outcome = await withMutationSavepoint(options.sql, async (): Promise<
+    | {
+      readonly mutable: readonly Selected[],
+      readonly records: readonly MutationRecord[],
+      readonly written: readonly Selected[],
+    }
+    | {
+      readonly mutable: readonly Selected[],
+      readonly record?: MutationRecord,
+      readonly written: readonly Selected[],
+    }
+  > => {
+    const mutable = await target.authorize(options, matches)
+    const before = collect && snapshotBefore ? await target.snapshot(options, mutable) : []
+    const written = await target.apply(options, mutable, normalized)
+    await target.verify(options, written)
+    if (collect) {
+      return {
+        mutable,
+        records: snapshotBefore ? before : await target.snapshot(options, written),
+        written,
+      }
+    }
+    const [match] = written
+    return {
+      mutable,
+      ...(written.length === 1 && match !== undefined
+        ? { record: await target.readSelected(options, match) }
+        : {}),
+      written,
+    }
+  })
+  target.recordTransition(options.sql, outcome.mutable, outcome.written)
+  if ('records' in outcome) return { edited: outcome.written.length, records: outcome.records }
+  if (outcome.written.length !== 1) return { edited: outcome.written.length }
+  if (!outcome.record) throw new MutationError('infrastructure', 'Edit record was not materialized')
+  return { edited: 1, record: outcome.record }
 }
 
 /**
- * Delete every authorized entity selected by the filter.
+ * Delete every authorized entity or relationship selected by the filter.
  * @param options - Canonical definitions and transaction client.
- * @param options.entities - Canonical entity definitions.
- * @param options.sql - Transaction-scoped SQL client.
  * @param target - Entity, abstract ancestor, or relationship name.
  * @param filter - Existing filter form.
  * @returns The deleted count.
@@ -695,45 +691,51 @@ async function remove(
   filter: MutationFilter,
 ): Promise<DeleteResult> {
   const relationship = options.entities.relationship(target)
-  if (relationship) return removeRelationship(options, relationship, filter)
-  return removeEntity(options, requireEntity(options.entities, target), filter)
+  if (relationship) return removeTarget(options, relationshipTarget(options.entities, relationship), filter)
+  return removeTarget(options, entityTarget(options.entities, requireEntity(options.entities, target)), filter)
 }
 
 /**
- * Delete every authorized entity selected by the filter.
+ * Run one delete operation through the shared mutation lifecycle.
  * @param options - Canonical definitions and transaction client.
- * @param definition - Entity or abstract ancestor name.
+ * @param target - Resolved persistence target.
  * @param filter - Existing filter form.
  * @param scope - Optional owning-collection constraint.
  * @param collect - Whether to snapshot every deleted record.
+ * @param restriction - Optional authored collection predicate.
  * @returns The deleted count and records.
  */
-async function removeEntity(
+async function removeTarget<Selected>(
   options: MutationOptions,
-  definition: EntityDefinition,
+  target: MutationTarget<unknown, Selected>,
   filter: MutationFilter,
   scope?: ScopeCondition,
   collect = false,
+  restriction?: MutationFilter,
 ): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
-  const { entities, sql } = options
-  const matches = await selectMatches(options, definition, filter, scope)
-  const snapshots = collect ? await readEntitySnapshots(options, matches) : []
-  let deleted = 0
-  for (const [leaf, identities] of groupByIdentity(matches)) {
-    const ids = identities.map(identity => identity.id)
-    const ancestry = entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
-    const deletedIds = await deleteChain(sql, leaf, ancestry, ids)
-    for (const id of deletedIds) recordSubject(sql, leaf, id, 'deleted')
-    deleted += deletedIds.length
-  }
-  return collect ? { deleted, records: snapshots } : { deleted }
+  const matches = await target.select(options, filter, scope, restriction)
+  if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
+  const outcome = await withMutationSavepoint(options.sql, async () => {
+    const snapshots = collect ? await target.snapshot(options, matches) : []
+    const deleted = await target.delete(options, matches)
+    return { deleted, snapshots }
+  })
+  target.recordSelected(options.sql, outcome.deleted, 'deleted')
+  if (!collect) return { deleted: outcome.deleted.length }
+  const snapshotByKey = new Map(matches.map((match, index) => (
+    [target.keySelected(match), outcome.snapshots[index]] as const
+  )))
+  const records = outcome.deleted.flatMap(match => {
+    const snapshot = snapshotByKey.get(target.keySelected(match))
+    return snapshot === undefined ? [] : [snapshot]
+  })
+  target.retire(records)
+  return { deleted: outcome.deleted.length, records }
 }
 
 /**
- * Edit one authorized match, or create when no match is mutable by the actor.
+ * Edit one authorized entity or relationship, or create when none is mutable.
  * @param options - Canonical definitions and transaction client.
- * @param options.entities - Canonical entity definitions.
- * @param options.sql - Transaction-scoped SQL client.
  * @param target - Exact concrete entity or relationship name.
  * @param filter - Existing filter form.
  * @param values - Values used by either branch.
@@ -746,143 +748,98 @@ async function upsert(
   values: MutationValues,
 ): Promise<UpsertResult> {
   const relationship = options.entities.relationship(target)
-  if (relationship) return upsertRelationship(options, relationship, filter, values)
-  return upsertEntity(options, requireConcrete(options.entities, target), filter, values)
+  if (relationship) {
+    return upsertTarget(
+      options,
+      relationshipTarget(options.entities, relationship),
+      filter,
+      values,
+    )
+  }
+  return upsertTarget(
+    options,
+    entityTarget(options.entities, requireConcrete(options.entities, target)),
+    filter,
+    values,
+  )
 }
 
 /**
- * Edit one authorized entity match, or create when no match is mutable by the actor.
+ * Run one upsert through the shared mutation lifecycle.
  * @param options - Canonical definitions and transaction client.
- * @param definition - Exact concrete entity.
+ * @param target - Resolved persistence target.
  * @param filter - Existing filter form.
  * @param values - Values used by either branch.
  * @returns Which branch ran.
  */
-async function upsertEntity(
+async function upsertTarget<Prepared, Selected>(
   options: MutationOptions,
-  definition: EntityDefinition,
+  target: MutationTarget<Prepared, Selected>,
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  const { entities, sql } = options
-  await lockTarget(sql, definition.name)
-  const matches = await selectMatches(options, definition, filter)
-  if (matches.length === 0) {
-    return createUpsert(options, definition, filter, values)
-  }
-
-  const outcome = await withMutationSavepoint(sql, async (): Promise<
-    { readonly mutable: readonly SelectedIdentity[], readonly record: MutationRecord } | { readonly create: true }
+  await lockTarget(options.sql, target.name)
+  const matches = await target.select(options, filter)
+  if (matches.length === 0) return createUpsertTarget(options, target, filter, values)
+  const outcome = await withMutationSavepoint(options.sql, async (): Promise<
+    | { readonly create: true }
+    | {
+      readonly mutable: readonly Selected[],
+      readonly record: MutationRecord,
+      readonly written: readonly Selected[],
+    }
   > => {
-    const mutable = await authorizeEdit(options, definition, matches)
+    const mutable = await target.authorize(options, matches)
     if (mutable.length === 0) return { create: true }
     if (mutable.length > 1) {
+      const kind = target.kind === 'entity' ? 'entities' : 'relationships'
       throw new MutationError(
         'cardinality',
-        `Upsert selected ${mutable.length} mutable entities; exactly one is required`,
+        `Upsert selected ${mutable.length} mutable ${kind}; exactly one is required`,
       )
     }
-    const changes = prepareChanges(entities, definition, values, '/values')
-    await applyChanges(options, definition, mutable, changes)
-    await verifyFinalState(options, definition, mutable)
-    await writeIds(definition, sql, 'Entity', mutable.map(identity => identity.id), new Map())
-    const [identity] = mutable
-    if (identity === undefined) throw new MutationError('infrastructure', 'Upsert edit lost its mutable row')
-    return {
-      mutable,
-      record: await readRecord(options, definition, identity.id),
+    const changes = target.prepareChanges(values, '/values')
+    const written = await target.apply(options, mutable, changes)
+    await target.verify(options, written)
+    const [match] = written
+    if (match === undefined) {
+      throw new MutationError('infrastructure', 'Upsert edit lost its mutable row')
     }
+    return { mutable, record: await target.readSelected(options, match), written }
   })
-  if ('create' in outcome) return createUpsert(options, definition, filter, values)
-  const mutable = outcome.mutable
-  for (const identity of mutable) recordSubject(sql, identity.entity, identity.id)
+  if ('create' in outcome) return createUpsertTarget(options, target, filter, values)
+  target.recordTransition(options.sql, outcome.mutable, outcome.written)
   return { created: 0, edited: 1, record: outcome.record }
 }
 
 /**
  * Create one upsert row and prove it satisfies the same selection filter.
- *
- * The savepoint keeps a non-matching create payload from leaving a row behind
- * when a caller catches the stable mutation error inside an outer transaction.
  * @param options - Canonical definitions and transaction client.
- * @param options.entities - Canonical entity definitions.
- * @param options.sql - Transaction-scoped SQL client.
- * @param definition - Concrete target entity.
+ * @param target - Resolved persistence target.
  * @param filter - Selection filter reused for verification.
  * @param values - Create branch values.
  * @returns The created count.
  */
-async function createUpsert(
+async function createUpsertTarget<Prepared, Selected>(
   options: MutationOptions,
-  definition: EntityDefinition,
+  target: MutationTarget<Prepared, Selected>,
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  const { entities, sql } = options
-  const result = await withMutationSavepoint(sql, async () => {
-    const prepared = prepareCreate(entities, definition, values, '/values')
-    await insert(entities, sql, definition, prepared)
-    const matches = await selectMatches(options, definition, filter)
-    if (!matches.some(match => match.id === prepared.id)) {
+  const result = await withMutationSavepoint(options.sql, async () => {
+    const prepared = target.prepare(values, '/values')
+    await target.insert(options.sql, prepared)
+    const matches = await target.select(options, filter)
+    if (!matches.some(match => target.matchesPrepared(match, prepared))) {
       throw new MutationError(
         'operation',
         'Upsert create values do not satisfy the selection filter',
       )
     }
-    return {
-      item: prepared,
-      record: await readRecord(options, definition, prepared.id),
-    }
+    return { item: prepared, record: await target.read(options, prepared) }
   })
-  recordSubject(sql, definition.name, result.item.id)
+  target.record(options.sql, result.item)
   return { created: 1, edited: 0, record: result.record }
-}
-
-/**
- * Apply one edit to already-selected identities.
- * @param options - Canonical definitions and transaction client.
- * @param definition - Entity or abstract ancestor.
- * @param matches - Selected identities.
- * @param changes - Normalized field patches.
- * @param collect - Whether to hydrate every edited record.
- * @param snapshotBefore - Whether collected records represent pre-edit state.
- * @returns The number of root rows PostgreSQL allowed to update.
- */
-async function applyEdit(
-  options: MutationOptions,
-  definition: EntityDefinition,
-  matches: readonly SelectedIdentity[],
-  changes: ReadonlyMap<string, unknown>,
-  collect = false,
-  snapshotBefore = false,
-): Promise<{
-  readonly mutable: readonly SelectedIdentity[],
-  readonly record?: MutationRecord,
-  readonly records?: readonly MutationRecord[],
-}> {
-  if (matches.length === 0) return { mutable: [] }
-  return withMutationSavepoint(options.sql, async () => {
-    const mutable = await authorizeEdit(options, definition, matches)
-    const before = collect && snapshotBefore
-      ? await readEntitySnapshots(options, mutable)
-      : []
-    await applyChanges(options, definition, mutable, changes)
-    await verifyFinalState(options, definition, mutable)
-    await writeIds(definition, options.sql, 'Entity', mutable.map(identity => identity.id), new Map())
-    if (collect) {
-      if (snapshotBefore) return { mutable, records: before }
-      const records: MutationRecord[] = []
-      for (const identity of mutable) {
-        const leaf = requireConcrete(options.entities, identity.entity)
-        records.push(await readRecord(options, leaf, identity.id))
-      }
-      return { mutable, records }
-    }
-    const [identity] = mutable
-    if (mutable.length !== 1 || identity === undefined) return { mutable }
-    const leaf = requireConcrete(options.entities, identity.entity)
-    return { mutable, record: await readRecord(options, leaf, identity.id) }
-  })
 }
 
 /**
@@ -1133,177 +1090,129 @@ async function insertRelationship(
 }
 
 /**
- * Patch every authorized relationship selected by the filter.
- * @param options - Canonical definitions and transaction client.
- * @param relationship - Target relationship.
- * @param filter - Existing filter form.
- * @param changes - Field values to patch.
- * @param scope - Optional owning-collection constraint.
- * @param collect - Whether to materialize every edited record.
- * @returns The edited count and records.
+ * Build the persistence target for one entity definition.
+ * @param entities - Canonical definitions.
+ * @param definition - Concrete target entity.
+ * @returns The entity's mutation target.
  */
-async function editRelationship(
-  options: MutationOptions,
+function entityTarget(
+  entities: EntityDefinitions,
+  definition: EntityDefinition,
+): MutationTarget<PreparedCreate, SelectedIdentity> {
+  return {
+    apply: async (options, matches, changes) => {
+      await applyChanges(options, definition, matches, changes)
+      return matches
+    },
+    authorize: (options, matches) => authorizeEdit(options, definition, matches),
+    delete: async (options, matches) => {
+      const deleted: SelectedIdentity[] = []
+      for (const [leaf, identities] of groupByIdentity(matches)) {
+        const ids = identities.map(identity => identity.id)
+        const ancestry = entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
+        const deletedIds = await deleteChain(options.sql, leaf, ancestry, ids)
+        for (const id of deletedIds) deleted.push({ entity: leaf, id })
+      }
+      return deleted
+    },
+    insert: (sql, prepared) => insert(entities, sql, definition, prepared),
+    keySelected: match => match.id,
+    kind: 'entity',
+    matchesPrepared: (match, prepared) => match.id === prepared.id,
+    name: definition.name,
+    prepare: (input, base) => prepareCreate(entities, definition, input, base),
+    prepareChanges: (input, base) => prepareChanges(entities, definition, input, base),
+    read: (options, prepared) => readRecord(options, definition, prepared.id),
+    readSelected: (options, match) => readRecord(
+      options,
+      requireConcrete(entities, match.entity),
+      match.id,
+    ),
+    record: (sql, prepared) => recordSubject(sql, definition.name, [prepared.id]),
+    recordSelected: (sql, matches, state = 'written') => {
+      for (const identity of matches) recordSubject(sql, identity.entity, [identity.id], state)
+    },
+    recordTransition: (sql, _before, after) => {
+      for (const identity of after) recordSubject(sql, identity.entity, [identity.id])
+    },
+    retire: () => undefined,
+    select: (options, filter, scope) => selectMatches(options, definition, filter, scope),
+    snapshot: (options, matches) => readEntitySnapshots(options, matches),
+    verify: async (options, matches) => {
+      await verifyFinalState(options, definition, matches)
+      await writeIds(
+        definition,
+        options.sql,
+        'Entity',
+        matches.map(identity => identity.id),
+        new Map(),
+      )
+    },
+  }
+}
+
+/**
+ * Build the persistence target for one named relationship.
+ * @param entities - Canonical definitions.
+ * @param relationship - Concrete target relationship.
+ * @returns The relationship's mutation target.
+ */
+function relationshipTarget(
+  entities: EntityDefinitions,
   relationship: RelationshipDefinition,
-  filter: MutationFilter,
-  changes: MutationValues,
-  scope?: ScopeCondition,
-  collect = false,
-): Promise<EditResult & { readonly records?: readonly MutationRecord[] }> {
-  const { entities, sql } = options
-  const view = relationshipView(relationship)
-  const normalized = prepareChanges(entities, view, changes, '/changes')
-  const matches = await selectRelationshipMatches(options, relationship, filter, scope)
-  if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
-  return withMutationSavepoint(sql, async () => {
-    const mutable = await authorizeRelationshipEdit(options, relationship, matches)
-    const written = await applyRelationshipChanges(
+): MutationTarget<PreparedRelationship, SelectedRelationship> {
+  return {
+    apply: (options, matches, changes) => applyRelationshipChanges(
       options,
       relationship,
-      mutable,
-      normalized,
-    )
-    await verifyRelationshipState(options, relationship, written)
-    recordRelationshipTransition(sql, relationship.name, mutable, written)
-    if (collect) {
-      const records = await readRelationshipSnapshots(options, relationship, written)
-      return { edited: written.length, records }
-    }
-    if (written.length !== 1) return { edited: written.length }
-    const [identity] = written
-    if (identity === undefined) throw new MutationError('infrastructure', 'Edit relationship was lost')
-    return {
-      edited: 1,
-      record: await readRelationshipRecord(options, relationship, identity.endpoints),
-    }
-  })
-}
-
-/**
- * Delete every authorized relationship selected by the filter.
- * @param options - Canonical definitions and transaction client.
- * @param relationship - Target relationship.
- * @param filter - Existing filter form.
- * @param scope - Optional owning-collection constraint.
- * @param collect - Whether to snapshot every deleted record.
- * @returns The deleted count and records.
- */
-async function removeRelationship(
-  options: MutationOptions,
-  relationship: RelationshipDefinition,
-  filter: MutationFilter,
-  scope?: ScopeCondition,
-  collect = false,
-): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
-  const { sql } = options
-  const matches = await selectRelationshipMatches(options, relationship, filter, scope)
-  if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
-  return withMutationSavepoint(sql, async () => {
-    const snapshots = collect
-      ? await readRelationshipSnapshots(options, relationship, matches)
-      : []
-    const snapshotByKey = new Map(snapshots.map((record, index) => [
-      compositeKey(matches[index]?.endpoints ?? []),
-      record,
-    ]))
-    const deleted = await deleteRelationshipKeys(sql, relationship, matches)
-    for (const endpoints of deleted) {
-      recordRelationshipSubject(sql, relationship.name, endpoints, 'deleted')
-    }
-    const records = deleted.flatMap(endpoints => {
-      const record = snapshotByKey.get(compositeKey(endpoints))
-      if (record === undefined) return []
-      retireRecord(record)
-      return [record]
-    })
-    return collect ? { deleted: deleted.length, records } : { deleted: deleted.length }
-  })
-}
-
-/**
- * Edit one authorized relationship, or create when no match is mutable by the actor.
- * @param options - Canonical definitions and transaction client.
- * @param relationship - Target relationship.
- * @param filter - Existing filter form.
- * @param values - Values used by either branch.
- * @returns Which branch ran.
- */
-async function upsertRelationship(
-  options: MutationOptions,
-  relationship: RelationshipDefinition,
-  filter: MutationFilter,
-  values: MutationValues,
-): Promise<UpsertResult> {
-  const { entities, sql } = options
-  await lockTarget(sql, relationship.name)
-  const matches = await selectRelationshipMatches(options, relationship, filter)
-  if (matches.length === 0) {
-    return createRelationshipUpsert(options, relationship, filter, values)
+      matches,
+      changes,
+    ),
+    authorize: (options, matches) => authorizeRelationshipEdit(options, relationship, matches),
+    delete: (options, matches) => deleteRelationshipKeys(options.sql, relationship, matches),
+    insert: (sql, prepared) => insertRelationship(sql, relationship, prepared),
+    keySelected: match => compositeKey(match.endpoints),
+    kind: 'relationship',
+    matchesPrepared: (match, prepared) => (
+      compositeKey(match.endpoints) === compositeKey(prepared.endpoints)
+    ),
+    name: relationship.name,
+    prepare: (input, base) => prepareRelationshipCreate(entities, relationship, input, base),
+    prepareChanges: (input, base) => prepareChanges(
+      entities,
+      relationshipView(relationship),
+      input,
+      base,
+    ),
+    read: (options, prepared) => readRelationshipRecord(options, relationship, prepared.endpoints),
+    readSelected: (options, match) => readRelationshipRecord(
+      options,
+      relationship,
+      match.endpoints,
+    ),
+    record: (sql, prepared) => recordSubject(sql, relationship.name, prepared.endpoints),
+    recordSelected: (sql, matches, state = 'written') => {
+      for (const match of matches) recordSubject(sql, relationship.name, match.endpoints, state)
+    },
+    recordTransition: (sql, before, after) => recordRelationshipTransition(
+      sql,
+      relationship.name,
+      before,
+      after,
+    ),
+    retire: records => {
+      for (const record of records) retireRecord(record)
+    },
+    select: (options, filter, scope, restriction) => selectRelationshipMatches(
+      options,
+      relationship,
+      filter,
+      scope,
+      restriction,
+    ),
+    snapshot: (options, matches) => readRelationshipSnapshots(options, relationship, matches),
+    verify: (options, matches) => verifyRelationshipState(options, relationship, matches),
   }
-  const outcome = await withMutationSavepoint(sql, async (): Promise<
-    | { readonly mutable: readonly SelectedRelationship[], readonly record: MutationRecord }
-    | { readonly create: true }
-  > => {
-    const mutable = await authorizeRelationshipEdit(options, relationship, matches)
-    if (mutable.length === 0) return { create: true }
-    if (mutable.length > 1) {
-      throw new MutationError(
-        'cardinality',
-        `Upsert selected ${mutable.length} mutable relationships; exactly one is required`,
-      )
-    }
-    const view = relationshipView(relationship)
-    const changes = prepareChanges(entities, view, values, '/values')
-    const written = await applyRelationshipChanges(options, relationship, mutable, changes)
-    await verifyRelationshipState(options, relationship, written)
-    recordRelationshipTransition(sql, relationship.name, mutable, written)
-    const [identity] = written
-    if (identity === undefined) {
-      throw new MutationError('infrastructure', 'Upsert edit lost its mutable relationship')
-    }
-    return {
-      mutable,
-      record: await readRelationshipRecord(options, relationship, identity.endpoints),
-    }
-  })
-  if ('create' in outcome) {
-    return createRelationshipUpsert(options, relationship, filter, values)
-  }
-  return { created: 0, edited: 1, record: outcome.record }
-}
-
-/**
- * Create one relationship and prove it satisfies the same selection filter.
- * @param options - Canonical definitions and transaction client.
- * @param relationship - Target relationship.
- * @param filter - Selection filter reused for verification.
- * @param values - Create branch values.
- * @returns The created count.
- */
-async function createRelationshipUpsert(
-  options: MutationOptions,
-  relationship: RelationshipDefinition,
-  filter: MutationFilter,
-  values: MutationValues,
-): Promise<UpsertResult> {
-  const { entities, sql } = options
-  const result = await withMutationSavepoint(sql, async () => {
-    const prepared = prepareRelationshipCreate(entities, relationship, values, '/values')
-    await insertRelationship(sql, relationship, prepared)
-    const matches = await selectRelationshipMatches(options, relationship, filter)
-    if (!matches.some(match => compositeKey(match.endpoints) === compositeKey(prepared.endpoints))) {
-      throw new MutationError(
-        'operation',
-        'Upsert create values do not satisfy the selection filter',
-      )
-    }
-    return {
-      item: prepared,
-      record: await readRelationshipRecord(options, relationship, prepared.endpoints),
-    }
-  })
-  recordRelationshipSubject(sql, relationship.name, result.item.endpoints)
-  return { created: 1, edited: 0, record: result.record }
 }
 
 /**
@@ -1823,6 +1732,7 @@ async function selectMatches(
  * @param relationship - Target relationship.
  * @param filter - Existing filter form.
  * @param scope - Optional owning-collection constraint.
+ * @param restriction - Optional authored collection predicate.
  * @returns Selected composite identities in stable order.
  */
 async function selectRelationshipMatches(
@@ -1830,6 +1740,7 @@ async function selectRelationshipMatches(
   relationship: RelationshipDefinition,
   filter: MutationFilter,
   scope?: ScopeCondition,
+  restriction?: MutationFilter,
 ): Promise<readonly SelectedRelationship[]> {
   let compiled: ReturnType<typeof compileRelationshipMutationQuery>
   try {
@@ -1838,6 +1749,7 @@ async function selectRelationshipMatches(
       relationship,
       filter,
       scope,
+      restriction,
     )
   } catch (error) {
     throw filterFailure(error)
@@ -1850,76 +1762,6 @@ async function selectRelationshipMatches(
   } catch (error) {
     throw databaseFailure(error)
   }
-}
-
-/**
- * Normalize any mutation filter form against a relationship record view.
- * @param entities - Canonical definitions.
- * @param relationship - Target relationship.
- * @param filter - Existing string, structured, or shorthand filter.
- * @returns The canonical filter, or undefined for an empty expression.
- */
-function normalizeRelationshipFilterInput(
-  entities: EntityDefinitions,
-  relationship: RelationshipDefinition,
-  filter: MutationFilter,
-): Filter | undefined {
-  const view = relationshipView(relationship)
-  const field = (name: string) => relationshipFilterField(entities, relationship, name)
-  try {
-    return typeof filter === 'string'
-      ? normalizeRelationshipFilter(view, filter, field)
-      : Predicate.normalize(view, filter, field) ?? undefined
-  } catch (error) {
-    throw filterFailure(error)
-  }
-}
-
-/**
- * Normalize a string filter against a relationship record view.
- * @param view - Relationship filter view.
- * @param filter - String filter expression.
- * @param field - Field resolver.
- * @returns The canonical filter, or undefined for an empty expression.
- */
-function normalizeRelationshipFilter(
-  view: EntityDefinition,
-  filter: string,
-  field: (name: string) => QueryFieldDefinition,
-): Filter | undefined {
-  return QueryNormalizer.normalize(view, filter, field) ?? undefined
-}
-
-/**
- * Resolve one canonical relationship filter path, including endpoint traversal.
- * @param entities - Canonical definitions.
- * @param relationship - Target relationship.
- * @param name - Logical field or dotted reference path.
- * @returns The terminal predicate field, with endpoint references exposed as identities.
- */
-function relationshipFilterField(
-  entities: EntityDefinitions,
-  relationship: RelationshipDefinition,
-  name: string,
-): QueryFieldDefinition {
-  if (name === ACTOR_FIELD_NAME) return ACTOR_FIELD
-  const view = relationshipView(relationship)
-  const resolved = resolvePredicatePath(view, name, { definitions: entities })
-  if ('kind' in resolved) {
-    if (resolved.kind === 'unknown') {
-      const segment = name.split('.').pop() ?? name
-      throw new Error(`Unknown field "${relationship.name}.${segment}"`)
-    }
-    if (resolved.kind === 'non-reference') {
-      throw new Error(`Filter path "${name}" traverses non-reference field "${resolved.segment}"`)
-    }
-    throw new Error(`Filter path "${name}" exceeds the maximum reference depth`)
-  }
-  const terminal = resolved.terminal
-  if ('kind' in terminal) {
-    throw new Error(`Filter path "${name}" is a collection navigation, not a scalar path`)
-  }
-  return terminal
 }
 
 /**
@@ -1947,22 +1789,36 @@ async function applyRelationshipChanges(
   if (assignments.length === 0) {
     return [...matches]
   }
-  const written: SelectedRelationship[] = []
-  for (const match of matches) {
-    const bindings = [...assignmentBindings]
-    const condition = relationshipKeyCondition(relationship, match.endpoints, bindings)
-    const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
-    const rows = await execute(sql, {
-      sql: `UPDATE ${quote(relationship.name)} SET ${assignments.join(', ')} ` +
-        `WHERE ${condition} RETURNING ${columns.join(', ')}`,
-      values: bindings,
+  const bindings = [...assignmentBindings]
+  const targetColumns = relationship.between.map((_endpoint, index) => `c${index}`)
+  const targets = matches.map((match, index) => {
+    bindings.push(index)
+    const ordinal = `$${bindings.length}`
+    const endpoints = match.endpoints.map(value => {
+      bindings.push(value)
+      return `$${bindings.length}`
     })
-    for (const row of rows) {
-      written.push({
-        endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
-      })
-    }
-  }
+    return `(${ordinal}, ${endpoints.join(', ')})`
+  })
+  const join = relationship.between.map((endpoint, index) => (
+    `${quote('r')}.${quote(`${endpoint.field}.id`)} = ${quote('t')}.${quote(targetColumns[index] ?? '')}`
+  )).join(' AND ')
+  const columns = relationship.between.map(endpoint => (
+    `${quote('r')}.${quote(`${endpoint.field}.id`)}`
+  ))
+  const rows = await execute(sql, {
+    sql: `WITH ${quote('t')}(${['ord', ...targetColumns].map(column => quote(column)).join(', ')}) AS (` +
+      `VALUES ${targets.join(', ')}) ` +
+      `UPDATE ${quote(relationship.name)} AS ${quote('r')} SET ${assignments.join(', ')} ` +
+      `FROM ${quote('t')} WHERE ${join} ` +
+      `RETURNING ${quote('t')}.${quote('ord')} AS ${quote('ord')}, ${columns.join(', ')}`,
+    values: bindings,
+  })
+  const written = [...rows]
+    .sort((left, right) => Number(left.ord) - Number(right.ord))
+    .map(row => ({
+      endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
+    }))
   if (written.length !== matches.length) {
     throw new MutationError(
       'authorization',
@@ -1991,6 +1847,23 @@ function relationshipKeyCondition(
 }
 
 /**
+ * Build one set membership condition for several relationship composite keys.
+ * @param relationship - Target relationship.
+ * @param matches - Composite identities.
+ * @param bindings - Binding sink.
+ * @returns The SQL condition.
+ */
+function relationshipKeysCondition(
+  relationship: RelationshipDefinition,
+  matches: readonly SelectedRelationship[],
+  bindings: unknown[],
+): string {
+  return matches.map(match => (
+    `(${relationshipKeyCondition(relationship, match.endpoints, bindings)})`
+  )).join(' OR ')
+}
+
+/**
  * Establish write authorization and freeze the mutable relationship set.
  * @param options - Canonical definitions and transaction client.
  * @param relationship - Target relationship.
@@ -2002,22 +1875,20 @@ async function authorizeRelationshipEdit(
   relationship: RelationshipDefinition,
   matches: readonly SelectedRelationship[],
 ): Promise<readonly SelectedRelationship[]> {
+  if (matches.length === 0) return []
   const { sql } = options
-  const allowed: SelectedRelationship[] = []
-  for (const match of matches) {
-    const bindings: unknown[] = []
-    const condition = relationshipKeyCondition(relationship, match.endpoints, bindings)
-    const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
-    const rows = await execute(sql, {
-      sql: `UPDATE ${quote(relationship.name)} SET ` +
-        `${quote(`${relationship.between[0]?.field ?? 'id'}.id`)} = ` +
-        `${quote(`${relationship.between[0]?.field ?? 'id'}.id`)} ` +
-        `WHERE ${condition} RETURNING ${columns.join(', ')}`,
-      values: bindings,
-    })
-    if (rows.length === 1) allowed.push(match)
-  }
-  return allowed
+  const bindings: unknown[] = []
+  const condition = relationshipKeysCondition(relationship, matches, bindings)
+  const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
+  const identityColumn = quote(`${relationship.between[0]?.field ?? 'id'}.id`)
+  const rows = await execute(sql, {
+    sql: `UPDATE ${quote(relationship.name)} SET ${identityColumn} = ${identityColumn} ` +
+      `WHERE ${condition} RETURNING ${columns.join(', ')}`,
+    values: bindings,
+  })
+  return rows.map(row => ({
+    endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
+  }))
 }
 
 /**
@@ -2051,22 +1922,19 @@ async function deleteRelationshipKeys(
   sql: BunSQL,
   relationship: RelationshipDefinition,
   matches: readonly SelectedRelationship[],
-): Promise<readonly (readonly string[])[]> {
-  const deleted: string[][] = []
+): Promise<readonly SelectedRelationship[]> {
+  if (matches.length === 0) return []
+  const bindings: unknown[] = []
+  const condition = relationshipKeysCondition(relationship, matches, bindings)
   const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
-  for (const match of matches) {
-    const bindings: unknown[] = []
-    const condition = relationshipKeyCondition(relationship, match.endpoints, bindings)
-    const rows = await execute(sql, {
-      sql: `DELETE FROM ${quote(relationship.name)} WHERE ${condition} ` +
-        `RETURNING ${columns.join(', ')}`,
-      values: bindings,
-    })
-    for (const row of rows) {
-      deleted.push(relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])))
-    }
-  }
-  return deleted
+  const rows = await execute(sql, {
+    sql: `DELETE FROM ${quote(relationship.name)} WHERE ${condition} ` +
+      `RETURNING ${columns.join(', ')}`,
+    values: bindings,
+  })
+  return rows.map(row => ({
+    endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
+  }))
 }
 
 /**
@@ -2107,14 +1975,10 @@ async function readRelationshipSnapshots(
   relationship: RelationshipDefinition,
   matches: readonly SelectedRelationship[],
 ): Promise<readonly MutationRecord[]> {
+  if (matches.length === 0) return []
   const { sql } = options
   const bindings: unknown[] = []
-  const conditions = matches.map(match => `(${relationshipKeyCondition(
-    relationship,
-    match.endpoints,
-    bindings,
-  )})`)
-  if (conditions.length === 0) return []
+  const condition = relationshipKeysCondition(relationship, matches, bindings)
   const columns = [
     ...relationship.between.map(endpoint => ({
       alias: endpoint.field,
@@ -2131,16 +1995,16 @@ async function readRelationshipSnapshots(
     sql: `SELECT ${columns.map(column => (
       `${quote(column.column)} AS ${quote(column.alias)}`
     )).join(', ')} FROM ${quote(relationship.name)} ` +
-      `WHERE ${conditions.join(' OR ')}`,
+      `WHERE ${condition}`,
     values: bindings,
   })
   const byKey = new Map(rows.map(row => {
     const record = hydrateRelationshipRow(relationship, row)
     const endpoints = relationship.between.map(endpoint => String(row[endpoint.field]))
     attachRecordEdit(options, record, changes => (
-      editRelationship(
+      editTarget(
         options,
-        relationship,
+        relationshipTarget(options.entities, relationship),
         {
           filters: relationship.between.map((endpoint, index) => ({
             field: endpoint.field,
@@ -2334,7 +2198,7 @@ async function readRecord(
   const record = compiled.hydrate(row) as MutationRecord
   markRecord(record, { kind: 'entity', name: definition.name })
   attachRecordEdit(options, record, changes => (
-    editEntity(options, definition, { id }, changes)
+    editTarget(options, entityTarget(options.entities, definition), { id }, changes)
   ))
   return attachCollections(options, definition, record)
 }
@@ -2591,9 +2455,9 @@ async function addReference(
   }
   if (isPersistedEntity(value, options.entities, target.name)) {
     const id = String(value.id)
-    const edited = await editEntity(
+    const edited = await editTarget(
       options,
-      target,
+      entityTarget(options.entities, target),
       { id },
       { [reference.name]: ownerId },
     )
@@ -2609,7 +2473,7 @@ async function addReference(
     throw new MutationError('validation', 'Collection values must be plain objects or records')
   }
   const concrete = requireConcrete(options.entities, target.name)
-  return await createEntity(options, concrete, {
+  return await createTarget(options, entityTarget(options.entities, concrete), {
     ...value,
     [reference.name]: ownerId,
   }) as MutationRecord
@@ -2683,7 +2547,11 @@ async function addRelationship(
       )
     }
     const concrete = requireConcrete(options.entities, target.name)
-    const created = await createEntity(options, concrete, entityValues) as MutationRecord
+    const created = await createTarget(
+      options,
+      entityTarget(options.entities, concrete),
+      entityValues,
+    ) as MutationRecord
     remoteId = created.id
   }
   if (remoteId === undefined) {
@@ -2700,7 +2568,11 @@ async function addRelationship(
     [ownerField]: ownerId,
     [remote.field]: remoteId,
   }
-  const created = await createRelationship(options, relationship, relationshipInput)
+  const created = await createTarget(
+    options,
+    relationshipTarget(options.entities, relationship),
+    relationshipInput,
+  ) as MutationRecord
   if (context.viaFilter !== undefined) {
     const matches = await selectRelationshipMatches(
       options,
@@ -2777,22 +2649,16 @@ async function removeReference(
   if (id === undefined) {
     throw new MutationError('validation', 'Collection removal requires a persisted record or identity')
   }
-  const [snapshot] = await readEntitySnapshots(
+  const edited = await editTarget(
     options,
-    await selectMatches(
-      options,
-      target,
-      { id },
-      { column: reference.column, value: ownerId },
-    ),
-  )
-  const edited = await editEntity(
-    options,
-    target,
+    entityTarget(options.entities, target),
     { id },
     { [reference.name]: null },
     { column: reference.column, value: ownerId },
+    true,
+    true,
   )
+  const [snapshot] = edited.records ?? []
   return edited.edited === 1 ? snapshot : undefined
 }
 
@@ -2828,11 +2694,14 @@ async function removeRelationshipValue(
       })),
       operator: Operator.Logical.And,
     }
-    let filter = endpointFilter
-    if (context.viaFilter !== undefined) {
-      filter = { filters: [context.viaFilter, endpointFilter], operator: Operator.Logical.And }
-    }
-    const removed = await removeRelationship(options, relationship, filter, scope, true)
+    const removed = await removeTarget(
+      options,
+      relationshipTarget(options.entities, relationship),
+      endpointFilter,
+      scope,
+      true,
+      context.viaFilter,
+    )
     return removed.records ?? []
   }
   const id = identityFromValue(value)
@@ -2844,11 +2713,14 @@ async function removeRelationshipValue(
     operator: Operator.Comparison.Equal,
     value: id,
   }
-  let filter: Filter = remoteFilter
-  if (context.viaFilter !== undefined) {
-    filter = { filters: [context.viaFilter, remoteFilter], operator: Operator.Logical.And }
-  }
-  const removed = await removeRelationship(options, relationship, filter, scope, true)
+  const removed = await removeTarget(
+    options,
+    relationshipTarget(options.entities, relationship),
+    remoteFilter,
+    scope,
+    true,
+    context.viaFilter,
+  )
   return removed.records ?? []
 }
 
@@ -2875,35 +2747,29 @@ async function clearCollection(
       if (!target || !reference) {
         throw new MutationError('operation', 'Reference-backed collection is unresolved')
       }
-      const scope = { column: reference.column, value: ownerId }
-      const matches = await selectMatches(options, target, {}, scope)
-      const snapshots = await readEntitySnapshots(options, matches)
-      if (matches.length > 0) {
-        const edited = await editEntity(
-          options,
-          target,
-          {},
-          { [reference.name]: null },
-          scope,
-          true,
-          true,
-        )
-        items.push(...(edited.records ?? []))
-      } else {
-        items.push(...snapshots)
-      }
+      const edited = await editTarget(
+        options,
+        entityTarget(options.entities, target),
+        {},
+        { [reference.name]: null },
+        { column: reference.column, value: ownerId },
+        true,
+        true,
+      )
+      items.push(...(edited.records ?? []))
     } else {
       const relationship = context.relationship
       const ownerField = context.ownerField
       if (!relationship || ownerField === undefined) {
         throw new MutationError('operation', 'Relationship-backed collection is unresolved')
       }
-      const removed = await removeRelationship(
+      const removed = await removeTarget(
         options,
-        relationship,
-        context.viaFilter ?? {},
+        relationshipTarget(options.entities, relationship),
+        {},
         { column: `${ownerField}.id`, value: ownerId },
         true,
+        context.viaFilter,
       )
       items.push(...(removed.records ?? []))
     }
@@ -2937,9 +2803,9 @@ async function editCollection(
     if (!target || !reference) {
       throw new MutationError('operation', 'Reference-backed collection is unresolved')
     }
-    const edited = await editEntity(
+    const edited = await editTarget(
       options,
-      target,
+      entityTarget(options.entities, target),
       filter,
       changes,
       { column: reference.column, value: ownerId },
@@ -2952,20 +2818,15 @@ async function editCollection(
     if (!relationship || ownerField === undefined) {
       throw new MutationError('operation', 'Relationship-backed collection is unresolved')
     }
-    const normalized = normalizeRelationshipFilterInput(options.entities, relationship, filter)
-    let scoped: MutationFilter = normalized ?? filter
-    if (context.viaFilter !== undefined) {
-      scoped = normalized === undefined
-        ? context.viaFilter
-        : { filters: [context.viaFilter, normalized], operator: Operator.Logical.And }
-    }
-    const edited = await editRelationship(
+    const edited = await editTarget(
       options,
-      relationship,
-      scoped,
+      relationshipTarget(options.entities, relationship),
+      filter,
       changes,
       { column: `${ownerField}.id`, value: ownerId },
       true,
+      false,
+      context.viaFilter,
     )
     items.push(...(edited.records ?? []))
   }

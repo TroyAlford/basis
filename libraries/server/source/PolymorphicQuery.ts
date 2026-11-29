@@ -4278,6 +4278,7 @@ export interface CompiledRelationshipMutationQuery {
  * @param scope - Optional owning-collection condition.
  * @param scope.column - Physical relationship endpoint column.
  * @param scope.value - Required owner identity.
+ * @param restriction - Optional authored collection predicate.
  * @returns The complete SQL and ordered bindings.
  */
 export function compileRelationshipMutationQuery(
@@ -4285,6 +4286,7 @@ export function compileRelationshipMutationQuery(
   relationship: RelationshipDefinition,
   filter: Filter | Readonly<Record<string, unknown>> | string,
   scope?: { readonly column: string, readonly value: string },
+  restriction?: Filter | Readonly<Record<string, unknown>> | string,
 ): CompiledRelationshipMutationQuery {
   const definition = relationshipView(relationship)
   const alias = 't'
@@ -4310,22 +4312,32 @@ export function compileRelationshipMutationQuery(
     filterKind: name => projection.filterKind(name),
     orderField: name => projection.orderField(name),
   }
-  const normalized = typeof filter === 'string'
-    ? QueryNormalizer.normalize(
-      synthetic,
-      filter,
-      scopeResolver.filterField,
-      scopeResolver.collection,
-      scopeResolver.array,
-    ) ?? undefined
-    : Predicate.normalize(
-      synthetic,
-      filter,
-      scopeResolver.filterField,
-      scopeResolver.collection,
-      scopeResolver.array,
-    ) ?? undefined
-  let where = normalized
+  const normalize = (
+    value: Filter | Readonly<Record<string, unknown>> | string,
+  ): Filter | undefined => (
+    typeof value === 'string'
+      ? QueryNormalizer.normalize(
+        synthetic,
+        value,
+        scopeResolver.filterField,
+        scopeResolver.collection,
+        scopeResolver.array,
+      ) ?? undefined
+      : Predicate.normalize(
+        synthetic,
+        value,
+        scopeResolver.filterField,
+        scopeResolver.collection,
+        scopeResolver.array,
+      ) ?? undefined
+  )
+  let where = restriction === undefined ? undefined : normalize(restriction)
+  const normalized = normalize(filter)
+  if (normalized !== undefined) {
+    where = where === undefined
+      ? normalized
+      : { filters: [where, normalized], operator: Operator.Logical.And }
+  }
   if (scope !== undefined) {
     const endpoint = relationship.between.find(candidate => (
       `${candidate.field}.id` === scope.column
