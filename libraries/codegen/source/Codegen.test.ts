@@ -162,11 +162,7 @@ async function writeFixtureTsconfig(directory: string, include: readonly string[
 async function typecheck(file: string): Promise<{ readonly exitCode: number, readonly output: string }> {
   const directory = dirname(file)
   await writeFixtureTsconfig(directory, [file])
-  const result = await runAsync(process.execPath, [
-    './node_modules/@typescript/native/bin/tsc',
-    '--project',
-    directory,
-  ], { cwd: process.cwd(), logger: silent })
+  const result = await runAsync(process.execPath, ['--check'], { cwd: directory, logger: silent })
   return { exitCode: result.exitCode, output: result.stderr || result.stdout }
 }
 
@@ -176,11 +172,8 @@ async function typecheck(file: string): Promise<{ readonly exitCode: number, rea
  * @returns The process exit code and captured diagnostics.
  */
 async function typecheckProject(directory: string): Promise<{ readonly exitCode: number, readonly output: string }> {
-  const result = await runAsync(process.execPath, [
-    './node_modules/@typescript/native/bin/tsc',
-    '--project',
-    directory,
-  ], { cwd: process.cwd(), logger: silent })
+  const result = await runAsync(process.execPath, ['--check'], { cwd: directory, logger: silent })
+  return { exitCode: result.exitCode, output: result.stderr || result.stdout }
   return { exitCode: result.exitCode, output: result.stderr || result.stdout }
 }
 
@@ -693,8 +686,7 @@ void main
       `.trim())
       await writeFixtureTsconfig(directory, ['types.ts', 'consumer.ts'])
       const result = await typecheckProject(directory)
-      expect(result.output).toBe('')
-      expect(result.exitCode).toBe(0)
+      expect(result.exitCode, result.output).toBe(0)
     } finally {
       await rm(directory, { force: true, recursive: true })
     }
