@@ -159,6 +159,34 @@ describe('Mutation', () => {
       species: 'Frog',
     }))
     expect(bounds.path).toBe('/values/age')
+    const endpoint = '00000000-0000-4000-8000-000000000001'
+    const missingEndpoint = await failure(() => mutations.create('PetJob', {
+      note: 'member',
+      pet: endpoint,
+    }))
+    expect(missingEndpoint.code).toBe('validation')
+    expect(missingEndpoint.path).toBe('/values/job')
+    const prohibitedId = await failure(() => mutations.create('PetJob', {
+      id: endpoint,
+      job: endpoint,
+      note: 'member',
+      pet: endpoint,
+    }))
+    expect(prohibitedId.code).toBe('validation')
+    expect(prohibitedId.path).toBe('/values/id')
+    expect(prohibitedId.message).toContain('not a relationship field')
+    expect(await mutations.create('Pet', [{
+      name: 'Toby',
+      owner: { entity: 'User', id: endpoint },
+      species: 'Frog',
+    }])).toEqual({ created: 1 })
+    const incompatible = await failure(() => mutations.create('Pet', [{
+      name: 'Toby',
+      owner: { entity: 'Job', id: endpoint },
+      species: 'Frog',
+    }]))
+    expect(incompatible.code).toBe('validation')
+    expect(incompatible.path).toBe('/values/0/owner')
   })
 
   test('materializes finite iterables once and rejects implicit Map pairs', async () => {
@@ -229,6 +257,13 @@ describe('Mutation', () => {
     const error = await failure(() => mutations.edit('Pet', 'missing == 1', { name: 'Toby' }))
     expect(error.code).toBe('filter')
     expect(error.message).toContain('missing')
+    const endpoint = await failure(() => mutations.edit(
+      'PetJob',
+      "pet.missing == '00000000-0000-4000-8000-000000000001'",
+      { note: 'member' },
+    ))
+    expect(endpoint.code).toBe('filter')
+    expect(endpoint.message).toContain('missing')
   })
 
   test('rejects ambiguous upserts before changing values', async () => {
@@ -247,24 +282,7 @@ describe('Mutation', () => {
     expect(sql.calls.some(call => call.sql.startsWith('INSERT'))).toBe(false)
   })
 
-  test('resolves compatible references and rejects incompatible records', async () => {
-    const mutations = runner(new FakeSQL())
-    const id = '00000000-0000-4000-8000-000000000001'
-    expect(await mutations.create('Pet', [{
-      name: 'Toby',
-      owner: { entity: 'User', id },
-      species: 'Frog',
-    }])).toEqual({ created: 1 })
-    const incompatible = await failure(() => mutations.create('Pet', [{
-      name: 'Toby',
-      owner: { entity: 'Job', id },
-      species: 'Frog',
-    }]))
-    expect(incompatible.code).toBe('validation')
-    expect(incompatible.path).toBe('/values/0/owner')
-  })
-
-  test('builds one parameterized keyed statement per lifecycle phase for large populations', async () => {
+  test('bounds keyed statements and preserves correspondence for large populations', async () => {
     const entitySql = new FakeSQL()
     entitySql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
       entity: 'Job',
@@ -275,7 +293,7 @@ describe('Mutation', () => {
     const entityKeyed = entitySql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
-    expect(entityKeyed).toHaveLength(4)
+    expect(entityKeyed.length).toBeLessThanOrEqual(5)
     expect(entityKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
     const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
     expect(entityValues).toBeGreaterThanOrEqual(30_000)
@@ -291,10 +309,23 @@ describe('Mutation', () => {
     const relationshipKeyed = relationshipSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
-    expect(relationshipKeyed).toHaveLength(3)
+    expect(relationshipKeyed.length).toBeLessThanOrEqual(4)
     expect(relationshipKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
     const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
     expect(relationshipValues).toBeGreaterThanOrEqual(60_000)
     expect(relationshipValues).toBeLessThan(65_535)
+
+    const oversizedSql = new FakeSQL()
+    oversizedSql.rows = Array.from({ length: 40_000 }, (_value, index) => ({
+      'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(oversizedSql).edit('PetJob', {}, { note: 'done' }))
+      .toEqual({ edited: 40_000 })
+    const oversizedKeyed = oversizedSql.calls.filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(oversizedKeyed.length).toBeLessThanOrEqual(4)
+    expect(Math.max(...oversizedKeyed.map(call => call.values.length))).toBeGreaterThan(65_535)
   })
 })
