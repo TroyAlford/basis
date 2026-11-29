@@ -10,6 +10,7 @@ const definitions = EntityDefinitions.load(JSON.stringify({
         { field: 'age', maximum: 20, minimum: 0, nullable: true, type: 'Number' },
         { field: 'species', type: 'String' },
         { field: 'nickname', nullable: true, type: 'String' },
+        { field: 'owner', nullable: true, target: 'User', type: 'Entity' },
       ],
       name: 'Pet',
     },
@@ -27,6 +28,14 @@ const definitions = EntityDefinitions.load(JSON.stringify({
       name: 'Job',
     },
   ],
+  relationships: [{
+    between: [
+      { field: 'pet', target: 'Pet' },
+      { field: 'job', target: 'Job' },
+    ],
+    fields: [{ field: 'note', type: 'String' }],
+    name: 'PetJob',
+  }],
 }))
 
 /** One recorded SQL call. */
@@ -236,5 +245,56 @@ describe('Mutation', () => {
     ))
     expect(error.code).toBe('cardinality')
     expect(sql.calls.some(call => call.sql.startsWith('INSERT'))).toBe(false)
+  })
+
+  test('resolves compatible references and rejects incompatible records', async () => {
+    const mutations = runner(new FakeSQL())
+    const id = '00000000-0000-4000-8000-000000000001'
+    expect(await mutations.create('Pet', [{
+      name: 'Toby',
+      owner: { entity: 'User', id },
+      species: 'Frog',
+    }])).toEqual({ created: 1 })
+    const incompatible = await failure(() => mutations.create('Pet', [{
+      name: 'Toby',
+      owner: { entity: 'Job', id },
+      species: 'Frog',
+    }]))
+    expect(incompatible.code).toBe('validation')
+    expect(incompatible.path).toBe('/values/0/owner')
+  })
+
+  test('builds one parameterized keyed statement per lifecycle phase for large populations', async () => {
+    const entitySql = new FakeSQL()
+    entitySql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
+      entity: 'Job',
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(entitySql).edit('Job', {}, { status: 'done' }))
+      .toEqual({ edited: 30_000 })
+    const entityKeyed = entitySql.calls.filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(entityKeyed).toHaveLength(4)
+    expect(entityKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
+    const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
+    expect(entityValues).toBeGreaterThanOrEqual(30_000)
+    expect(entityValues).toBeLessThan(65_535)
+
+    const relationshipSql = new FakeSQL()
+    relationshipSql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
+      'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(relationshipSql).edit('PetJob', {}, { note: 'done' }))
+      .toEqual({ edited: 30_000 })
+    const relationshipKeyed = relationshipSql.calls.filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(relationshipKeyed).toHaveLength(3)
+    expect(relationshipKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
+    const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
+    expect(relationshipValues).toBeGreaterThanOrEqual(60_000)
+    expect(relationshipValues).toBeLessThan(65_535)
   })
 })
