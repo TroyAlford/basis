@@ -1,16 +1,15 @@
 import type { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, EntityReferenceFieldDefinition, FieldDefinition, QueryFieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
-import { FieldType, identityDefinition, isCanonicalSnowflake, isCanonicalUUID, relationshipView } from './EntityDefinitions'
+import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipView } from './EntityDefinitions'
 import { Operator } from './Operator'
 import { resolvePredicatePath } from './PathResolution'
-import { splitFieldPath } from './PathSyntax'
-import { compileEntityRecordQuery, compilePolymorphicQuery } from './PolymorphicQuery'
+import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
 import type { Filter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
-import { SQL, sqlFragment, sqlText, sqlValue } from './SQL'
+import { sqlFragment, sqlText, sqlValue } from './SQL'
 
 /** Maximum records accepted by one bulk mutation. */
 export const MAX_MUTATION_BATCH = 1_000
@@ -1832,85 +1831,20 @@ async function selectRelationshipMatches(
   filter: MutationFilter,
   scope?: ScopeCondition,
 ): Promise<readonly SelectedRelationship[]> {
-  const { entities, sql } = options
-  const view = relationshipQueryView(relationship)
-  const normalized = normalizeRelationshipFilterInput(options.entities, relationship, filter)
-  const transformed = normalized === undefined
-    ? undefined
-    : await transformRelationshipFilter(options, relationship, normalized)
-  const scopeEndpoint = scope === undefined
-    ? undefined
-    : relationshipEndpointForColumn(relationship, scope.column)
-  let combined = transformed
-  if (scope !== undefined && scopeEndpoint !== undefined) {
-    const scopeFilter: Filter = {
-      field: scopeEndpoint.field,
-      operator: Operator.Comparison.Equal,
-      value: scope.value,
-    }
-    combined = transformed === undefined
-      ? scopeFilter
-      : { filters: [scopeFilter, transformed], operator: Operator.Logical.And }
-  }
-  const columns = relationship.between.map(endpoint => `${endpoint.field}.id`)
-  const expressions = new Map<string, string>()
-  const queryScope = {
-    definition: view,
-    expression: (field: { readonly name: string }) => {
-      const expression = expressions.get(field.name) ?? quote(field.name)
-      return expression
-    },
-    field: (name: string) => recordField(view, name) as QueryFieldDefinition,
-  }
-  for (const endpoint of relationship.between) {
-    expressions.set(endpoint.field, quote(`${endpoint.field}.id`))
-  }
-  for (const field of relationship.fields) {
-    expressions.set(field.name, quote(field.name))
-  }
-  const predicate = combined === undefined
-    ? { sql: '', values: [] as unknown[] }
-    : SQL.whereFilter(entities, relationship.name, combined, queryScope)
-  const order = columns.map(column => quote(column)).join(', ')
-  const statement = `SELECT ${columns.map(column => quote(column)).join(', ')} ` +
-    `FROM ${quote(relationship.name)}` +
-    (predicate.sql === '' ? '' : ` ${predicate.sql}`) +
-    ` ORDER BY ${order}`
+  const compiled = compileRelationshipMutationQuery(
+    options.entities,
+    relationship,
+    filter,
+    scope,
+  )
   try {
-    const rows = await sql.unsafe<Record<string, unknown>[]>(statement, [...predicate.values])
+    const rows = await options.sql.unsafe<Record<string, unknown>[]>(compiled.sql, [...compiled.values])
     return rows.map(row => ({
       endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
     }))
   } catch (error) {
     throw databaseFailure(error)
   }
-}
-
-/**
- * Build a query view whose endpoint fields are scalar identities.
- * @param relationship - Named relationship.
- * @returns A synthetic entity view over the relationship row.
- */
-function relationshipQueryView(relationship: RelationshipDefinition): EntityDefinition {
-  const view = relationshipView(relationship)
-  return {
-    ...view,
-    effectiveFields: view.effectiveFields.map(field => (
-      field.type === FieldType.Entity ? { ...field, type: FieldType.ID as const } : field
-    )),
-  }
-}
-
-/**
- * Resolve one relationship record field.
- * @param view - Relationship query view.
- * @param name - Logical field name.
- * @returns The field definition.
- */
-function recordField(view: EntityDefinition, name: string): EffectiveFieldDefinition {
-  const field = view.effectiveFields.find(candidate => candidate.name === name)
-  if (!field) throw new Error(`Unknown field "${view.name}.${name}"`)
-  return field
 }
 
 /**
@@ -1934,6 +1868,21 @@ function normalizeRelationshipFilterInput(
   } catch (error) {
     throw filterFailure(error)
   }
+}
+
+/**
+ * Normalize a string filter against a relationship record view.
+ * @param view - Relationship filter view.
+ * @param filter - String filter expression.
+ * @param field - Field resolver.
+ * @returns The canonical filter, or undefined for an empty expression.
+ */
+function normalizeRelationshipFilter(
+  view: EntityDefinition,
+  filter: string,
+  field: (name: string) => QueryFieldDefinition,
+): Filter | undefined {
+  return QueryNormalizer.normalize(view, filter, field) ?? undefined
 }
 
 /**
@@ -1966,110 +1915,6 @@ function relationshipFilterField(
     throw new Error(`Filter path "${name}" is a collection navigation, not a scalar path`)
   }
   return terminal
-}
-
-/**
- * Transform endpoint reference paths through the canonical entity query compiler.
- * @param options - Canonical definitions and transaction client.
- * @param relationship - Target relationship.
- * @param filter - Canonical relationship filter.
- * @returns A relationship-local filter over endpoint identities and owned fields.
- */
-async function transformRelationshipFilter(
-  options: MutationOptions,
-  relationship: RelationshipDefinition,
-  filter: Filter,
-): Promise<Filter> {
-  if ('field' in filter && 'filters' in filter) return filter
-  if (!('field' in filter)) {
-    const filters = await Promise.all(filter.filters.map(child => (
-      transformRelationshipFilter(options, relationship, child)
-    )))
-    return { ...filter, filters }
-  }
-  const path = splitFieldPath(filter.field)
-  const [head, ...rest] = path
-  const endpoint = relationship.between.find(candidate => candidate.field === head)
-  if (endpoint === undefined || rest.length === 0) return filter
-  const target = endpoint.target === 'Entity'
-    ? identityDefinition()
-    : requireEntity(options.entities, endpoint.target)
-  let value = filter.value
-  if (isFieldOperand(value)) {
-    const operand = splitFieldPath(value.$field)
-    if (operand[0] !== head || operand.length < 2) return filter
-    value = { $field: operand.slice(1).join('.') }
-  }
-  const matches = await selectMatches(options, target, {
-    field: rest.join('.'),
-    operator: filter.operator,
-    value,
-  })
-  const identity = relationshipIdentityFilter(endpoint.field, matches.map(match => match.id))
-  return filter.operator === Operator.Comparison.NotEqual
-    ? { filters: [identity], operator: Operator.Logical.Not }
-    : identity
-}
-
-/**
- * Build one relationship endpoint identity filter, chunking large identity sets.
- * @param field - Endpoint field name.
- * @param ids - Matching endpoint identities.
- * @returns A canonical relationship-local filter.
- */
-function relationshipIdentityFilter(field: string, ids: readonly string[]): Filter {
-  if (ids.length === 0) {
-    return { field, operator: Operator.Comparison.Equal, value: '__basis_no_match__' }
-  }
-  const chunks: Filter[] = []
-  for (let index = 0; index < ids.length; index += 128) {
-    chunks.push({
-      field,
-      operator: Operator.Comparison.In,
-      value: ids.slice(index, index + 128),
-    })
-  }
-  return chunks.length === 1
-    ? chunks[0] as Filter
-    : { filters: chunks, operator: Operator.Logical.Or }
-}
-
-/**
- * Whether a filter value is a canonical field reference.
- * @param value - Candidate value.
- * @returns Whether the value carries `$field`.
- */
-function isFieldOperand(value: unknown): value is { readonly $field: string } {
-  return typeof value === 'object' && value !== null
-    && typeof (value as { readonly $field?: unknown }).$field === 'string'
-}
-
-/**
- * Normalize a string filter against a relationship record view.
- * @param view - Relationship query view.
- * @param filter - String filter expression.
- * @param field - Field resolver.
- * @returns The canonical filter, or undefined for an empty expression.
- */
-function normalizeRelationshipFilter(
-  view: EntityDefinition,
-  filter: string,
-  field: (name: string) => QueryFieldDefinition,
-): Filter | undefined {
-  return QueryNormalizer.normalize(view, filter, field) ?? undefined
-}
-
-/**
- * Resolve one relationship endpoint from a physical column.
- * @param relationship - Named relationship.
- * @param column - Physical logical column.
- * @returns The endpoint, when the column belongs to an endpoint.
- */
-function relationshipEndpointForColumn(
-  relationship: RelationshipDefinition,
-  column: string,
-): RelationshipDefinition['between'][number] | undefined {
-  return relationship.between.find(endpoint => `${endpoint.field}.id` === column)
 }
 
 /**

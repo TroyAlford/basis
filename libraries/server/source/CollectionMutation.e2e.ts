@@ -18,7 +18,15 @@ const publicActions = {
 
 const graph = new Graph({
   entities: [
-    { fields: [{ field: 'email', type: 'String' }], name: 'User', security: publicActions },
+    {
+      fields: [
+        { field: 'email', type: 'String' },
+        { field: 'nickname', nullable: true, type: 'String' },
+        { field: 'manager', nullable: true, target: 'User', type: 'Entity' },
+      ],
+      name: 'User',
+      security: publicActions,
+    },
     {
       fields: [
         { field: 'title', type: 'String' },
@@ -581,6 +589,122 @@ describe('Graph relationship and collection mutations', () => {
     }, { graph })
   })
 
+  test('preserves canonical SQL semantics for endpoint predicates', async () => {
+    await withDatabase('relationship-endpoint-predicate-semantics', null, async database => {
+      await database.tx(async sql => {
+        const ada = await sql.create('User', {
+          email: 'ada@example.com',
+          manager: null,
+          name: 'Ada',
+          nickname: 'Ada',
+        })
+        const grace = await sql.create('User', {
+          email: 'grace@example.com',
+          manager: ada,
+          name: 'Grace',
+          nickname: null,
+        })
+        const linus = await sql.create('User', {
+          email: 'linus@example.com',
+          manager: grace,
+          name: 'Linus',
+          nickname: 'Linus',
+        })
+
+        const inequality = await sql.create('Project', { name: 'Inequality', title: 'Inequality' })
+        await sql.create('Membership', [
+          { project: inequality, role: 'member', user: ada },
+          { project: inequality, role: 'member', user: grace },
+          { project: inequality, role: 'member', user: linus },
+        ])
+        expect(await sql.delete('Membership', {
+          filters: [
+            { field: 'project', operator: Operator.Comparison.Equal, value: inequality.id },
+            {
+              field: 'user.email',
+              operator: Operator.Comparison.NotEqual,
+              value: 'ada@example.com',
+            },
+          ],
+          operator: Operator.Logical.And,
+        })).toEqual({ deleted: 2 })
+        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+          fields: ['memberships.user'],
+          where: { id: inequality.id },
+        })).toMatchObject([{ memberships: { $matched: 1, $total: 1 } }])
+
+        const negation = await sql.create('Project', { name: 'Negation', title: 'Negation' })
+        await sql.create('Membership', [
+          { project: negation, role: 'member', user: ada },
+          { project: negation, role: 'member', user: grace },
+          { project: negation, role: 'member', user: linus },
+        ])
+        expect(await sql.delete('Membership', {
+          filters: [
+            { field: 'project', operator: Operator.Comparison.Equal, value: negation.id },
+            {
+              filters: [{
+                field: 'user.email',
+                operator: Operator.Comparison.Equal,
+                value: 'ada@example.com',
+              }],
+              operator: Operator.Logical.Not,
+            },
+          ],
+          operator: Operator.Logical.And,
+        })).toEqual({ deleted: 2 })
+
+        const nulls = await sql.create('Project', { name: 'Nulls', title: 'Nulls' })
+        await sql.create('Membership', [
+          { project: nulls, role: 'member', user: ada },
+          { project: nulls, role: 'member', user: grace },
+          { project: nulls, role: 'member', user: linus },
+        ])
+        expect(await sql.delete('Membership', {
+          filters: [
+            { field: 'project', operator: Operator.Comparison.Equal, value: nulls.id },
+            {
+              field: 'user.nickname',
+              operator: Operator.Comparison.Equal,
+              value: null,
+            },
+          ],
+          operator: Operator.Logical.And,
+        })).toEqual({ deleted: 1 })
+
+        const multiHop = await sql.create('Project', { name: 'Multi hop', title: 'Multi hop' })
+        await sql.create('Membership', [
+          { project: multiHop, role: 'member', user: ada },
+          { project: multiHop, role: 'member', user: grace },
+          { project: multiHop, role: 'member', user: linus },
+        ])
+        expect(await sql.delete('Membership', {
+          field: 'user.manager.email',
+          operator: Operator.Comparison.Equal,
+          value: 'ada@example.com',
+        })).toEqual({ deleted: 1 })
+
+        const upsert = await sql.create('Project', { name: 'Upsert', title: 'Upsert' })
+        await sql.create('Membership', { project: upsert, role: 'member', user: ada })
+        expect(await sql.upsert('Membership', {
+          filters: [
+            { field: 'project', operator: Operator.Comparison.Equal, value: upsert.id },
+            {
+              field: 'user.email',
+              operator: Operator.Comparison.Equal,
+              value: 'ada@example.com',
+            },
+          ],
+          operator: Operator.Logical.And,
+        }, { role: 'owner' })).toMatchObject({
+          created: 0,
+          edited: 1,
+          record: { project: upsert.id, role: 'owner', user: ada.id },
+        })
+      })
+    }, { graph })
+  })
+
   test('applies relationship validation, invalid references, and transaction-bound targets', async () => {
     await withDatabase('collection-validation-lifecycle', null, async database => {
       let projectId = ''
@@ -652,10 +776,15 @@ describe('Graph relationship and collection mutations', () => {
           { role: 'fixed', user: identify(fixed) },
           { role: 'removable', user: identify(removableB) },
         )
+        expect(await sql.delete('Membership', {
+          field: 'user.email',
+          operator: Operator.Comparison.Equal,
+          value: 'a@example.com',
+        })).toEqual({ deleted: 1 })
 
         const cleared = await project.members.clear()
-        expect(cleared).toMatchObject({ $matched: 2, $total: 1 })
-        expect(cleared.items).toMatchObject([{ role: 'removable' }, { role: 'removable' }])
+        expect(cleared).toMatchObject({ $matched: 1, $total: 1 })
+        expect(cleared.items).toMatchObject([{ role: 'removable' }])
         expect(await query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.role'],
           where: { id: projectId },
