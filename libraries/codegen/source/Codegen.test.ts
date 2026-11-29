@@ -6,11 +6,12 @@ import { tempDirectory } from 'basis/testing'
 import { runAsync } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { GeneratedSchemas } from '../index'
 import { emitter, generateJSONSchemas, generateTypes, JsonSchemaEmitter, TypeScriptEmitter } from '../index'
 
 const silent = new Logger({ silent: true })
+const REPOSITORY_ROOT = join(import.meta.dir, '..', '..', '..')
 
 const document = {
   entities: [
@@ -50,6 +51,52 @@ const document = {
   }],
 } as const
 
+const mutationDocument = {
+  entities: [
+    {
+      fields: [
+        { field: 'title', type: FieldType.String as const },
+        {
+          cardinality: Cardinality.Many,
+          field: 'children',
+          inverse: 'parent',
+          target: 'Child',
+          type: FieldType.Inverse as const,
+        },
+      ],
+      name: 'Parent',
+    },
+    {
+      fields: [
+        { field: 'title', type: FieldType.String as const },
+        { field: 'parent', inverse: 'children', target: 'Parent', type: FieldType.Entity as const },
+      ],
+      name: 'Child',
+    },
+    { fields: [{ field: 'email', type: FieldType.String as const }], name: 'User' },
+    {
+      fields: [
+        { field: 'title', type: FieldType.String as const },
+        {
+          field: 'memberships',
+          target: 'Membership',
+          type: FieldType.Collection as const,
+          via: 'Membership[project = @]',
+        },
+      ],
+      name: 'Project',
+    },
+  ],
+  relationships: [{
+    between: [
+      { field: 'project', inverse: 'members', target: 'Project' },
+      { field: 'user', inverse: 'projects', target: 'User' },
+    ],
+    fields: [{ field: 'role', type: FieldType.String as const }],
+    name: 'Membership',
+  }],
+} as const
+
 /**
  * Create one standards-compliant Draft 2020-12 validator.
  * @returns The configured validator.
@@ -75,18 +122,64 @@ function compileEntity(schemas: GeneratedSchemas, entity: string) {
 }
 
 /**
+ * Write one fixture tsconfig using the repository's canonical aliases.
+ * @param directory - Fixture directory.
+ * @param include - Files to typecheck.
+ * @returns The tsconfig path.
+ */
+async function writeFixtureTsconfig(directory: string, include: readonly string[]): Promise<string> {
+  const file = join(directory, 'tsconfig.json')
+  await writeFile(file, JSON.stringify({
+    compilerOptions: {
+      allowImportingTsExtensions: true,
+      allowSyntheticDefaultImports: true,
+      jsx: 'react-jsx',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      noEmit: true,
+      paths: {
+        'basis/*': [join(REPOSITORY_ROOT, 'consumer', '*.ts')],
+        'basis/docs/mermaid': [join(REPOSITORY_ROOT, 'consumer', 'docs-mermaid.ts')],
+        'basis/react/icons': [join(REPOSITORY_ROOT, 'consumer', 'react-icons.ts')],
+        'basis/testing/bun': [join(REPOSITORY_ROOT, 'consumer', 'testing-bun.ts')],
+      },
+      skipDefaultLibCheck: true,
+      skipLibCheck: true,
+      strict: false,
+      target: 'ES2022',
+      types: ['bun-types'],
+    },
+    include,
+  }, null, 2))
+  return file
+}
+
+/**
  * Type-check one generated TypeScript file without blocking the test runner.
  * @param file - Generated file path.
  * @returns The process exit code and captured diagnostics.
  */
 async function typecheck(file: string): Promise<{ readonly exitCode: number, readonly output: string }> {
+  const directory = dirname(file)
+  await writeFixtureTsconfig(directory, [file])
   const result = await runAsync(process.execPath, [
     './node_modules/@typescript/native/bin/tsc',
-    '--ignoreConfig',
-    '--noEmit',
-    '--skipLibCheck',
-    '--strict',
-    file,
+    '--project',
+    directory,
+  ], { cwd: process.cwd(), logger: silent })
+  return { exitCode: result.exitCode, output: result.stderr || result.stdout }
+}
+
+/**
+ * Type-check one generated fixture with the repository's Basis path aliases.
+ * @param directory - Fixture directory containing tsconfig.json.
+ * @returns The process exit code and captured diagnostics.
+ */
+async function typecheckProject(directory: string): Promise<{ readonly exitCode: number, readonly output: string }> {
+  const result = await runAsync(process.execPath, [
+    './node_modules/@typescript/native/bin/tsc',
+    '--project',
+    directory,
   ], { cwd: process.cwd(), logger: silent })
   return { exitCode: result.exitCode, output: result.stderr || result.stdout }
 }
@@ -100,6 +193,10 @@ describe('codegen', () => {
     expect(types).toContain('export interface Note extends Entity')
     expect(types).toContain('export interface Reference')
     expect(types).toContain('readonly owner: Reference | null')
+    expect(types).toContain('export type NoteMutationRecord = Note & MutationRecord')
+    expect(types).toContain('export interface Membership extends MutationRecord')
+    expect(types).toContain('readonly role: string,')
+    expect(types).toContain('interface MutationTargets')
     expect(types).toContain('readonly subject: Reference | null')
     expect(schemas.$schema).toBe('https://json-schema.org/draft/2020-12/schema')
     expect(createValidator().validateSchema(schemas)).toBe(true)
@@ -491,6 +588,62 @@ const access: EnumDocument['access'] = AccessLevel.Owner
 void access
       `.trim())
       const result = await typecheck(file)
+      expect(result.exitCode).toBe(0)
+    } finally {
+      await rm(directory, { force: true, recursive: true })
+    }
+  })
+
+  test('types mutation records and collection navigators from the canonical Graph', async () => {
+    const directory = tempDirectory('basis-authored-mutations')
+    try {
+      await writeFile(join(directory, 'types.ts'), generateTypes(new Graph({ entities: mutationDocument })))
+      await writeFile(join(directory, 'consumer.ts'), `
+import type { Database } from 'basis/server'
+import './types'
+
+declare const db: Database
+
+async function main(): Promise<void> {
+  const parent = await db.create('Parent', { name: 'Parent', title: 'Parent' })
+  const parentTitle: string = parent.title
+  const children = await parent.children.add({ name: 'Child', title: 'Child' })
+  const child = children.items[0]
+  if (!child) throw new Error('child was not created')
+  const childTitle: string = child.title
+  const existing = await db.create('Child', { name: 'Existing', title: 'Existing', parent: parent.id })
+  await parent.children.add(existing)
+  const edited = await parent.children.edit({ title: 'Existing' }, { title: 'Edited' })
+  const editedTitle: string | undefined = edited.items[0]?.title
+
+  const project = await db.create('Project', { name: 'Project', title: 'Project' })
+  const membership = await db.create('Membership', {
+    project: project.id,
+    user: parent.id,
+    role: 'editor',
+  })
+  const role: string = membership.role
+  const user: string = membership.user
+  const members = await project.members.add({ user: membership.user, role: 'editor' })
+  const memberRole: string | undefined = members.items[0]?.role
+  const records = await project.memberships.add({ user: membership.user, role: 'viewer' })
+  const recordRole: string | undefined = records.items[0]?.role
+
+  // @ts-expect-error only declared collections are mutation targets
+  await parent.nonexistentCollection.add({})
+  // @ts-expect-error scalar fields are not collection mutation targets
+  parent.title.clear()
+  // @ts-expect-error scalar field types are preserved
+  const wrongTitle: number = parent.title
+
+  void [parentTitle, childTitle, editedTitle, role, user, memberRole, recordRole, wrongTitle]
+}
+
+void main
+      `.trim())
+      await writeFixtureTsconfig(directory, ['types.ts', 'consumer.ts'])
+      const result = await typecheckProject(directory)
+      expect(result.output).toBe('')
       expect(result.exitCode).toBe(0)
     } finally {
       await rm(directory, { force: true, recursive: true })

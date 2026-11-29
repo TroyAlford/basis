@@ -5,7 +5,7 @@ import type { QueryOptions } from './Database'
 import { queryEntity, transactionClient } from './Database'
 import { Constraint } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
-import type { MutationRecord } from './Mutation'
+import type { CollectionMutationTarget, MutationRecord } from './Mutation'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
 
@@ -155,6 +155,16 @@ const restrictedGraph = new Graph({
   },
 })
 
+/*
+ * This fixture defines its Graph dynamically, so generated consumer contracts
+ * are not available at compile time. The generated no-assertion consumer path
+ * is exercised by Codegen.test.ts; this local shape is runtime-test plumbing.
+ */
+type NavigableRecord = MutationRecord & Readonly<Record<
+  'assets' | 'children' | 'contributors' | 'editableMemberships' | 'members' | 'memberships',
+  CollectionMutationTarget
+>>
+
 /** One collection envelope. */
 interface Envelope<T> {
   readonly $matched: number,
@@ -202,7 +212,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
         const grace = await sql.create('User', { email: 'grace@example.com', name: 'Grace' })
         const projectId = identify(project)
@@ -298,8 +308,8 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' })
-        const other = await sql.create('Parent', { name: 'Other', title: 'Other' })
+        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
+        const other = await sql.create('Parent', { name: 'Other', title: 'Other' }) as NavigableRecord
         const parentId = identify(parent)
 
         const created = await parent.children.add({ name: 'First', title: 'First' })
@@ -366,7 +376,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const projectId = identify(project)
         const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
         const grace = await sql.create('User', { email: 'grace@example.com', name: 'Grace' })
@@ -505,7 +515,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const image = await sql.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
         expect(await project.assets.add(image)).toMatchObject({
           $matched: 1,
@@ -531,7 +541,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         projectId = identify(project)
         const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
         adaId = identify(ada)
@@ -569,7 +579,7 @@ describe('Graph relationship and collection mutations', () => {
         leaked = await sql.create('Parent', { name: 'Leaked', title: 'Leaked' })
       })
       if (!leaked) throw new Error('Parent was not created')
-      const child = leaked
+      const child = leaked as NavigableRecord
       await expect(child.children.add({ name: 'Late', title: 'Late' }))
         .rejects.toThrow(/after their transaction completed/u)
     }, { graph })
@@ -584,7 +594,7 @@ describe('Graph relationship and collection mutations', () => {
         const query = <T>(entity: string, options: QueryOptions) => (
           queryEntity<T>(transactionClient(sql), database.entities, entity, options)
         )
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const projectId = identify(project)
         const removableA = await sql.create('User', { email: 'a@example.com', name: 'A' })
         const fixed = await sql.create('User', { email: 'fixed@example.com', name: 'Fixed' })

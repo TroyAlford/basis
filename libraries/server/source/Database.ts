@@ -4,7 +4,7 @@ import { SQL } from 'bun'
 import { currentActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
 import { ManagedPostgresService } from './ManagedPostgresService'
-import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationValues, UpsertResult } from './Mutation'
+import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
 import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 import type { Filter } from './Predicate'
@@ -213,6 +213,10 @@ export interface Database extends MutationDatabase {
    * @param values - One value object or finite iterable.
    * @returns The hydrated record for one object, or the created count for a batch.
    */
+  create<Target extends string>(
+    target: Target,
+    values: MutationValues,
+  ): Promise<MutationTargetRecord<Target>>,
   create<RecordShape extends MutationRecord = MutationRecord>(
     target: string,
     values: MutationValues,
@@ -227,11 +231,16 @@ export interface Database extends MutationDatabase {
   delete(entity: string, filter: MutationFilter): Promise<DeleteResult>,
   /**
    * Patches every actor-authorized match.
-   * @param entity - Entity or abstract ancestor name.
+   * @param target - Entity, abstract ancestor, or relationship name.
    * @param filter - Existing filter form.
    * @param changes - Field values to patch.
    * @returns The edited count, plus the record when exactly one row matched.
    */
+  edit<Target extends string>(
+    target: Target,
+    filter: MutationFilter,
+    changes: MutationValues,
+  ): Promise<EditResult<MutationTargetRecord<Target>>>,
   edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>,
   /** Projects effective scalar and singular reference paths from one canonical entity. */
   query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]>,
@@ -245,11 +254,16 @@ export interface Database extends MutationDatabase {
   tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>>,
   /**
    * Edits exactly one authorized match or creates one.
-   * @param entity - Exact concrete entity name.
+   * @param target - Exact concrete entity or relationship name.
    * @param filter - Existing filter form.
    * @param values - Values used by either branch.
    * @returns Which branch ran and the hydrated created or edited record.
    */
+  upsert<Target extends string>(
+    target: Target,
+    filter: MutationFilter,
+    values: MutationValues,
+  ): Promise<UpsertResult<MutationTargetRecord<Target>>>,
   upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult>,
 }
 

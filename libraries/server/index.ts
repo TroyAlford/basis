@@ -84,6 +84,8 @@ export type {
   MutationErrorCode,
   MutationFilter,
   MutationRecord,
+  MutationTargetRecord,
+  MutationTargets,
   MutationValues,
   UpsertResult,
 } from './source/Mutation'

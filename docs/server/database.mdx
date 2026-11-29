@@ -388,7 +388,7 @@ Mutation values use logical field names. `id` may be supplied on create when it 
 
 ### Collection mutations
 
-Inside one active transaction, a returned record exposes its declared Collection navigations as mutation targets. The public mutation record type exposes those navigations as `CollectionMutationTarget` values, so the direct consumer call is typed without a consumer-authored assertion. A reference-backed Collection (`inverse`) derives the forward reference; a named-relationship or explicit Collection derives the relationship table and owning endpoint. These forms are equivalent for a reference-backed Collection:
+Inside one active transaction, a returned record exposes its declared Collection navigations as mutation targets. The canonical Graph-derived TypeScript emitter emits the matching mutation record, with each declared Collection typed as a `CollectionMutationTarget<RecordType>`, and connects target names to those records through the generated `MutationTargets` augmentation. The direct consumer call therefore type-checks without a consumer-authored assertion or hand-maintained map. A reference-backed Collection (`inverse`) derives the forward reference; a named-relationship or explicit Collection derives the relationship table and owning endpoint. These forms are equivalent for a reference-backed Collection:
 
 ```ts
 const child = await tx.create('Child', {

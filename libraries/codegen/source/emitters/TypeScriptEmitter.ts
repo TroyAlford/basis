@@ -1,4 +1,4 @@
-import type { EffectiveFieldDefinition, EntityDefinition, EnumDefinition, FieldDefinition, Graph, ScalarFieldDefinition } from 'basis/server'
+import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EnumDefinition, FieldDefinition, Graph, RelationshipDefinition, ScalarFieldDefinition } from 'basis/server'
 import { FieldType } from 'basis/server'
 import type { EmittedFile } from '../emitter'
 import { emitter } from '../emitter'
@@ -11,12 +11,15 @@ import { emitter } from '../emitter'
 export function generateTypes(graph: Graph): string {
   const definitions = graph.definitions
   const entities = [...definitions.entities].sort((left, right) => left.name.localeCompare(right.name))
+  const relationships = [...definitions.relationships].sort((left, right) => left.name.localeCompare(right.name))
   const enums = [...definitions.enums].sort((left, right) => left.name.localeCompare(right.name))
   const enumMembers = entities
     .map(entity => `${entity.name} = '${entity.name}',`)
     .join('\n')
   const blocks: string[] = [
     `/** Generated from the canonical Basis entity definitions. Do not edit by hand. */
+
+import type { CollectionMutationTarget, MutationRecord } from 'basis/server'
 
 export enum $BasisEntities {
 ${enumMembers}
@@ -35,6 +38,9 @@ readonly lastUpdatedBy: Reference | null,
   ]
   for (const enumeration of enums) blocks.push(enumBlock(enumeration))
   for (const entity of entities) blocks.push(entityBlock(entity, definitions))
+  for (const entity of entities) blocks.push(mutationRecordBlock(entity, definitions))
+  for (const relationship of relationships) blocks.push(relationshipBlock(relationship))
+  blocks.push(mutationTargetsBlock(entities, relationships))
   return `${blocks.join('\n\n')}\n`
 }
 
@@ -98,6 +104,88 @@ function discriminatorType(
 ): string {
   const leaves = entity.abstract ? definitions.concreteDescendants(entity.name) : [entity]
   return leaves.map(leaf => `$BasisEntities.${leaf.name}`).join(' | ') || '$BasisEntities'
+}
+
+/**
+ * Render one entity's mutation record with its declared Collection navigators.
+ * @param entity - Entity definition.
+ * @param definitions - Canonical definitions.
+ * @returns Generated TypeScript block.
+ */
+function mutationRecordBlock(
+  entity: EntityDefinition,
+  definitions: Graph['definitions'],
+): string {
+  const collections = [...entity.collections]
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map(collection => (
+      `readonly ${collection.name}: CollectionMutationTarget<${collectionItemType(collection, definitions)}>,`
+    ))
+  if (collections.length === 0) {
+    return `export type ${entity.name}MutationRecord = ${entity.name} & MutationRecord`
+  }
+  return `export type ${entity.name}MutationRecord = ${entity.name} & MutationRecord & {
+${collections.join('\n')}
+}`
+}
+
+/**
+ * Resolve the generated record type returned by one Collection mutation.
+ * @param collection - Derived Collection definition.
+ * @param definitions - Canonical definitions.
+ * @returns Generated TypeScript type name.
+ */
+function collectionItemType(
+  collection: DerivedCollectionDefinition,
+  definitions: Graph['definitions'],
+): string {
+  if (collection.kind === 'inverse') {
+    const target = definitions.entity(collection.target)
+    return target === undefined ? 'MutationRecord' : `${target.name}MutationRecord`
+  }
+  return collection.relationship.name
+}
+
+/**
+ * Render one named relationship record interface.
+ * @param relationship - Named relationship.
+ * @returns Generated TypeScript block.
+ */
+function relationshipBlock(relationship: RelationshipDefinition): string {
+  const members = [
+    ...relationship.between.map(endpoint => ({
+      line: `readonly ${endpoint.field}: string,`,
+      name: endpoint.field,
+    })),
+    ...relationship.fields.map(field => ({
+      line: `readonly ${field.name}: ${fieldType(field)},`,
+      name: field.name,
+    })),
+  ].sort((left, right) => left.name.localeCompare(right.name))
+  return `export interface ${relationship.name} extends MutationRecord {
+${members.map(member => member.line).join('\n')}
+}`
+}
+
+/**
+ * Render the generated target-name to mutation-record map augmentation.
+ * @param entities - Entity definitions.
+ * @param relationships - Relationship definitions.
+ * @returns Generated TypeScript block.
+ */
+function mutationTargetsBlock(
+  entities: readonly EntityDefinition[],
+  relationships: readonly RelationshipDefinition[],
+): string {
+  const targets = [
+    ...entities.map(entity => `${entity.name}: ${entity.name}MutationRecord,`),
+    ...relationships.map(relationship => `${relationship.name}: ${relationship.name},`),
+  ].sort((left, right) => left.localeCompare(right))
+  return `declare module 'basis/server' {
+interface MutationTargets {
+${targets.join('\n')}
+}
+}`
 }
 
 /**
