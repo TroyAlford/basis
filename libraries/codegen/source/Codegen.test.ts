@@ -193,8 +193,8 @@ describe('codegen', () => {
     expect(types).toContain('export interface Note extends Entity')
     expect(types).toContain('export interface Reference')
     expect(types).toContain('readonly owner: Reference | null')
-    expect(types).toContain('export type NoteMutationRecord = Note & MutationRecord')
-    expect(types).toContain('export interface Membership extends MutationRecord')
+    expect(types).toContain('export type $BasisMutationNote = Note & $BasisMutationRecord')
+    expect(types).toContain('export interface $BasisRelationshipMembership extends $BasisMutationRecord')
     expect(types).toContain('readonly role: string,')
     expect(types).toContain('interface MutationTargets')
     expect(types).toContain('readonly subject: Reference | null')
@@ -451,16 +451,33 @@ readonly entity: $BasisEntities.OnlyChild,
         { fields: [], name: 'Foo' },
         { fields: [], name: 'FooCreate' },
         { fields: [], name: 'FooUpdate' },
+        { fields: [], name: 'FooMutationRecord' },
+        { fields: [], name: 'MutationRecord' },
+        { fields: [], name: 'CollectionMutationTarget' },
       ],
+      relationships: [{
+        between: [
+          { field: 'foo', target: 'Foo' },
+          { field: 'other', target: 'FooCreate' },
+        ],
+        fields: [],
+        name: 'Entities',
+      }],
     })
     const types = generateTypes(graph)
     expect(types).toContain('export interface Foo extends Entity')
     expect(types).toContain('export interface FooCreate extends Entity')
     expect(types).toContain('export interface FooUpdate extends Entity')
+    expect(types).toContain('export interface FooMutationRecord extends Entity')
+    expect(types).toContain('export interface MutationRecord extends Entity')
+    expect(types).toContain('export interface CollectionMutationTarget extends Entity')
     expect(types).toContain('export interface Reference {')
     expect(types).toContain('export interface Entity extends Reference')
+    expect(types).toContain('export type $BasisMutationFoo = Foo & $BasisMutationRecord')
+    expect(types).toContain('export interface $BasisRelationshipEntities extends $BasisMutationRecord')
     expect(types).not.toContain('export type FooCreate =')
     expect(types).not.toContain('export type FooUpdate =')
+    expect(types).not.toContain('export type FooMutationRecord =')
     expect(() => new Graph({
       entities: [{ fields: [], name: 'Reference' }],
     })).toThrow('reserved for generated contracts')
@@ -600,43 +617,72 @@ void access
       await writeFile(join(directory, 'types.ts'), generateTypes(new Graph({ entities: mutationDocument })))
       await writeFile(join(directory, 'consumer.ts'), `
 import type { Database } from 'basis/server'
+import type { Reference } from './types'
 import './types'
 
 declare const db: Database
 
 async function main(): Promise<void> {
-  const parent = await db.create('Parent', { name: 'Parent', title: 'Parent' })
-  const parentTitle: string = parent.title
-  const children = await parent.children.add({ name: 'Child', title: 'Child' })
-  const child = children.items[0]
-  if (!child) throw new Error('child was not created')
-  const childTitle: string = child.title
-  const existing = await db.create('Child', { name: 'Existing', title: 'Existing', parent: parent.id })
-  await parent.children.add(existing)
-  const edited = await parent.children.edit({ title: 'Existing' }, { title: 'Edited' })
-  const editedTitle: string | undefined = edited.items[0]?.title
+  const detached = await db.create('Child', { name: 'Detached', title: 'Detached', parent: null })
+  const detachedTitle: string = detached.title
+  const detachedParent: Reference | null = detached.parent
 
-  const project = await db.create('Project', { name: 'Project', title: 'Project' })
-  const membership = await db.create('Membership', {
-    project: project.id,
-    user: parent.id,
-    role: 'editor',
+  await db.tx(async sql => {
+    const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' })
+    const parentTitle: string = parent.title
+    const children = await parent.children.add({ name: 'Child', title: 'Child' })
+    const child = children.items[0]
+    if (!child) throw new Error('child was not created')
+    const childTitle: string = child.title
+    const existing = await sql.create('Child', {
+      name: 'Existing',
+      title: 'Existing',
+      parent: parent.id,
+    })
+    const existingTitle: string = existing.title
+    const existingParent: Reference | null = existing.parent
+    await parent.children.add(existing)
+    const edited = await parent.children.edit({ title: 'Existing' }, { title: 'Edited' })
+    const editedTitle: string | undefined = edited.items[0]?.title
+    const parentEdit = await sql.edit('Parent', { id: parent.id }, { title: 'Edited parent' })
+    const parentEditTitle: string | undefined = parentEdit.record?.title
+
+    const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+    const membership = await sql.create('Membership', {
+      project: project.id,
+      user: parent.id,
+      role: 'editor',
+    })
+    const role: string = membership.role
+    const user: string = membership.user
+    const members = await project.members.add({ user: membership.user, role: 'editor' })
+    const memberRole: string | undefined = members.items[0]?.role
+    const records = await project.memberships.add({ user: membership.user, role: 'viewer' })
+    const recordRole: string | undefined = records.items[0]?.role
+
+    // @ts-expect-error only declared collections are mutation targets
+    await parent.nonexistentCollection.add({})
+    // @ts-expect-error scalar fields are not collection mutation targets
+    parent.title.clear()
+    // @ts-expect-error scalar field types are preserved
+    const wrongTitle: number = parent.title
+
+    void [
+      parentTitle,
+      childTitle,
+      existingTitle,
+      existingParent,
+      editedTitle,
+      parentEditTitle,
+      role,
+      user,
+      memberRole,
+      recordRole,
+      wrongTitle,
+    ]
   })
-  const role: string = membership.role
-  const user: string = membership.user
-  const members = await project.members.add({ user: membership.user, role: 'editor' })
-  const memberRole: string | undefined = members.items[0]?.role
-  const records = await project.memberships.add({ user: membership.user, role: 'viewer' })
-  const recordRole: string | undefined = records.items[0]?.role
 
-  // @ts-expect-error only declared collections are mutation targets
-  await parent.nonexistentCollection.add({})
-  // @ts-expect-error scalar fields are not collection mutation targets
-  parent.title.clear()
-  // @ts-expect-error scalar field types are preserved
-  const wrongTitle: number = parent.title
-
-  void [parentTitle, childTitle, editedTitle, role, user, memberRole, recordRole, wrongTitle]
+  void [detachedTitle, detachedParent]
 }
 
 void main

@@ -19,7 +19,7 @@ export function generateTypes(graph: Graph): string {
   const blocks: string[] = [
     `/** Generated from the canonical Basis entity definitions. Do not edit by hand. */
 
-import type { CollectionMutationTarget, MutationRecord } from 'basis/server'
+import type { CollectionMutationTarget as $BasisCollectionMutationTarget, MutationRecord as $BasisMutationRecord } from 'basis/server'
 
 export enum $BasisEntities {
 ${enumMembers}
@@ -119,12 +119,13 @@ function mutationRecordBlock(
   const collections = [...entity.collections]
     .sort((left, right) => left.name.localeCompare(right.name))
     .map(collection => (
-      `readonly ${collection.name}: CollectionMutationTarget<${collectionItemType(collection, definitions)}>,`
+      `readonly ${collection.name}: $BasisCollectionMutationTarget<${collectionItemType(collection, definitions)}>,`
     ))
+  const name = mutationRecordName(entity)
   if (collections.length === 0) {
-    return `export type ${entity.name}MutationRecord = ${entity.name} & MutationRecord`
+    return `export type ${name} = ${entity.name} & $BasisMutationRecord`
   }
-  return `export type ${entity.name}MutationRecord = ${entity.name} & MutationRecord & {
+  return `export type ${name} = ${entity.name} & $BasisMutationRecord & {
 ${collections.join('\n')}
 }`
 }
@@ -141,9 +142,27 @@ function collectionItemType(
 ): string {
   if (collection.kind === 'inverse') {
     const target = definitions.entity(collection.target)
-    return target === undefined ? 'MutationRecord' : `${target.name}MutationRecord`
+    return target === undefined ? '$BasisMutationRecord' : mutationRecordName(target)
   }
-  return collection.relationship.name
+  return relationshipRecordName(collection.relationship)
+}
+
+/**
+ * Build one collision-safe entity mutation record name.
+ * @param entity - Entity definition.
+ * @returns Generated type name.
+ */
+function mutationRecordName(entity: Pick<EntityDefinition, 'name'>): string {
+  return `$BasisMutation${entity.name}`
+}
+
+/**
+ * Build one collision-safe relationship record name.
+ * @param relationship - Relationship definition.
+ * @returns Generated type name.
+ */
+function relationshipRecordName(relationship: Pick<RelationshipDefinition, 'name'>): string {
+  return `$BasisRelationship${relationship.name}`
 }
 
 /**
@@ -162,7 +181,7 @@ function relationshipBlock(relationship: RelationshipDefinition): string {
       name: field.name,
     })),
   ].sort((left, right) => left.name.localeCompare(right.name))
-  return `export interface ${relationship.name} extends MutationRecord {
+  return `export interface ${relationshipRecordName(relationship)} extends $BasisMutationRecord {
 ${members.map(member => member.line).join('\n')}
 }`
 }
@@ -178,8 +197,10 @@ function mutationTargetsBlock(
   relationships: readonly RelationshipDefinition[],
 ): string {
   const targets = [
-    ...entities.map(entity => `${entity.name}: ${entity.name}MutationRecord,`),
-    ...relationships.map(relationship => `${relationship.name}: ${relationship.name},`),
+    ...entities.map(entity => `${entity.name}: ${mutationRecordName(entity)},`),
+    ...relationships.map(relationship => (
+      `${relationship.name}: ${relationshipRecordName(relationship)},`
+    )),
   ].sort((left, right) => left.localeCompare(right))
   return `declare module 'basis/server' {
 interface MutationTargets {
