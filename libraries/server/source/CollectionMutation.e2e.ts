@@ -339,6 +339,39 @@ describe('Graph relationship and collection mutations', () => {
     }, { graph })
   })
 
+  test('uses one required-field and value-validation pipeline for entities and relationships', async () => {
+    await withDatabase('shared-create-validation', null, async database => {
+      const entityFailure = await failure(() => database.create('Project', { name: 'Missing title' }))
+      expect(entityFailure).toMatchObject({ code: 'validation', path: '/values/title' })
+
+      const project = await database.create('Project', { name: 'Project', title: 'Project' })
+      const user = await database.create('User', { email: 'validation@example.com', name: 'Validation' })
+      const projectId = identify(project)
+      const userId = identify(user)
+      const relationshipFailure = await failure(() => database.create('Membership', {
+        project: projectId,
+        role: 'member',
+      }))
+      expect(relationshipFailure).toMatchObject({ code: 'validation', path: '/values/user' })
+
+      const identityFailure = await failure(() => database.create('Membership', {
+        id: randomUUID(),
+        project: projectId,
+        role: 'member',
+        user: userId,
+      }))
+      expect(identityFailure).toMatchObject({
+        code: 'validation',
+        path: '/values/id',
+      })
+      expect(identityFailure.message).toContain('not a relationship field')
+
+      expect(await database.edit('Project', { id: randomUUID() }, { title: 'Missing' }))
+        .toEqual({ edited: 0 })
+      expect(await database.delete('Membership', { user: randomUUID() })).toEqual({ deleted: 0 })
+    }, { graph })
+  })
+
   test('creates, associates, edits, removes, and clears reference-backed collections', async () => {
     await withDatabase('reference-collection-mutations', null, async database => {
       await database.tx(async sql => {
@@ -948,6 +981,104 @@ describe('Graph relationship and collection mutations', () => {
         `
       },
     })
+  })
+
+  test('rewrites multi-row composite identities without disturbing unaffected relationships', async () => {
+    await withDatabase('relationship-composite-rewrite', null, async database => {
+      await database.tx(async sql => {
+        const source = await sql.create('Project', { name: 'Source', title: 'Source' })
+        const target = await sql.create('Project', { name: 'Target', title: 'Target' })
+        const users = [
+          await sql.create('User', { email: 'rewrite-a@example.com', name: 'Rewrite A' }),
+          await sql.create('User', { email: 'rewrite-b@example.com', name: 'Rewrite B' }),
+          await sql.create('User', { email: 'rewrite-c@example.com', name: 'Rewrite C' }),
+        ]
+        const sourceId = identify(source)
+        const targetId = identify(target)
+        expect(await sql.create('Membership', [
+          { project: sourceId, role: 'member', user: users[0] },
+          { project: sourceId, role: 'member', user: users[1] },
+          { project: targetId, role: 'member', user: users[2] },
+        ])).toEqual({ created: 3 })
+
+        expect(await sql.edit(
+          'Membership',
+          { project: sourceId },
+          { project: targetId, role: 'moved' },
+        )).toMatchObject({ edited: 2 })
+
+        expect(await sql.edit('Membership', { project: sourceId }, { role: 'stale' }))
+          .toEqual({ edited: 0 })
+        expect(await sql.edit(
+          'Membership',
+          {
+            filters: [
+              { field: 'project', operator: Operator.Comparison.Equal, value: targetId },
+              { field: 'role', operator: Operator.Comparison.Equal, value: 'moved' },
+            ],
+            operator: Operator.Logical.And,
+          },
+          { role: 'final' },
+        )).toMatchObject({ edited: 2 })
+
+        const [moved] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: ['memberships.project', 'memberships.role', 'memberships.user'],
+          where: { id: targetId },
+        })
+        expect(moved?.memberships).toMatchObject({
+          $matched: 3,
+          $total: 3,
+          items: expect.arrayContaining([
+            { project: targetId, role: 'final', user: users[0]?.id },
+            { project: targetId, role: 'final', user: users[1]?.id },
+            { project: targetId, role: 'member', user: users[2]?.id },
+          ]),
+        })
+      })
+    }, { graph })
+  })
+
+  test('does not validate superseded composite identities at transaction completion', async () => {
+    await withDatabase('relationship-identity-transition', null, async database => {
+      await database.tx(async sql => {
+        const source = await sql.create('Project', { name: 'Source', title: 'Source' })
+        const target = await sql.create('Project', { name: 'Target', title: 'Target' })
+        const user = await sql.create('User', { email: 'transition@example.com', name: 'Transition' })
+        const sourceId = identify(source)
+        const targetId = identify(target)
+        const userId = identify(user)
+        await sql.unsafe(
+          'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
+          [sourceId, userId, 'forbidden'],
+        )
+
+        expect(await sql.edit(
+          'Membership',
+          {
+            filters: [
+              { field: 'project', operator: Operator.Comparison.Equal, value: sourceId },
+              { field: 'user', operator: Operator.Comparison.Equal, value: userId },
+            ],
+            operator: Operator.Logical.And,
+          },
+          { project: targetId, role: 'member' },
+        )).toMatchObject({
+          edited: 1,
+          record: { project: targetId, role: 'member', user: userId },
+        })
+        const [moved] = await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: ['memberships.project', 'memberships.role', 'memberships.user'],
+          where: { id: targetId },
+        })
+        expect(moved?.memberships.items).toEqual([
+          { project: targetId, role: 'member', user: userId },
+        ])
+      })
+    }, { graph })
   })
 
   test('returns zero when an entire relationship update population is unauthorized', async () => {
