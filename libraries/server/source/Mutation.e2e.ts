@@ -65,16 +65,14 @@ describe('Graph mutations', () => {
         email: 'ada@example.com',
         name: 'Ada',
       })
-      expect(user).toMatchObject({ created: 1 })
-      expect(user.record).toMatchObject({ email: 'ada@example.com', entity: 'User', name: 'Ada' })
-      expect(user.record?.id).toMatch(/^[0-9a-f-]{36}$/u)
+      expect(user).toMatchObject({ email: 'ada@example.com', entity: 'User', name: 'Ada' })
+      expect(user.id).toMatch(/^[0-9a-f-]{36}$/u)
       const employee = await database.create('Employee', {
         department: 'Engineering',
         email: 'grace@example.com',
         name: 'Grace',
       })
-      expect(employee).toMatchObject({ created: 1 })
-      expect(employee.record).toMatchObject({
+      expect(employee).toMatchObject({
         department: 'Engineering',
         entity: 'Employee',
         name: 'Grace',
@@ -128,39 +126,37 @@ describe('Graph mutations', () => {
     await withLifecycleDatabase('mutation-records', async database => {
       await database.use(definitions)
       const user = await database.create('User', { email: 'ada@example.com', name: 'Ada' })
-      expect(user.record).toMatchObject({ email: 'ada@example.com', entity: 'User', name: 'Ada' })
-      expect(user.record?.id).toMatch(/^[0-9a-f-]{36}$/u)
+      const userRecord = user as { id: string }
+      expect(user).toMatchObject({ email: 'ada@example.com', entity: 'User', name: 'Ada' })
+      expect(userRecord.id).toMatch(/^[0-9a-f-]{36}$/u)
       const supplied = '00000000-0000-4000-8000-000000000010'
       expect(await database.create('User', {
         email: 'explicit@example.com',
         id: supplied,
         name: 'Explicit',
-      })).toMatchObject({ created: 1, record: { id: supplied } })
+      })).toMatchObject({ id: supplied })
 
       const created = await database.create('Article', {
         name: 'Record',
-        owner: user.record.id,
+        owner: userRecord.id,
         title: 'Record',
       })
+      const createdRecord = created as { id: string }
       expect(created).toMatchObject({
-        created: 1,
-        record: {
-          entity: 'Article',
-          name: 'Record',
-          owner: { entity: 'User', id: user.record.id, name: 'Ada' },
-          payload: null,
-          score: 0,
-          tags: null,
-          title: 'Record',
-        },
+        entity: 'Article',
+        name: 'Record',
+        owner: { entity: 'User', id: userRecord.id, name: 'Ada' },
+        payload: null,
+        score: 0,
+        tags: null,
+        title: 'Record',
       })
       const bulk = await database.create('Article', [{
         name: 'Bulk',
-        owner: user.record.id,
+        owner: userRecord.id,
         title: 'Bulk',
       }])
       expect(bulk).toEqual({ created: 1 })
-      expect(Object.hasOwn(bulk, 'record')).toBe(false)
       const invalid = await database.captureError(() => database.create('Article', {
         name: 'Invalid',
         owner: '00000000-0000-4000-8000-000000000099',
@@ -175,29 +171,29 @@ describe('Graph mutations', () => {
 
       const singleEdit = await database.edit(
         'Article',
-        { field: 'id', operator: '$eq', value: created.record.id },
+        { field: 'id', operator: '$eq', value: createdRecord.id },
         { title: 'Single edit' },
       )
       expect(singleEdit).toMatchObject({
         edited: 1,
         record: {
-          id: created.record.id,
-          owner: { entity: 'User', id: user.record.id, name: 'Ada' },
+          id: createdRecord.id,
+          owner: { entity: 'User', id: userRecord.id, name: 'Ada' },
           title: 'Single edit',
         },
       })
       expect(await database.edit('Article', 'title == \'Missing\'', { title: 'Never' }))
         .toEqual({ edited: 0 })
       await database.create('Article', [
-        { name: 'Multi', owner: user.record.id, title: 'Multi' },
-        { name: 'Multi', owner: user.record.id, title: 'Multi' },
+        { name: 'Multi', owner: userRecord.id, title: 'Multi' },
+        { name: 'Multi', owner: userRecord.id, title: 'Multi' },
       ])
       expect(await database.edit('Article', 'title == \'Multi\'', { title: 'Multi edited' }))
         .toEqual({ edited: 2 })
 
       const upsertCreate = await database.upsert('Article', 'title == \'Upsert\'', {
         name: 'Upsert',
-        owner: user.record.id,
+        owner: userRecord.id,
         title: 'Upsert',
       })
       expect(upsertCreate).toMatchObject({
@@ -231,19 +227,20 @@ describe('Graph mutations', () => {
     await withLifecycleDatabase('mutation-wide-record', async database => {
       await database.use(wide)
       const created = await database.create('WideThing', { name: 'Wide' })
-      expect(created.record).toMatchObject({ entity: 'WideThing', name: 'Wide' })
-      const fields = Object.keys(created.record).filter(name => /^field\d+$/u.test(name))
+      const createdRecord = created as unknown as { readonly field69: unknown, readonly id: string }
+      expect(created).toMatchObject({ entity: 'WideThing', name: 'Wide' })
+      const fields = Object.keys(created).filter(name => /^field\d+$/u.test(name))
       expect(fields).toHaveLength(70)
-      expect(created.record.field69).toBeNull()
+      expect(createdRecord.field69).toBeNull()
 
       const edited = await database.edit(
         'WideThing',
-        { field: 'id', operator: '$eq', value: created.record.id },
+        { field: 'id', operator: '$eq', value: createdRecord.id },
         { field0: 'edited' },
       )
       expect(edited).toMatchObject({
         edited: 1,
-        record: { field0: 'edited', id: created.record.id },
+        record: { field0: 'edited', id: createdRecord.id },
       })
 
       const upsertCreated = await database.upsert(
@@ -285,8 +282,9 @@ describe('Graph mutations', () => {
         owner: ada.id,
         title: 'Duplicate',
       })).toMatchObject({
-        created: 1,
-        record: { id, owner: { entity: 'User', id: ada.id, name: 'Ada' }, title: 'Duplicate' },
+        id,
+        owner: { entity: 'User', id: ada.id, name: 'Ada' },
+        title: 'Duplicate',
       })
       const duplicate = await database.captureError(() => database.create('Article', [
         { name: 'Third', owner: ada.id, title: 'Third' },
@@ -459,7 +457,7 @@ describe('Graph mutations', () => {
         label: 'Concurrent',
         name: 'Concurrent',
       })
-      const owner = user.record?.id
+      const owner = (user as { readonly id: string }).id
       if (!owner) throw new Error('Concurrent user was not created')
 
       const results = []

@@ -1780,19 +1780,20 @@ export class Graph {
    * row inside the caller's native transaction, independently of the writer's
    * current READ visibility. It returns only a Boolean and never row content.
    * Write provenance is taken from the canonical `Entity` root tuple that every
-   * Graph-native create/edit/upsert touches, so an inherited-field or child-field
-   * edit still validates without manufacturing writes to constraint-owner tables.
-   * Ordinary app-role SQL cannot use the helper as an oracle for rows this
-   * transaction did not write. Relationship constraints are skipped because no
-   * Graph-native edge-write boundary exists.
+   * entity write touches, so an inherited-field or child-field edit still
+   * validates without manufacturing writes to constraint-owner tables.
+   * Relationship helpers identify the row by its complete endpoint tuple and use
+   * that relationship row's `xmin` as provenance. Ordinary app-role SQL cannot
+   * use either helper as an oracle for rows this transaction did not write.
    * @returns Validation helper functions.
    */
   #validationFunctions(): PhysicalFunction[] {
     const functions: PhysicalFunction[] = []
     for (const constraint of this.definitions.constraints) {
       if (constraint.type !== Constraint.Validation || !constraint.validator) continue
-      const owner = this.definitions.entity(constraint.owner)
-      if (!owner) continue
+      const entity = this.definitions.entity(constraint.owner)
+      const relationship = this.definitions.relationship(constraint.owner)
+      if (!entity && !relationship) continue
       const grant: GraphGrant = {
         action: Action.Read,
         predicate: constraint.where,
@@ -1802,17 +1803,37 @@ export class Graph {
       const predicate = this.#compileDirectPredicate(grant, '__row', constraint.owner, true)
       const name = constraint.validator.replace(/^basis\./u, '')
       const qualified = this.#qualified(name)
+      const signature = relationship
+        ? relationship.between.map(endpoint => `${endpoint.field}Id text`).join(', ')
+        : 'root_id text'
+      let identity = `"__row".${quoteIdentifier('id')} = root_id`
+      if (relationship) {
+        identity = relationship.between
+          .map(endpoint => (
+            `"__row".${quoteIdentifier(`${endpoint.field}.id`)} = ${endpoint.field}Id`
+          ))
+          .join(' AND ')
+      }
+      const provenance = relationship
+        ? `(
+            "__row".xmin = pg_current_xact_id()::xid
+            OR pg_xact_status("__row".xmin::text::xid8) = 'in progress'
+          )`
+        : `EXISTS (
+            SELECT 1
+            FROM "Entity" AS "__written"
+            WHERE "__written".${quoteIdentifier('id')} = "__row".${quoteIdentifier('id')}
+              AND (
+                "__written".xmin = pg_current_xact_id()::xid
+                OR pg_xact_status("__written".xmin::text::xid8) = 'in progress'
+              )
+          )`
       const body = `
         SELECT EXISTS (
           SELECT 1
           FROM ${quoteIdentifier(constraint.owner)} AS "__row"
-          JOIN "Entity" AS "__written"
-            ON "__written".${quoteIdentifier('id')} = "__row".${quoteIdentifier('id')}
-          WHERE "__row".${quoteIdentifier('id')} = root_id
-            AND (
-              "__written".xmin = pg_current_xact_id()::xid
-              OR pg_xact_status("__written".xmin::text::xid8) = 'in progress'
-            )
+          WHERE ${identity}
+            AND ${provenance}
             AND ${predicate}
         )
       `.trim()
@@ -1820,7 +1841,7 @@ export class Graph {
         body,
         qualified,
         searchPath: this.#searchPath(),
-        signature: 'root_id text',
+        signature,
       })
       functions.push({
         body: generated.body,
@@ -1829,7 +1850,7 @@ export class Graph {
         required: [name],
         searchPath: this.#searchPath(),
         securityDefiner: true,
-        signature: 'root_id text',
+        signature,
         sql: generated.sql,
       })
     }

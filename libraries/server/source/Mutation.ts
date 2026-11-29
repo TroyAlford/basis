@@ -1,10 +1,14 @@
 import type { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
-import type { ArrayFieldDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
-import { FieldType, isCanonicalSnowflake, isCanonicalUUID } from './EntityDefinitions'
+import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, EntityReferenceFieldDefinition, FieldDefinition, QueryFieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
+import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipView } from './EntityDefinitions'
+import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
 import type { Filter } from './Predicate'
+import { Predicate } from './Predicate'
+import { QueryNormalizer } from './QueryNormalizer'
+import { SQL, sqlFragment, sqlText, sqlValue } from './SQL'
 
 /** Maximum records accepted by one bulk mutation. */
 export const MAX_MUTATION_BATCH = 1_000
@@ -13,6 +17,57 @@ export const MAX_MUTATION_BATCH = 1_000
 type SubjectState = 'deleted' | 'written'
 /** Entity ids touched by Graph-native verbs inside one native transaction. */
 const affectedSubjects = new WeakMap<object, Map<string, Map<string, SubjectState>>>()
+/** Relationship composite keys touched by Graph-native verbs inside one native transaction. */
+const affectedRelationships = new WeakMap<object, Map<string, Map<string, RelationshipSubject>>>()
+
+/** One written or deleted relationship subject. */
+interface RelationshipSubject {
+  /** Endpoint identities in authored order. */
+  readonly endpoints: readonly string[],
+  /** Final operation on the composite identity. */
+  readonly state: SubjectState,
+}
+
+/** Metadata attached to hydrated records returned by Graph mutations. */
+interface RecordMetadata {
+  /** Whether the record is an entity or relationship record. */
+  readonly kind: 'entity' | 'relationship',
+  /** Concrete entity or relationship name. */
+  readonly name: string,
+}
+
+/** Hidden metadata key carried by every hydrated mutation record. */
+const RECORD_METADATA = Symbol.for('basis.mutation.record')
+
+/**
+ * Controls whether transaction-bound collection navigators remain usable.
+ */
+export class MutationLifecycle {
+  #active = true
+
+  /**
+   * Whether the originating transaction still accepts work.
+   * @returns Whether the lifecycle remains active.
+   */
+  get active(): boolean {
+    return this.#active
+  }
+
+  /** Mark the originating transaction complete. */
+  close(): void {
+    this.#active = false
+  }
+
+  /** Fail unless the originating transaction is still active. */
+  assertActive(): void {
+    if (!this.#active) {
+      throw new MutationError(
+        'operation',
+        'Collection mutation targets cannot be used after their transaction completed',
+      )
+    }
+  }
+}
 
 /**
  * Record one Graph-native subject write or delete for transaction-final validation.
@@ -39,6 +94,46 @@ function writtenSubjects(sql: object): ReadonlyMap<string, ReadonlyMap<string, S
 }
 
 /**
+ * Record one Graph-native relationship write or delete for transaction-final validation.
+ * @param sql - Transaction-scoped SQL client.
+ * @param relationship - Relationship name.
+ * @param endpoints - Endpoint identities in authored order.
+ * @param state - Final operation on the composite identity.
+ */
+function recordRelationshipSubject(
+  sql: object,
+  relationship: string,
+  endpoints: readonly string[],
+  state: SubjectState = 'written',
+): void {
+  const subjects = affectedRelationships.get(sql) ?? new Map<string, Map<string, RelationshipSubject>>()
+  const entries = subjects.get(relationship) ?? new Map<string, RelationshipSubject>()
+  entries.set(compositeKey(endpoints), { endpoints: [...endpoints], state })
+  subjects.set(relationship, entries)
+  affectedRelationships.set(sql, subjects)
+}
+
+/**
+ * Read the final Graph-native relationship states inside one native transaction.
+ * @param sql - Transaction-scoped SQL client.
+ * @returns Relationship names mapped to composite identities and their final operation.
+ */
+function writtenRelationships(
+  sql: object,
+): ReadonlyMap<string, ReadonlyMap<string, RelationshipSubject>> {
+  return affectedRelationships.get(sql) ?? new Map<string, ReadonlyMap<string, RelationshipSubject>>()
+}
+
+/**
+ * Build one stable composite identity key.
+ * @param endpoints - Endpoint identities in authored order.
+ * @returns A JSON-encoded key.
+ */
+function compositeKey(endpoints: readonly string[]): string {
+  return JSON.stringify(endpoints)
+}
+
+/**
  * Snapshot the Graph-native subject state for one native transaction.
  *
  * The returned restore function puts the tracker back exactly as it was before
@@ -53,9 +148,18 @@ export function snapshotWrittenSubjects(sql: object): () => void {
   if (current) {
     for (const [entity, ids] of current) snapshot.set(entity, new Map(ids))
   }
+  const currentRelationships = affectedRelationships.get(sql)
+  const relationshipSnapshot = new Map<string, Map<string, RelationshipSubject>>()
+  if (currentRelationships) {
+    for (const [relationship, entries] of currentRelationships) {
+      relationshipSnapshot.set(relationship, new Map(entries))
+    }
+  }
   return () => {
     if (snapshot.size === 0) affectedSubjects.delete(sql)
     else affectedSubjects.set(sql, snapshot)
+    if (relationshipSnapshot.size === 0) affectedRelationships.delete(sql)
+    else affectedRelationships.set(sql, relationshipSnapshot)
   }
 }
 
@@ -98,20 +202,30 @@ export class MutationError extends Error {
 
 /** One hydrated persisted mutation record. */
 export type MutationRecord = Readonly<Record<string, unknown>> & {
-  /** Concrete entity discriminator. */
-  readonly entity: string,
-  /** Canonical root identity. */
-  readonly id: string,
-  /** Root display name. */
-  readonly name: string,
+  /** Edit this persisted record by identity inside the active transaction. */
+  readonly edit: (changes: MutationValues) => Promise<EditResult>,
+  /** Concrete entity discriminator, absent on relationship records. */
+  readonly entity?: string,
+  /** Canonical root identity, absent on relationship records. */
+  readonly id?: string,
+  /** Root display name, absent on relationship records. */
+  readonly name?: string,
 }
 
-/** Result of a create operation. */
-export interface CreateResult<RecordShape extends MutationRecord = MutationRecord> {
-  /** Number of entities created. */
+/** Result of a batch create operation. */
+export interface CreateResult {
+  /** Number of entities or relationships created. */
   readonly created: number,
-  /** Hydrated record for a single-object create; absent for batch input. */
-  readonly record?: RecordShape,
+}
+
+/** Result of one collection mutation. */
+export interface CollectionMutationResult<RecordShape extends MutationRecord = MutationRecord> {
+  /** Number of affected records. */
+  readonly $matched: number,
+  /** Resulting collection population. */
+  readonly $total: number,
+  /** Actual affected records. */
+  readonly items: readonly RecordShape[],
 }
 
 /** Result of an edit operation. */
@@ -141,46 +255,47 @@ export interface UpsertResult<RecordShape extends MutationRecord = MutationRecor
 /** The Graph-native mutation vocabulary. */
 export interface MutationDatabase {
   /**
-   * Create one entity or a finite synchronous batch atomically.
-   * @param entity - Exact concrete entity name.
+   * Create one entity, named relationship, or a finite synchronous batch atomically.
+   * @param target - Exact concrete entity or relationship name.
    * @param values - One value object or a finite iterable of value objects.
-   * @returns The created count, plus the hydrated record for a single object.
+   * @returns The hydrated record for one object, or the created count for a batch.
    */
-  create(
-    entity: string,
-    values: MutationValues | Iterable<MutationValues>,
-  ): Promise<CreateResult>,
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues,
+  ): Promise<RecordShape>,
+  create(target: string, values: Iterable<MutationValues>): Promise<CreateResult>,
   /**
-   * Delete every actor-authorized entity selected by the filter.
-   * @param entity - Exact entity or abstract ancestor name.
+   * Delete every actor-authorized entity or relationship selected by the filter.
+   * @param target - Exact entity, abstract ancestor, or relationship name.
    * @param filter - Existing string, structured, or shorthand filter.
    * @returns The deleted count.
    */
   delete(
-    entity: string,
+    target: string,
     filter: MutationFilter,
   ): Promise<DeleteResult>,
   /**
-   * Patch every actor-authorized entity selected by the filter.
-   * @param entity - Exact entity or abstract ancestor name.
+   * Patch every actor-authorized entity or relationship selected by the filter.
+   * @param target - Exact entity, abstract ancestor, or relationship name.
    * @param filter - Existing string, structured, or shorthand filter.
    * @param changes - Field values to patch.
    * @returns The edited count, plus the record when exactly one row was edited.
    */
   edit(
-    entity: string,
+    target: string,
     filter: MutationFilter,
     changes: MutationValues,
   ): Promise<EditResult>,
   /**
    * Edit exactly one authorized match, or create when none is visible to the actor.
-   * @param entity - Exact concrete entity name.
+   * @param target - Exact concrete entity or relationship name.
    * @param filter - Existing string, structured, or shorthand filter.
    * @param values - Values used by the edit or create branch.
    * @returns Which branch ran and the hydrated created or edited record.
    */
   upsert(
-    entity: string,
+    target: string,
     filter: MutationFilter,
     values: MutationValues,
   ): Promise<UpsertResult>,
@@ -207,6 +322,14 @@ interface PreparedCreate {
   readonly values: MutationValues,
 }
 
+/** One prepared relationship value. */
+interface PreparedRelationship {
+  /** Composite endpoint identities in authored order. */
+  readonly endpoints: readonly string[],
+  /** Submitted endpoint and relationship-owned values by logical name. */
+  readonly values: MutationValues,
+}
+
 /** Generated write expression and its ordered bindings. */
 interface WriteStatement {
   /** SQL text with `$1`, `$2`, … placeholders. */
@@ -219,8 +342,39 @@ interface WriteStatement {
 interface MutationOptions {
   /** Canonical entity definitions. */
   readonly entities: EntityDefinitions,
+  /** Transaction lifecycle shared by returned collection navigators. */
+  readonly lifecycle: MutationLifecycle,
   /** Transaction-scoped Bun SQL client. */
   readonly sql: BunSQL,
+}
+
+/** One selected relationship composite identity. */
+interface SelectedRelationship {
+  /** Endpoint identities in authored order. */
+  readonly endpoints: readonly string[],
+}
+
+/** One scoped entity selection constraint. */
+interface ScopeCondition {
+  /** Physical logical column carrying the owning identity. */
+  readonly column: string,
+  /** Owning identity value. */
+  readonly value: string,
+}
+
+/** A collection navigator exposed on one hydrated record. */
+export interface CollectionMutationTarget {
+  /** Create or associate one or more records. */
+  readonly add: (...values: readonly unknown[]) => Promise<CollectionMutationResult>,
+  /** Remove one or more associations. */
+  readonly clear: () => Promise<CollectionMutationResult>,
+  /** Apply the existing filter/update semantics inside this collection. */
+  readonly edit: (
+    filter: MutationFilter,
+    changes: MutationValues,
+  ) => Promise<CollectionMutationResult>,
+  /** Remove one or more associations. */
+  readonly remove: (...values: readonly unknown[]) => Promise<CollectionMutationResult>,
 }
 
 /** Fields generated by the root or update tracking, never writable. */
@@ -235,14 +389,22 @@ const EDIT_READONLY_FIELDS = new Set(['entity', 'id', 'lastUpdatedAt', 'lastUpda
  * caller SQL share exactly one PostgreSQL transaction and actor setting.
  * @param entities - Canonical entity definitions.
  * @param sql - Transaction-scoped SQL client.
+ * @param lifecycle - Transaction lifecycle exposed to returned collection targets.
  * @returns The Graph-native mutation vocabulary.
  */
-export function mutationRunner(entities: EntityDefinitions, sql: BunSQL): MutationDatabase {
+export function mutationRunner(
+  entities: EntityDefinitions,
+  sql: BunSQL,
+  lifecycle: MutationLifecycle = new MutationLifecycle(),
+): MutationDatabase {
+  const options: MutationOptions = { entities, lifecycle, sql }
   return {
-    create: (entity, values) => create({ entities, sql }, entity, values),
-    delete: (entity, filter) => remove({ entities, sql }, entity, filter),
-    edit: (entity, filter, changes) => edit({ entities, sql }, entity, filter, changes),
-    upsert: (entity, filter, values) => upsert({ entities, sql }, entity, filter, values),
+    create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
+      create(options, target, values)
+    )) as MutationDatabase['create'],
+    delete: (target, filter) => remove(options, target, filter),
+    edit: (target, filter, changes) => edit(options, target, filter, changes),
+    upsert: (target, filter, values) => upsert(options, target, filter, values),
   }
 }
 
@@ -266,7 +428,6 @@ export async function validateTransactionState(
   sql: BunSQL,
 ): Promise<void> {
   const subjects = writtenSubjects(sql)
-  if (subjects.size === 0) return
   for (const [name, states] of subjects) {
     const constraints = entities.validationConstraints(name)
     if (constraints.length === 0) continue
@@ -274,24 +435,49 @@ export async function validateTransactionState(
     if (!definition || definition.abstract) continue
     for (const [id, state] of states) {
       if (state === 'deleted') continue
-      for (const constraint of constraints) {
-        if (!constraint.validator) {
-          throw new MutationError(
-            'infrastructure',
-            `Validation constraint "${constraint.name}" has no Graph-managed validator`,
-          )
-        }
-        const [result] = await execute(sql, {
-          sql: `SELECT ${constraint.validator}($1) AS "valid"`,
-          values: [id],
-        })
-        if (result?.valid !== true) {
-          throw new MutationError(
-            'constraint',
-            `Validation constraint "${constraint.name}" on "${constraint.owner}" failed`,
-          )
-        }
-      }
+      await validateSubject(sql, constraints, [id])
+    }
+  }
+  const relationships = writtenRelationships(sql)
+  for (const [name, states] of relationships) {
+    const constraints = entities.validationConstraints(name)
+    if (constraints.length === 0) continue
+    for (const subject of states.values()) {
+      if (subject.state === 'deleted') continue
+      await validateSubject(sql, constraints, subject.endpoints)
+    }
+  }
+}
+
+/**
+ * Validate one surviving subject against every applicable validator.
+ * @param sql - Native transaction client.
+ * @param constraints - Validation constraints for the subject owner.
+ * @param args - Validator arguments.
+ * @throws {MutationError} When one validator is missing or returns false.
+ */
+async function validateSubject(
+  sql: BunSQL,
+  constraints: ReturnType<EntityDefinitions['validationConstraints']>,
+  args: readonly string[],
+): Promise<void> {
+  for (const constraint of constraints) {
+    if (!constraint.validator) {
+      throw new MutationError(
+        'infrastructure',
+        `Validation constraint "${constraint.name}" has no Graph-managed validator`,
+      )
+    }
+    const placeholders = args.map((_value, index) => `$${index + 1}`)
+    const [result] = await execute(sql, {
+      sql: `SELECT ${constraint.validator}(${placeholders.join(', ')}) AS "valid"`,
+      values: args,
+    })
+    if (result?.valid !== true) {
+      throw new MutationError(
+        'constraint',
+        `Validation constraint "${constraint.name}" on "${constraint.owner}" failed`,
+      )
     }
   }
 }
@@ -301,34 +487,86 @@ export async function validateTransactionState(
  * @param options - Canonical definitions and transaction client.
  * @param options.entities - Canonical entity definitions.
  * @param options.sql - Transaction-scoped SQL client.
- * @param entity - Exact concrete entity name.
+ * @param target - Exact concrete entity or relationship name.
  * @param input - One value object or a finite iterable.
  * @returns The created count.
  */
 async function create(
-  { entities, sql }: MutationOptions,
-  entity: string,
+  options: MutationOptions,
+  target: string,
   input: MutationValues | Iterable<MutationValues>,
-): Promise<CreateResult> {
-  const definition = requireConcrete(entities, entity)
+): Promise<MutationRecord | CreateResult> {
+  const relationship = options.entities.relationship(target)
+  if (relationship) return createRelationship(options, relationship, input)
+  return createEntity(options, requireConcrete(options.entities, target), input)
+}
+
+/**
+ * Create one entity, or one finite batch, atomically.
+ * @param options - Canonical definitions and transaction client.
+ * @param definition - Concrete target entity.
+ * @param input - One value object or finite iterable.
+ * @returns The hydrated record for one object, or the created count for a batch.
+ */
+async function createEntity(
+  options: MutationOptions,
+  definition: EntityDefinition,
+  input: MutationValues | Iterable<MutationValues>,
+): Promise<MutationRecord | CreateResult> {
+  const { entities, sql } = options
   const single = isPlainRecord(input)
   const values = materialize(input)
   const prepared = values.map((value, index) => prepareCreate(
+    entities,
     definition,
     value,
     single ? '/values' : `/values/${index}`,
   ))
-  for (const item of prepared) {
-    await insert(entities, sql, definition, item)
-    recordSubject(sql, entity, item.id)
+  const work = async (): Promise<MutationRecord | CreateResult> => {
+    for (const item of prepared) {
+      await insert(entities, sql, definition, item)
+      recordSubject(sql, definition.name, item.id)
+    }
+    if (!single) return { created: prepared.length }
+    const [item] = prepared
+    if (!item) return { created: 0 }
+    return readRecord(options, definition, item.id)
   }
-  if (!single) return { created: prepared.length }
-  const [item] = prepared
-  if (!item) return { created: 0 }
-  return {
-    created: 1,
-    record: await readRecord({ entities, sql }, definition, item.id),
+  return withMutationSavepoint(sql, work)
+}
+
+/**
+ * Create one relationship record, or one finite batch, atomically.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Concrete named relationship.
+ * @param input - One value object or finite iterable.
+ * @returns The hydrated record for one object, or the created count for a batch.
+ */
+async function createRelationship(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  input: MutationValues | Iterable<MutationValues>,
+): Promise<MutationRecord | CreateResult> {
+  const { entities, sql } = options
+  const single = isPlainRecord(input)
+  const values = materialize(input)
+  const prepared = values.map((value, index) => prepareRelationshipCreate(
+    entities,
+    relationship,
+    value,
+    single ? '/values' : `/values/${index}`,
+  ))
+  const work = async (): Promise<MutationRecord | CreateResult> => {
+    for (const item of prepared) {
+      await insertRelationship(sql, relationship, item)
+      recordRelationshipSubject(sql, relationship.name, item.endpoints)
+    }
+    if (!single) return { created: prepared.length }
+    const [item] = prepared
+    if (!item) return { created: 0 }
+    return readRelationshipRecord(options, relationship, item.endpoints)
   }
+  return withMutationSavepoint(sql, work)
 }
 
 /**
@@ -336,23 +574,47 @@ async function create(
  * @param options - Canonical definitions and transaction client.
  * @param options.entities - Canonical entity definitions.
  * @param options.sql - Transaction-scoped SQL client.
- * @param entity - Entity or abstract ancestor name.
+ * @param target - Entity, abstract ancestor, or relationship name.
  * @param filter - Existing filter form.
  * @param changes - Field values to patch.
  * @returns The edited count.
  */
 async function edit(
-  { entities, sql }: MutationOptions,
-  entity: string,
+  options: MutationOptions,
+  target: string,
   filter: MutationFilter,
   changes: MutationValues,
 ): Promise<EditResult> {
-  const definition = requireEntity(entities, entity)
+  const relationship = options.entities.relationship(target)
+  if (relationship) return editRelationship(options, relationship, filter, changes)
+  return editEntity(options, requireEntity(options.entities, target), filter, changes)
+}
+
+/**
+ * Patch every authorized entity selected by the filter.
+ * @param options - Canonical definitions and transaction client.
+ * @param definition - Entity or abstract ancestor name.
+ * @param filter - Existing filter form.
+ * @param changes - Field values to patch.
+ * @param scope - Optional owning-collection constraint.
+ * @param collect - Whether to materialize every edited record.
+ * @returns The edited count and records.
+ */
+async function editEntity(
+  options: MutationOptions,
+  definition: EntityDefinition,
+  filter: MutationFilter,
+  changes: MutationValues,
+  scope?: ScopeCondition,
+  collect = false,
+): Promise<EditResult & { readonly records?: readonly MutationRecord[] }> {
+  const { entities, sql } = options
   const normalized = prepareChanges(entities, definition, changes, '/changes')
-  const matches = await selectMatches({ entities, sql }, definition, filter)
-  const edited = await applyEdit({ entities, sql }, definition, matches, normalized)
+  const matches = await selectMatches(options, definition, filter, scope)
+  const edited = await applyEdit(options, definition, matches, normalized, collect)
   const mutable = edited.mutable
   for (const identity of mutable) recordSubject(sql, identity.entity, identity.id)
+  if (collect) return { edited: mutable.length, records: edited.records ?? [] }
   if (mutable.length !== 1) return { edited: mutable.length }
   if (!edited.record) throw new MutationError('infrastructure', 'Edit record was not materialized')
   return { edited: 1, record: edited.record }
@@ -363,17 +625,39 @@ async function edit(
  * @param options - Canonical definitions and transaction client.
  * @param options.entities - Canonical entity definitions.
  * @param options.sql - Transaction-scoped SQL client.
- * @param entity - Entity or abstract ancestor name.
+ * @param target - Entity, abstract ancestor, or relationship name.
  * @param filter - Existing filter form.
  * @returns The deleted count.
  */
 async function remove(
-  { entities, sql }: MutationOptions,
-  entity: string,
+  options: MutationOptions,
+  target: string,
   filter: MutationFilter,
 ): Promise<DeleteResult> {
-  const definition = requireEntity(entities, entity)
-  const matches = await selectMatches({ entities, sql }, definition, filter)
+  const relationship = options.entities.relationship(target)
+  if (relationship) return removeRelationship(options, relationship, filter)
+  return removeEntity(options, requireEntity(options.entities, target), filter)
+}
+
+/**
+ * Delete every authorized entity selected by the filter.
+ * @param options - Canonical definitions and transaction client.
+ * @param definition - Entity or abstract ancestor name.
+ * @param filter - Existing filter form.
+ * @param scope - Optional owning-collection constraint.
+ * @param collect - Whether to snapshot every deleted record.
+ * @returns The deleted count and records.
+ */
+async function removeEntity(
+  options: MutationOptions,
+  definition: EntityDefinition,
+  filter: MutationFilter,
+  scope?: ScopeCondition,
+  collect = false,
+): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
+  const { entities, sql } = options
+  const matches = await selectMatches(options, definition, filter, scope)
+  const snapshots = collect ? await readEntitySnapshots(options, matches) : []
   let deleted = 0
   for (const [leaf, identities] of groupByIdentity(matches)) {
     const ids = identities.map(identity => identity.id)
@@ -382,7 +666,7 @@ async function remove(
     for (const id of deletedIds) recordSubject(sql, leaf, id, 'deleted')
     deleted += deletedIds.length
   }
-  return { deleted }
+  return collect ? { deleted, records: snapshots } : { deleted }
 }
 
 /**
@@ -390,28 +674,47 @@ async function remove(
  * @param options - Canonical definitions and transaction client.
  * @param options.entities - Canonical entity definitions.
  * @param options.sql - Transaction-scoped SQL client.
- * @param entity - Exact concrete entity name.
+ * @param target - Exact concrete entity or relationship name.
  * @param filter - Existing filter form.
  * @param values - Values used by either branch.
  * @returns Which branch ran.
  */
 async function upsert(
-  { entities, sql }: MutationOptions,
-  entity: string,
+  options: MutationOptions,
+  target: string,
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  const definition = requireConcrete(entities, entity)
-  await lockEntity(sql, entity)
-  const matches = await selectMatches({ entities, sql }, definition, filter)
+  const relationship = options.entities.relationship(target)
+  if (relationship) return upsertRelationship(options, relationship, filter, values)
+  return upsertEntity(options, requireConcrete(options.entities, target), filter, values)
+}
+
+/**
+ * Edit one authorized entity match, or create when no match is mutable by the actor.
+ * @param options - Canonical definitions and transaction client.
+ * @param definition - Exact concrete entity.
+ * @param filter - Existing filter form.
+ * @param values - Values used by either branch.
+ * @returns Which branch ran.
+ */
+async function upsertEntity(
+  options: MutationOptions,
+  definition: EntityDefinition,
+  filter: MutationFilter,
+  values: MutationValues,
+): Promise<UpsertResult> {
+  const { entities, sql } = options
+  await lockTarget(sql, definition.name)
+  const matches = await selectMatches(options, definition, filter)
   if (matches.length === 0) {
-    return createUpsert({ entities, sql }, definition, filter, values)
+    return createUpsert(options, definition, filter, values)
   }
 
   const outcome = await withMutationSavepoint(sql, async (): Promise<
     { readonly mutable: readonly SelectedIdentity[], readonly record: MutationRecord } | { readonly create: true }
   > => {
-    const mutable = await authorizeEdit({ entities, sql }, definition, matches)
+    const mutable = await authorizeEdit(options, definition, matches)
     if (mutable.length === 0) return { create: true }
     if (mutable.length > 1) {
       throw new MutationError(
@@ -420,17 +723,17 @@ async function upsert(
       )
     }
     const changes = prepareChanges(entities, definition, values, '/values')
-    await applyChanges({ entities, sql }, definition, mutable, changes)
-    await verifyFinalState({ entities, sql }, definition, mutable)
+    await applyChanges(options, definition, mutable, changes)
+    await verifyFinalState(options, definition, mutable)
     await writeIds(definition, sql, 'Entity', mutable.map(identity => identity.id), new Map())
     const [identity] = mutable
     if (identity === undefined) throw new MutationError('infrastructure', 'Upsert edit lost its mutable row')
     return {
       mutable,
-      record: await readRecord({ entities, sql }, definition, identity.id),
+      record: await readRecord(options, definition, identity.id),
     }
   })
-  if ('create' in outcome) return createUpsert({ entities, sql }, definition, filter, values)
+  if ('create' in outcome) return createUpsert(options, definition, filter, values)
   const mutable = outcome.mutable
   for (const identity of mutable) recordSubject(sql, identity.entity, identity.id)
   return { created: 0, edited: 1, record: outcome.record }
@@ -450,15 +753,16 @@ async function upsert(
  * @returns The created count.
  */
 async function createUpsert(
-  { entities, sql }: MutationOptions,
+  options: MutationOptions,
   definition: EntityDefinition,
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
+  const { entities, sql } = options
   const result = await withMutationSavepoint(sql, async () => {
-    const prepared = prepareCreate(definition, values, '/values')
+    const prepared = prepareCreate(entities, definition, values, '/values')
     await insert(entities, sql, definition, prepared)
-    const matches = await selectMatches({ entities, sql }, definition, filter)
+    const matches = await selectMatches(options, definition, filter)
     if (!matches.some(match => match.id === prepared.id)) {
       throw new MutationError(
         'operation',
@@ -467,7 +771,7 @@ async function createUpsert(
     }
     return {
       item: prepared,
-      record: await readRecord({ entities, sql }, definition, prepared.id),
+      record: await readRecord(options, definition, prepared.id),
     }
   })
   recordSubject(sql, definition.name, result.item.id)
@@ -480,6 +784,7 @@ async function createUpsert(
  * @param definition - Entity or abstract ancestor.
  * @param matches - Selected identities.
  * @param changes - Normalized field patches.
+ * @param collect - Whether to hydrate every edited record.
  * @returns The number of root rows PostgreSQL allowed to update.
  */
 async function applyEdit(
@@ -487,13 +792,26 @@ async function applyEdit(
   definition: EntityDefinition,
   matches: readonly SelectedIdentity[],
   changes: ReadonlyMap<string, unknown>,
-): Promise<{ readonly mutable: readonly SelectedIdentity[], readonly record?: MutationRecord }> {
+  collect = false,
+): Promise<{
+  readonly mutable: readonly SelectedIdentity[],
+  readonly record?: MutationRecord,
+  readonly records?: readonly MutationRecord[],
+}> {
   if (matches.length === 0) return { mutable: [] }
   return withMutationSavepoint(options.sql, async () => {
     const mutable = await authorizeEdit(options, definition, matches)
     await applyChanges(options, definition, mutable, changes)
     await verifyFinalState(options, definition, mutable)
     await writeIds(definition, options.sql, 'Entity', mutable.map(identity => identity.id), new Map())
+    if (collect) {
+      const records: MutationRecord[] = []
+      for (const identity of mutable) {
+        const leaf = requireConcrete(options.entities, identity.entity)
+        records.push(await readRecord(options, leaf, identity.id))
+      }
+      return { mutable, records }
+    }
     const [identity] = mutable
     if (mutable.length !== 1 || identity === undefined) return { mutable }
     const leaf = requireConcrete(options.entities, identity.entity)
@@ -614,12 +932,14 @@ async function applyChanges(
 
 /**
  * Prepare and validate one create value.
+ * @param entities - Canonical definitions.
  * @param definition - Concrete target entity.
  * @param input - Submitted value.
  * @param base - Payload-rooted JSON Pointer for this value.
  * @returns The prepared create value.
  */
 function prepareCreate(
+  entities: EntityDefinitions,
   definition: EntityDefinition,
   input: MutationValues,
   base: string,
@@ -646,7 +966,7 @@ function prepareCreate(
         path: `${base}/${pointer(name)}`,
       })
     }
-    values[name] = validateValue(definition, field, value, `${base}/${pointer(name)}`)
+    values[name] = validateValue(entities, definition, field, value, `${base}/${pointer(name)}`)
   }
 
   const id = values.id === undefined ? generateIdentity(definition, `${base}/id`) : String(values.id)
@@ -660,6 +980,266 @@ function prepareCreate(
     }
   }
   return { id, values }
+}
+
+/**
+ * Prepare and validate one relationship create value.
+ * @param entities - Canonical definitions.
+ * @param relationship - Target relationship.
+ * @param input - Submitted value.
+ * @param base - Payload-rooted JSON Pointer.
+ * @returns The prepared relationship value.
+ */
+function prepareRelationshipCreate(
+  entities: EntityDefinitions,
+  relationship: RelationshipDefinition,
+  input: MutationValues,
+  base: string,
+): PreparedRelationship {
+  if (!isPlainRecord(input)) {
+    throw new MutationError('validation', 'Create values must be plain objects', { path: base })
+  }
+  const view = relationshipView(relationship)
+  const values: Record<string, unknown> = {}
+  for (const [name, value] of Object.entries(input)) {
+    if (READONLY_FIELDS.has(name) || name === 'id') {
+      throw new MutationError(
+        'validation',
+        `Field "${name}" is not a relationship field`,
+        { path: `${base}/${pointer(name)}` },
+      )
+    }
+    const field = view.effectiveFields.find(candidate => candidate.name === name)
+    if (!field) {
+      throw new MutationError(
+        'validation',
+        `Unknown field "${name}" on ${relationship.name}`,
+        { path: `${base}/${pointer(name)}` },
+      )
+    }
+    values[name] = validateValue(entities, view, field, value, `${base}/${pointer(name)}`)
+  }
+  const endpoints = relationship.between.map(endpoint => {
+    const value = values[endpoint.field]
+    if (typeof value !== 'string' || value.length === 0) {
+      throw new MutationError(
+        'validation',
+        `Field "${endpoint.field}" is required`,
+        { path: `${base}/${pointer(endpoint.field)}` },
+      )
+    }
+    return value
+  })
+  for (const field of view.effectiveFields) {
+    if (requiredField(field) && !Object.hasOwn(values, field.name)) {
+      throw new MutationError(
+        'validation',
+        `Field "${field.name}" is required`,
+        { path: `${base}/${pointer(field.name)}` },
+      )
+    }
+  }
+  return { endpoints, values }
+}
+
+/**
+ * Insert one relationship record.
+ * @param sql - Transaction-scoped SQL client.
+ * @param relationship - Target relationship.
+ * @param item - Prepared relationship value.
+ */
+async function insertRelationship(
+  sql: BunSQL,
+  relationship: RelationshipDefinition,
+  item: PreparedRelationship,
+): Promise<void> {
+  const view = relationshipView(relationship)
+  const columns: WriteColumn[] = []
+  for (const [name, value] of Object.entries(item.values)) {
+    const field = findField(view, name)
+    columns.push({
+      column: field.type === FieldType.Entity ? field.column : name,
+      field,
+      value,
+    })
+  }
+  await execute(sql, insertStatement(relationship.name, columns))
+}
+
+/**
+ * Patch every authorized relationship selected by the filter.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param filter - Existing filter form.
+ * @param changes - Field values to patch.
+ * @param scope - Optional owning-collection constraint.
+ * @param collect - Whether to materialize every edited record.
+ * @returns The edited count and records.
+ */
+async function editRelationship(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  filter: MutationFilter,
+  changes: MutationValues,
+  scope?: ScopeCondition,
+  collect = false,
+): Promise<EditResult & { readonly records?: readonly MutationRecord[] }> {
+  const { entities, sql } = options
+  const view = relationshipView(relationship)
+  const normalized = prepareChanges(entities, view, changes, '/changes')
+  const matches = await selectRelationshipMatches(options, relationship, filter, scope)
+  if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
+  return withMutationSavepoint(sql, async () => {
+    const mutable = await authorizeRelationshipEdit(options, relationship, matches)
+    const written = await applyRelationshipChanges(
+      options,
+      relationship,
+      mutable,
+      normalized,
+    )
+    await verifyRelationshipState(options, relationship, written)
+    for (const identity of written) {
+      recordRelationshipSubject(sql, relationship.name, identity.endpoints)
+    }
+    if (collect) {
+      const records = await readRelationshipSnapshots(options, relationship, written)
+      return { edited: written.length, records }
+    }
+    if (written.length !== 1) return { edited: written.length }
+    const [identity] = written
+    if (identity === undefined) throw new MutationError('infrastructure', 'Edit relationship was lost')
+    return {
+      edited: 1,
+      record: await readRelationshipRecord(options, relationship, identity.endpoints),
+    }
+  })
+}
+
+/**
+ * Delete every authorized relationship selected by the filter.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param filter - Existing filter form.
+ * @param scope - Optional owning-collection constraint.
+ * @param collect - Whether to snapshot every deleted record.
+ * @returns The deleted count and records.
+ */
+async function removeRelationship(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  filter: MutationFilter,
+  scope?: ScopeCondition,
+  collect = false,
+): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
+  const { sql } = options
+  const matches = await selectRelationshipMatches(options, relationship, filter, scope)
+  if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
+  return withMutationSavepoint(sql, async () => {
+    const snapshots = collect
+      ? await readRelationshipSnapshots(options, relationship, matches)
+      : []
+    const snapshotByKey = new Map(snapshots.map((record, index) => [
+      compositeKey(matches[index]?.endpoints ?? []),
+      record,
+    ]))
+    const deleted = await deleteRelationshipKeys(sql, relationship, matches)
+    for (const endpoints of deleted) {
+      recordRelationshipSubject(sql, relationship.name, endpoints, 'deleted')
+    }
+    const records = deleted.flatMap(endpoints => {
+      const record = snapshotByKey.get(compositeKey(endpoints))
+      return record === undefined ? [] : [record]
+    })
+    return collect ? { deleted: deleted.length, records } : { deleted: deleted.length }
+  })
+}
+
+/**
+ * Edit one authorized relationship, or create when no match is mutable by the actor.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param filter - Existing filter form.
+ * @param values - Values used by either branch.
+ * @returns Which branch ran.
+ */
+async function upsertRelationship(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  filter: MutationFilter,
+  values: MutationValues,
+): Promise<UpsertResult> {
+  const { entities, sql } = options
+  await lockTarget(sql, relationship.name)
+  const matches = await selectRelationshipMatches(options, relationship, filter)
+  if (matches.length === 0) {
+    return createRelationshipUpsert(options, relationship, filter, values)
+  }
+  const outcome = await withMutationSavepoint(sql, async (): Promise<
+    | { readonly mutable: readonly SelectedRelationship[], readonly record: MutationRecord }
+    | { readonly create: true }
+  > => {
+    const mutable = await authorizeRelationshipEdit(options, relationship, matches)
+    if (mutable.length === 0) return { create: true }
+    if (mutable.length > 1) {
+      throw new MutationError(
+        'cardinality',
+        `Upsert selected ${mutable.length} mutable relationships; exactly one is required`,
+      )
+    }
+    const view = relationshipView(relationship)
+    const changes = prepareChanges(entities, view, values, '/values')
+    const written = await applyRelationshipChanges(options, relationship, mutable, changes)
+    await verifyRelationshipState(options, relationship, written)
+    for (const identity of written) {
+      recordRelationshipSubject(sql, relationship.name, identity.endpoints)
+    }
+    const [identity] = written
+    if (identity === undefined) {
+      throw new MutationError('infrastructure', 'Upsert edit lost its mutable relationship')
+    }
+    return {
+      mutable,
+      record: await readRelationshipRecord(options, relationship, identity.endpoints),
+    }
+  })
+  if ('create' in outcome) {
+    return createRelationshipUpsert(options, relationship, filter, values)
+  }
+  return { created: 0, edited: 1, record: outcome.record }
+}
+
+/**
+ * Create one relationship and prove it satisfies the same selection filter.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param filter - Selection filter reused for verification.
+ * @param values - Create branch values.
+ * @returns The created count.
+ */
+async function createRelationshipUpsert(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  filter: MutationFilter,
+  values: MutationValues,
+): Promise<UpsertResult> {
+  const { entities, sql } = options
+  const result = await withMutationSavepoint(sql, async () => {
+    const prepared = prepareRelationshipCreate(entities, relationship, values, '/values')
+    await insertRelationship(sql, relationship, prepared)
+    const matches = await selectRelationshipMatches(options, relationship, filter)
+    if (!matches.some(match => compositeKey(match.endpoints) === compositeKey(prepared.endpoints))) {
+      throw new MutationError(
+        'operation',
+        'Upsert create values do not satisfy the selection filter',
+      )
+    }
+    return {
+      item: prepared,
+      record: await readRelationshipRecord(options, relationship, prepared.endpoints),
+    }
+  })
+  recordRelationshipSubject(sql, relationship.name, result.item.endpoints)
+  return { created: 1, edited: 0, record: result.record }
 }
 
 /**
@@ -694,13 +1274,14 @@ function prepareChanges(
         path: `${base}/${pointer(name)}`,
       })
     }
-    changes.set(name, validateValue(definition, field, value, `${base}/${pointer(name)}`))
+    changes.set(name, validateValue(entities, definition, field, value, `${base}/${pointer(name)}`))
   }
   return changes
 }
 
 /**
  * Validate one value against canonical field metadata.
+ * @param entities - Canonical definitions.
  * @param definition - Owning entity or abstract ancestor.
  * @param field - Effective field definition.
  * @param value - Submitted value.
@@ -708,6 +1289,7 @@ function prepareChanges(
  * @returns The normalized value.
  */
 function validateValue(
+  entities: EntityDefinitions,
   definition: EntityDefinition,
   field: EffectiveFieldDefinition,
   value: unknown,
@@ -720,10 +1302,15 @@ function validateValue(
     throw new MutationError('validation', `Field "${field.name}" must not be null`, { path })
   }
   if (field.type === FieldType.Entity) {
-    if (typeof value !== 'string' || value.length === 0) {
-      throw new MutationError('validation', `Field "${field.name}" must be an identity string`, { path })
+    const identity = referenceIdentity(entities, field.target, value)
+    if (identity === undefined) {
+      throw new MutationError(
+        'validation',
+        `Field "${field.name}" must be an identity or compatible ${field.target} record`,
+        { path },
+      )
     }
-    return value
+    return identity
   }
   if (field.type === FieldType.Array) return validateArray(field, value, path)
   if (field.type === FieldType.JSON) {
@@ -1129,19 +1716,30 @@ async function deleteChain(
  * @param options.sql - Transaction-scoped SQL client.
  * @param definition - Entity or abstract ancestor.
  * @param filter - Existing filter form.
+ * @param scope - Optional owning-collection constraint.
  * @returns Selected identities in stable order.
  */
 async function selectMatches(
   { entities, sql }: MutationOptions,
   definition: EntityDefinition,
   filter: MutationFilter,
+  scope?: ScopeCondition,
 ): Promise<readonly SelectedIdentity[]> {
   let compiled: ReturnType<typeof compilePolymorphicQuery>
+  const alias = 'mutation_scope'
+  const scopeField = scope?.column.endsWith('.id') ? scope.column.slice(0, -3) : undefined
+  const fields = scopeField === undefined || scopeField === 'id'
+    ? ['id', 'entity']
+    : ['id', 'entity', scopeField]
   try {
     compiled = compilePolymorphicQuery(entities, definition, {
-      fields: ['id', 'entity'],
+      fields,
       limit: null,
       orderBy: 'id',
+      ...(scope === undefined ? {} : {
+        rawWhere: sqlFragment`${sqlText(`${quote(alias)}.${quote(scope.column)}`)} = ${sqlValue(scope.value)}`,
+        rootAlias: alias,
+      }),
       where: filter,
     })
   } catch (error) {
@@ -1156,17 +1754,419 @@ async function selectMatches(
 }
 
 /**
- * Acquire one transaction-scoped advisory lock for an entity's upserts.
+ * Select relationship composite identities for one filter and optional owner scope.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param filter - Existing filter form.
+ * @param scope - Optional owning-collection constraint.
+ * @returns Selected composite identities in stable order.
+ */
+async function selectRelationshipMatches(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  filter: MutationFilter,
+  scope?: ScopeCondition,
+): Promise<readonly SelectedRelationship[]> {
+  const { entities, sql } = options
+  const view = relationshipQueryView(relationship)
+  let normalized: Filter | undefined
+  try {
+    const field = (name: string) => recordField(view, name) as QueryFieldDefinition
+    normalized = typeof filter === 'string'
+      ? normalizeRelationshipFilter(view, filter, field)
+      : Predicate.normalize(view, filter, field) ?? undefined
+  } catch (error) {
+    throw filterFailure(error)
+  }
+  const scopeEndpoint = scope === undefined
+    ? undefined
+    : relationshipEndpointForColumn(relationship, scope.column)
+  let combined = normalized
+  if (scope !== undefined && scopeEndpoint !== undefined) {
+    const scopeFilter: Filter = {
+      field: scopeEndpoint.field,
+      operator: Operator.Comparison.Equal,
+      value: scope.value,
+    }
+    combined = normalized === undefined
+      ? scopeFilter
+      : { filters: [scopeFilter, normalized], operator: Operator.Logical.And }
+  }
+  const columns = relationship.between.map(endpoint => `${endpoint.field}.id`)
+  const expressions = new Map<string, string>()
+  const queryScope = {
+    definition: view,
+    expression: (field: { readonly name: string }) => {
+      const expression = expressions.get(field.name) ?? quote(field.name)
+      return expression
+    },
+    field: (name: string) => recordField(view, name) as QueryFieldDefinition,
+  }
+  for (const endpoint of relationship.between) {
+    expressions.set(endpoint.field, quote(`${endpoint.field}.id`))
+  }
+  for (const field of relationship.fields) {
+    expressions.set(field.name, quote(field.name))
+  }
+  const predicate = combined === undefined
+    ? { sql: '', values: [] as unknown[] }
+    : SQL.whereFilter(entities, relationship.name, combined, queryScope)
+  const order = columns.map(column => quote(column)).join(', ')
+  const statement = `SELECT ${columns.map(column => quote(column)).join(', ')} ` +
+    `FROM ${quote(relationship.name)}` +
+    (predicate.sql === '' ? '' : ` ${predicate.sql}`) +
+    ` ORDER BY ${order}`
+  try {
+    const rows = await sql.unsafe<Record<string, unknown>[]>(statement, [...predicate.values])
+    return rows.map(row => ({
+      endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
+    }))
+  } catch (error) {
+    throw databaseFailure(error)
+  }
+}
+
+/**
+ * Build a query view whose endpoint fields are scalar identities.
+ * @param relationship - Named relationship.
+ * @returns A synthetic entity view over the relationship row.
+ */
+function relationshipQueryView(relationship: RelationshipDefinition): EntityDefinition {
+  const view = relationshipView(relationship)
+  return {
+    ...view,
+    effectiveFields: view.effectiveFields.map(field => (
+      field.type === FieldType.Entity ? { ...field, type: FieldType.ID as const } : field
+    )),
+  }
+}
+
+/**
+ * Resolve one relationship record field.
+ * @param view - Relationship query view.
+ * @param name - Logical field name.
+ * @returns The field definition.
+ */
+function recordField(view: EntityDefinition, name: string): EffectiveFieldDefinition {
+  const field = view.effectiveFields.find(candidate => candidate.name === name)
+  if (!field) throw new Error(`Unknown field "${view.name}.${name}"`)
+  return field
+}
+
+/**
+ * Normalize a string filter against a relationship record view.
+ * @param view - Relationship query view.
+ * @param filter - String filter expression.
+ * @param field - Field resolver.
+ * @returns The canonical filter, or undefined for an empty expression.
+ */
+function normalizeRelationshipFilter(
+  view: EntityDefinition,
+  filter: string,
+  field: (name: string) => QueryFieldDefinition,
+): Filter | undefined {
+  return QueryNormalizer.normalize(view, filter, field) ?? undefined
+}
+
+/**
+ * Resolve one relationship endpoint from a physical column.
+ * @param relationship - Named relationship.
+ * @param column - Physical logical column.
+ * @returns The endpoint, when the column belongs to an endpoint.
+ */
+function relationshipEndpointForColumn(
+  relationship: RelationshipDefinition,
+  column: string,
+): RelationshipDefinition['between'][number] | undefined {
+  return relationship.between.find(endpoint => `${endpoint.field}.id` === column)
+}
+
+/**
+ * Apply one update to already-selected relationship identities.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param matches - Mutable composite identities.
+ * @param changes - Normalized field patches.
+ * @returns The written composite identities.
+ */
+async function applyRelationshipChanges(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  matches: readonly SelectedRelationship[],
+  changes: ReadonlyMap<string, unknown>,
+): Promise<readonly SelectedRelationship[]> {
+  const { sql } = options
+  const view = relationshipView(relationship)
+  const assignmentBindings: unknown[] = []
+  const assignments = [...changes].map(([name, value]) => {
+    const field = findField(view, name)
+    const column = field.type === FieldType.Entity ? field.column : name
+    return `${quote(column)} = ${bindValue(value, field, assignmentBindings)}`
+  })
+  if (assignments.length === 0) {
+    return [...matches]
+  }
+  const written: SelectedRelationship[] = []
+  for (const match of matches) {
+    const bindings = [...assignmentBindings]
+    const condition = relationshipKeyCondition(relationship, match.endpoints, bindings)
+    const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
+    const rows = await execute(sql, {
+      sql: `UPDATE ${quote(relationship.name)} SET ${assignments.join(', ')} ` +
+        `WHERE ${condition} RETURNING ${columns.join(', ')}`,
+      values: bindings,
+    })
+    for (const row of rows) {
+      written.push({
+        endpoints: relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])),
+      })
+    }
+  }
+  if (written.length !== matches.length) {
+    throw new MutationError(
+      'authorization',
+      `The resulting ${relationship.name} state is not authorized for update`,
+    )
+  }
+  return written
+}
+
+/**
+ * Build one relationship composite-key condition.
+ * @param relationship - Target relationship.
+ * @param endpoints - Endpoint identities.
+ * @param bindings - Binding sink.
+ * @returns The SQL condition.
+ */
+function relationshipKeyCondition(
+  relationship: RelationshipDefinition,
+  endpoints: readonly string[],
+  bindings: unknown[],
+): string {
+  return relationship.between.map((endpoint, index) => {
+    bindings.push(endpoints[index])
+    return `${quote(`${endpoint.field}.id`)} = $${bindings.length}`
+  }).join(' AND ')
+}
+
+/**
+ * Establish write authorization and freeze the mutable relationship set.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param matches - Selected composite identities.
+ * @returns The identities PostgreSQL allowed to update.
+ */
+async function authorizeRelationshipEdit(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  matches: readonly SelectedRelationship[],
+): Promise<readonly SelectedRelationship[]> {
+  const { sql } = options
+  const allowed: SelectedRelationship[] = []
+  for (const match of matches) {
+    const bindings: unknown[] = []
+    const condition = relationshipKeyCondition(relationship, match.endpoints, bindings)
+    const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
+    const rows = await execute(sql, {
+      sql: `UPDATE ${quote(relationship.name)} SET ` +
+        `${quote(`${relationship.between[0]?.field ?? 'id'}.id`)} = ` +
+        `${quote(`${relationship.between[0]?.field ?? 'id'}.id`)} ` +
+        `WHERE ${condition} RETURNING ${columns.join(', ')}`,
+      values: bindings,
+    })
+    if (rows.length === 1) allowed.push(match)
+  }
+  return allowed
+}
+
+/**
+ * Verify the resulting relationship rows remain writable.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param matches - Written composite identities.
+ */
+async function verifyRelationshipState(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  matches: readonly SelectedRelationship[],
+): Promise<void> {
+  const allowed = await authorizeRelationshipEdit(options, relationship, matches)
+  if (allowed.length !== matches.length) {
+    throw new MutationError(
+      'authorization',
+      'The resulting relationship state is not authorized for update',
+    )
+  }
+}
+
+/**
+ * Delete relationship rows by composite identity.
+ * @param sql - Transaction-scoped SQL client.
+ * @param relationship - Target relationship.
+ * @param matches - Composite identities to delete.
+ * @returns The identities PostgreSQL allowed to delete.
+ */
+async function deleteRelationshipKeys(
+  sql: BunSQL,
+  relationship: RelationshipDefinition,
+  matches: readonly SelectedRelationship[],
+): Promise<readonly (readonly string[])[]> {
+  const deleted: string[][] = []
+  const columns = relationship.between.map(endpoint => quote(`${endpoint.field}.id`))
+  for (const match of matches) {
+    const bindings: unknown[] = []
+    const condition = relationshipKeyCondition(relationship, match.endpoints, bindings)
+    const rows = await execute(sql, {
+      sql: `DELETE FROM ${quote(relationship.name)} WHERE ${condition} ` +
+        `RETURNING ${columns.join(', ')}`,
+      values: bindings,
+    })
+    for (const row of rows) {
+      deleted.push(relationship.between.map(endpoint => String(row[`${endpoint.field}.id`])))
+    }
+  }
+  return deleted
+}
+
+/**
+ * Read one persisted relationship record.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param endpoints - Composite endpoint identities.
+ * @returns The hydrated record.
+ */
+async function readRelationshipRecord(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  endpoints: readonly string[],
+): Promise<MutationRecord> {
+  const [record] = await readRelationshipSnapshots(
+    options,
+    relationship,
+    [{ endpoints }],
+  )
+  if (!record) {
+    throw new MutationError(
+      'infrastructure',
+      `Persisted ${relationship.name} record was not found`,
+    )
+  }
+  return record
+}
+
+/**
+ * Read persisted relationship records by composite identity.
+ * @param options - Canonical definitions and transaction client.
+ * @param relationship - Target relationship.
+ * @param matches - Composite identities.
+ * @returns Hydrated records in the submitted order.
+ */
+async function readRelationshipSnapshots(
+  options: MutationOptions,
+  relationship: RelationshipDefinition,
+  matches: readonly SelectedRelationship[],
+): Promise<readonly MutationRecord[]> {
+  const { sql } = options
+  const bindings: unknown[] = []
+  const conditions = matches.map(match => `(${relationshipKeyCondition(
+    relationship,
+    match.endpoints,
+    bindings,
+  )})`)
+  if (conditions.length === 0) return []
+  const columns = [
+    ...relationship.between.map(endpoint => ({
+      alias: endpoint.field,
+      column: `${endpoint.field}.id`,
+      field: undefined,
+    })),
+    ...relationship.fields.map(field => ({
+      alias: field.name,
+      column: field.name,
+      field,
+    })),
+  ]
+  const rows = await execute(sql, {
+    sql: `SELECT ${columns.map(column => (
+      `${quote(column.column)} AS ${quote(column.alias)}`
+    )).join(', ')} FROM ${quote(relationship.name)} ` +
+      `WHERE ${conditions.join(' OR ')}`,
+    values: bindings,
+  })
+  const byKey = new Map(rows.map(row => {
+    const record = hydrateRelationshipRow(relationship, row)
+    const endpoints = relationship.between.map(endpoint => String(row[endpoint.field]))
+    attachRecordEdit(options, record, changes => (
+      editRelationship(
+        options,
+        relationship,
+        {
+          filters: relationship.between.map((endpoint, index) => ({
+            field: endpoint.field,
+            operator: Operator.Comparison.Equal,
+            value: endpoints[index],
+          })),
+          operator: Operator.Logical.And,
+        },
+        changes,
+      )
+    ))
+    return [compositeKey(endpoints), record]
+  }))
+  return matches.flatMap(match => {
+    const record = byKey.get(compositeKey(match.endpoints))
+    return record === undefined ? [] : [record]
+  })
+}
+
+/**
+ * Hydrate one flat relationship row.
+ * @param relationship - Target relationship.
+ * @param row - Flat SQL row.
+ * @returns The hydrated record.
+ */
+function hydrateRelationshipRow(
+  relationship: RelationshipDefinition,
+  row: Record<string, unknown>,
+): MutationRecord {
+  const values: Record<string, unknown> = {}
+  for (const endpoint of relationship.between) values[endpoint.field] = String(row[endpoint.field])
+  for (const field of relationship.fields) values[field.name] = row[field.name]
+  markRecord(values as MutationRecord, { kind: 'relationship', name: relationship.name })
+  return values as MutationRecord
+}
+
+/**
+ * Read entity snapshots by selected identity.
+ * @param options - Canonical definitions and transaction client.
+ * @param matches - Selected entity identities.
+ * @returns Hydrated records.
+ */
+async function readEntitySnapshots(
+  options: MutationOptions,
+  matches: readonly SelectedIdentity[],
+): Promise<readonly MutationRecord[]> {
+  const records: MutationRecord[] = []
+  for (const identity of matches) {
+    const leaf = options.entities.entity(identity.entity)
+    if (!leaf) continue
+    records.push(await readRecord(options, leaf, identity.id))
+  }
+  return records
+}
+
+/**
+ * Acquire one transaction-scoped advisory lock for a target's upserts.
  *
  * A conservative per-entity lock guarantees that semantically equivalent
  * string and structured filters cannot race each other into duplicate creates.
  * @param sql - Transaction-scoped SQL client.
- * @param entity - Target entity.
+ * @param target - Target entity or relationship.
  */
-async function lockEntity(sql: BunSQL, entity: string): Promise<void> {
+async function lockTarget(sql: BunSQL, target: string): Promise<void> {
   await execute(sql, {
     sql: 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-    values: [entity],
+    values: [target],
   })
 }
 
@@ -1274,10 +2274,11 @@ function materialize(input: MutationValues | Iterable<MutationValues>): readonly
  * @throws {MutationError} When the persisted row cannot be read.
  */
 async function readRecord(
-  { entities, sql }: MutationOptions,
+  options: MutationOptions,
   definition: EntityDefinition,
   id: string,
 ): Promise<MutationRecord> {
+  const { entities, sql } = options
   let compiled: ReturnType<typeof compileEntityRecordQuery>
   try {
     compiled = compileEntityRecordQuery(entities, definition, id)
@@ -1289,10 +2290,785 @@ async function readRecord(
   if (!row) {
     throw new MutationError('infrastructure', `Persisted ${definition.name} record was not found`)
   }
-  return compiled.hydrate(row) as MutationRecord
+  const record = compiled.hydrate(row) as MutationRecord
+  markRecord(record, { kind: 'entity', name: definition.name })
+  attachRecordEdit(options, record, changes => (
+    editEntity(options, definition, { id }, changes)
+  ))
+  return attachCollections(options, definition, record)
 }
 
 /**
+ * Mark one hydrated record with non-enumerable mutation metadata.
+ * @param record - Hydrated record.
+ * @param metadata - Record kind and owning name.
+ */
+function markRecord(record: MutationRecord, metadata: RecordMetadata): void {
+  Object.defineProperty(record, RECORD_METADATA, {
+    configurable: false,
+    enumerable: false,
+    value: metadata,
+    writable: false,
+  })
+}
+
+/**
+ * Read one record's hidden mutation metadata.
+ * @param value - Candidate value.
+ * @returns The metadata, when the value is a Graph mutation record.
+ */
+function recordMetadata(value: unknown): RecordMetadata | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  return (value as Record<symbol, RecordMetadata | undefined>)[RECORD_METADATA]
+}
+
+/**
+ * Attach identity-relative editing to one hydrated record.
+ * @param options - Canonical definitions and transaction client.
+ * @param record - Hydrated record.
+ * @param apply - Bound edit operation.
+ */
+function attachRecordEdit(
+  options: MutationOptions,
+  record: MutationRecord,
+  apply: (changes: MutationValues) => Promise<EditResult>,
+): void {
+  if (Object.hasOwn(record, 'edit')) return
+  Object.defineProperty(record, 'edit', {
+    configurable: false,
+    enumerable: false,
+    value: async (changes: MutationValues) => {
+      options.lifecycle.assertActive()
+      return apply(changes)
+    },
+  })
+}
+
+/**
+ * Attach one record's declared collection navigators.
+ * @param options - Canonical definitions and transaction client.
+ * @param definition - Concrete entity definition.
+ * @param record - Hydrated record.
+ * @returns The same record with non-enumerable collection targets.
+ */
+function attachCollections(
+  options: MutationOptions,
+  definition: EntityDefinition,
+  record: MutationRecord,
+): MutationRecord {
+  for (const collection of definition.collections) {
+    if (Object.hasOwn(record, collection.name)) continue
+    const target = collectionTarget(options, definition, record, collection)
+    Object.defineProperty(record, collection.name, {
+      configurable: false,
+      enumerable: false,
+      get: () => target,
+    })
+  }
+  return record
+}
+
+/**
+ * Build one collection mutation navigator.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Concrete owner definition.
+ * @param record - Hydrated owner record.
+ * @param collection - Collection navigation.
+ * @returns The collection target.
+ */
+function collectionTarget(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  record: MutationRecord,
+  collection: DerivedCollectionDefinition,
+): CollectionMutationTarget {
+  const ownerId = record.id
+  if (typeof ownerId !== 'string') {
+    throw new MutationError('infrastructure', `Collection owner ${owner.name} has no identity`)
+  }
+  const target = (): CollectionMutationTarget => {
+    options.lifecycle.assertActive()
+    return {
+      add: (...values) => addToCollection(options, owner, ownerId, collection, values),
+      clear: () => clearCollection(options, owner, ownerId, collection),
+      edit: (filter, changes) => editCollection(
+        options,
+        owner,
+        ownerId,
+        collection,
+        filter,
+        changes,
+      ),
+      remove: (...values) => removeFromCollection(
+        options,
+        owner,
+        ownerId,
+        collection,
+        values,
+      ),
+    }
+  }
+  return {
+    add: async (...values) => target().add(...values),
+    clear: async () => target().clear(),
+    edit: async (filter, changes) => target().edit(filter, changes),
+    remove: async (...values) => target().remove(...values),
+  }
+}
+
+/** One collection operation context resolved from the authored Graph. */
+interface CollectionContext {
+  /** Owner endpoint column for relationship-backed collections. */
+  readonly ownerColumn?: string,
+  /** Owner endpoint field for relationship-backed collections. */
+  readonly ownerField?: string,
+  /** Forward reference for reference-backed collections. */
+  readonly reference?: EntityReferenceFieldDefinition,
+  /** Relationship for relationship-backed collections. */
+  readonly relationship?: RelationshipDefinition,
+  /** Remote endpoint for relationship-backed collections. */
+  readonly remote?: RelationshipDefinition['between'][number],
+  /** Target entity definition for entity creation. */
+  readonly target?: EntityDefinition,
+  /** Optional target endpoint for explicit Entity collections. */
+  readonly targetEndpoint?: RelationshipDefinition['between'][number],
+  /** Authored via filter for explicit collections. */
+  readonly viaFilter?: Filter,
+}
+
+/**
+ * Resolve the physical mutation behavior of one collection.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @returns The collection mutation context.
+ */
+function collectionContext(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+): CollectionContext {
+  void ownerId
+  if (collection.kind === 'inverse') {
+    const reference = owner.effectiveFields.find(field => (
+      field.type === FieldType.Entity
+      && field.name === collection.reference.name
+    ))
+    return {
+      reference: reference?.type === FieldType.Entity ? reference : collection.reference,
+      target: requireConcrete(options.entities, collection.target),
+    }
+  }
+  const relationship = collection.relationship
+  if (collection.kind === 'relationship') {
+    const remoteIndex = collection.endpoint === 0 ? 1 : 0
+    return {
+      ownerColumn: `${relationship.between[collection.endpoint]?.field ?? ''}.id`,
+      ownerField: relationship.between[collection.endpoint]?.field,
+      relationship,
+      remote: relationship.between[remoteIndex],
+      target: requireConcrete(options.entities, relationship.between[remoteIndex]?.target ?? ''),
+    }
+  }
+  return {
+    ownerColumn: `${collection.ownerEndpoint.field}.id`,
+    ownerField: collection.ownerEndpoint.field,
+    relationship,
+    remote: collection.targetEndpoint ?? (
+      relationship.between.find(endpoint => endpoint.field !== collection.ownerEndpoint.field)
+    ),
+    target: collection.targetEndpoint === undefined
+      ? undefined
+      : requireConcrete(options.entities, collection.targetEndpoint.target),
+    targetEndpoint: collection.targetEndpoint,
+    ...(collection.viaFilter === undefined ? {} : { viaFilter: collection.viaFilter }),
+  }
+}
+
+/**
+ * Add one or more values or persisted records to a collection.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @param values - Creation values or persisted records.
+ * @returns The collection mutation envelope.
+ */
+async function addToCollection(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+  values: readonly unknown[],
+): Promise<CollectionMutationResult> {
+  if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
+  const context = collectionContext(options, owner, ownerId, collection)
+  return withMutationSavepoint(options.sql, async () => {
+    const items: MutationRecord[] = []
+    for (const value of values) {
+      if (context.reference) {
+        items.push(await addReference(options, context, ownerId, value))
+      } else {
+        items.push(await addRelationship(options, context, ownerId, value))
+      }
+    }
+    return collectionResult(options, owner, ownerId, collection, items)
+  })
+}
+
+/**
+ * Add one child to a reference-backed collection.
+ * @param options - Canonical definitions and transaction client.
+ * @param context - Resolved collection context.
+ * @param ownerId - Owning identity.
+ * @param value - Creation values or persisted record.
+ * @returns The affected entity record.
+ */
+async function addReference(
+  options: MutationOptions,
+  context: CollectionContext,
+  ownerId: string,
+  value: unknown,
+): Promise<MutationRecord> {
+  const target = context.target
+  const reference = context.reference
+  if (!target || !reference) {
+    throw new MutationError('operation', 'Reference-backed collection is unresolved')
+  }
+  if (isPersistedEntity(value, options.entities, target.name)) {
+    const id = String(value.id)
+    const edited = await editEntity(
+      options,
+      target,
+      { id },
+      { [reference.name]: ownerId },
+    )
+    if (edited.edited !== 1 || !edited.record) {
+      throw new MutationError(
+        'authorization',
+        `The existing ${target.name} is not authorized for collection association`,
+      )
+    }
+    return edited.record
+  }
+  if (!isPlainRecord(value)) {
+    throw new MutationError('validation', 'Collection values must be plain objects or records')
+  }
+  return await createEntity(options, target, {
+    ...value,
+    [reference.name]: ownerId,
+  }) as MutationRecord
+}
+
+/**
+ * Add one relationship edge, creating its target when values describe an entity.
+ * @param options - Canonical definitions and transaction client.
+ * @param context - Resolved collection context.
+ * @param ownerId - Owning identity.
+ * @param value - Creation values or persisted record.
+ * @returns The affected relationship record.
+ */
+async function addRelationship(
+  options: MutationOptions,
+  context: CollectionContext,
+  ownerId: string,
+  value: unknown,
+): Promise<MutationRecord> {
+  const relationship = context.relationship
+  const ownerField = context.ownerField
+  if (!relationship || ownerField === undefined) {
+    throw new MutationError('operation', 'Relationship-backed collection is unresolved')
+  }
+  const recordKeys = new Set([
+    ...relationship.between.map(endpoint => endpoint.field),
+    ...relationship.fields.map(field => field.name),
+  ])
+  let remoteId: string | undefined
+  let entityValues: Record<string, unknown> | undefined
+  let relationshipValues: Record<string, unknown> = {}
+  if (isPersistedRelationship(value, relationship.name)) {
+    relationshipValues = { ...(value as Record<string, unknown>) }
+  } else if (isPersistedEntity(value, options.entities, context.target?.name)) {
+    remoteId = String(value.id)
+  } else if (isPlainRecord(value)) {
+    const input = { ...value }
+    const remote = context.remote
+    const explicit = remote === undefined ? undefined : input[remote.field]
+    if (explicit !== undefined) {
+      remoteId = referenceIdentity(options.entities, remote.target, explicit)
+      relationshipValues = omitKey(input, remote.field)
+    } else {
+      const relValues: Record<string, unknown> = {}
+      const targetValues: Record<string, unknown> = {}
+      for (const [name, entry] of Object.entries(input)) {
+        if (recordKeys.has(name)) relValues[name] = entry
+        else targetValues[name] = entry
+      }
+      relationshipValues = relValues
+      if (Object.keys(targetValues).length > 0) entityValues = targetValues
+    }
+  } else {
+    throw new MutationError('validation', 'Collection values must be plain objects or records')
+  }
+
+  const remote = context.remote
+  if (remoteId === undefined && remote !== undefined) {
+    const explicit = relationshipValues[remote.field]
+    if (explicit !== undefined) {
+      remoteId = referenceIdentity(options.entities, remote.target, explicit)
+      relationshipValues = omitKey(relationshipValues, remote.field)
+    }
+  }
+  if (remoteId === undefined && entityValues !== undefined) {
+    const target = context.target
+    if (!target) {
+      throw new MutationError(
+        'operation',
+        `Relationship ${relationship.name} cannot create an entity target`,
+      )
+    }
+    const created = await createEntity(options, target, entityValues) as MutationRecord
+    remoteId = created.id
+  }
+  if (remoteId === undefined) {
+    throw new MutationError(
+      'validation',
+      `Collection value must identify ${context.remote?.field ?? 'the related record'}`,
+    )
+  }
+  if (!remote) {
+    throw new MutationError('operation', 'Relationship-backed collection has no remote endpoint')
+  }
+  const relationshipInput: Record<string, unknown> = {
+    ...relationshipValues,
+    [ownerField]: ownerId,
+    [remote.field]: remoteId,
+  }
+  const created = await createRelationship(options, relationship, relationshipInput)
+  if (context.viaFilter !== undefined) {
+    const matches = await selectRelationshipMatches(
+      options,
+      relationship,
+      context.viaFilter,
+      { column: `${ownerField}.id`, value: ownerId },
+    )
+    const identity = {
+      endpoints: relationship.between.map(endpoint => String(relationshipInput[endpoint.field])),
+    }
+    if (!matches.some(match => compositeKey(match.endpoints) === compositeKey(identity.endpoints))) {
+      throw new MutationError(
+        'operation',
+        'Collection value does not satisfy the authored collection predicate',
+      )
+    }
+  }
+  return created as MutationRecord
+}
+
+/**
+ * Remove one or more records from a collection.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @param values - Persisted records or identities.
+ * @returns The collection mutation envelope.
+ */
+async function removeFromCollection(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+  values: readonly unknown[],
+): Promise<CollectionMutationResult> {
+  if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
+  const context = collectionContext(options, owner, ownerId, collection)
+  return withMutationSavepoint(options.sql, async () => {
+    const items: MutationRecord[] = []
+    for (const value of values) {
+      if (context.reference) {
+        const removed = await removeReference(options, context, ownerId, value)
+        if (removed) items.push(removed)
+      } else {
+        const removed = await removeRelationshipValue(options, context, ownerId, value)
+        items.push(...removed)
+      }
+    }
+    return collectionResult(options, owner, ownerId, collection, items)
+  })
+}
+
+/**
+ * Remove one reference association without deleting its entity.
+ * @param options - Canonical definitions and transaction client.
+ * @param context - Resolved collection context.
+ * @param ownerId - Owning identity.
+ * @param value - Persisted record or identity.
+ * @returns The pre-removal snapshot, or undefined when nothing matched.
+ */
+async function removeReference(
+  options: MutationOptions,
+  context: CollectionContext,
+  ownerId: string,
+  value: unknown,
+): Promise<MutationRecord | undefined> {
+  const target = context.target
+  const reference = context.reference
+  if (!target || !reference) {
+    throw new MutationError('operation', 'Reference-backed collection is unresolved')
+  }
+  const id = identityFromValue(value)
+  if (id === undefined) {
+    throw new MutationError('validation', 'Collection removal requires a persisted record or identity')
+  }
+  const [snapshot] = await readEntitySnapshots(
+    options,
+    await selectMatches(
+      options,
+      target,
+      { id },
+      { column: reference.column, value: ownerId },
+    ),
+  )
+  const edited = await editEntity(
+    options,
+    target,
+    { id },
+    { [reference.name]: null },
+    { column: reference.column, value: ownerId },
+  )
+  return edited.edited === 1 ? snapshot : undefined
+}
+
+/**
+ * Remove relationship edges for one record or identity.
+ * @param options - Canonical definitions and transaction client.
+ * @param context - Resolved collection context.
+ * @param ownerId - Owning identity.
+ * @param value - Persisted record, relationship record, or identity.
+ * @returns Removed relationship snapshots.
+ */
+async function removeRelationshipValue(
+  options: MutationOptions,
+  context: CollectionContext,
+  ownerId: string,
+  value: unknown,
+): Promise<readonly MutationRecord[]> {
+  const relationship = context.relationship
+  const ownerField = context.ownerField
+  const remote = context.remote
+  if (!relationship || ownerField === undefined || !remote) {
+    throw new MutationError('operation', 'Relationship-backed collection is unresolved')
+  }
+  const scope = { column: `${ownerField}.id`, value: ownerId }
+  const relationshipEndpoints = persistedRelationshipEndpoints(value, relationship)
+  if (relationshipEndpoints !== undefined) {
+    const endpoints = relationshipEndpoints
+    const removed = await removeRelationship(
+      options,
+      relationship,
+      {
+        filters: relationship.between.map((endpoint, index) => ({
+          field: endpoint.field,
+          operator: Operator.Comparison.Equal,
+          value: endpoints[index],
+        })),
+        operator: Operator.Logical.And,
+      },
+      scope,
+      true,
+    )
+    return removed.records ?? []
+  }
+  const id = identityFromValue(value)
+  if (id === undefined) {
+    throw new MutationError('validation', 'Collection removal requires a persisted record or identity')
+  }
+  const remoteFilter: Filter = {
+    field: remote.field,
+    operator: Operator.Comparison.Equal,
+    value: id,
+  }
+  let filter: Filter = remoteFilter
+  if (context.viaFilter !== undefined) {
+    filter = { filters: [context.viaFilter, remoteFilter], operator: Operator.Logical.And }
+  }
+  const removed = await removeRelationship(options, relationship, filter, scope, true)
+  return removed.records ?? []
+}
+
+/**
+ * Clear every association in one collection within the actor's mutation population.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @returns The collection mutation envelope.
+ */
+async function clearCollection(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+): Promise<CollectionMutationResult> {
+  const context = collectionContext(options, owner, ownerId, collection)
+  return withMutationSavepoint(options.sql, async () => {
+    const items: MutationRecord[] = []
+    if (context.reference) {
+      const target = context.target
+      const reference = context.reference
+      if (!target || !reference) {
+        throw new MutationError('operation', 'Reference-backed collection is unresolved')
+      }
+      const scope = { column: reference.column, value: ownerId }
+      const matches = await selectMatches(options, target, {}, scope)
+      const snapshots = await readEntitySnapshots(options, matches)
+      if (matches.length > 0) {
+        const edited = await editEntity(options, target, {}, { [reference.name]: null }, scope, true)
+        items.push(...(edited.records ?? []))
+      } else {
+        items.push(...snapshots)
+      }
+    } else {
+      const relationship = context.relationship
+      const ownerField = context.ownerField
+      if (!relationship || ownerField === undefined) {
+        throw new MutationError('operation', 'Relationship-backed collection is unresolved')
+      }
+      const removed = await removeRelationship(
+        options,
+        relationship,
+        context.viaFilter ?? {},
+        { column: `${ownerField}.id`, value: ownerId },
+        true,
+      )
+      items.push(...(removed.records ?? []))
+    }
+    return collectionResult(options, owner, ownerId, collection, items)
+  })
+}
+
+/**
+ * Edit records through one collection's owning scope.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @param filter - Existing filter form.
+ * @param changes - Field values to patch.
+ * @returns The collection mutation envelope.
+ */
+async function editCollection(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+  filter: MutationFilter,
+  changes: MutationValues,
+): Promise<CollectionMutationResult> {
+  const context = collectionContext(options, owner, ownerId, collection)
+  const items: MutationRecord[] = []
+  if (context.reference) {
+    const target = context.target
+    const reference = context.reference
+    if (!target || !reference) {
+      throw new MutationError('operation', 'Reference-backed collection is unresolved')
+    }
+    const edited = await editEntity(
+      options,
+      target,
+      filter,
+      changes,
+      { column: reference.column, value: ownerId },
+      true,
+    )
+    items.push(...(edited.records ?? []))
+  } else {
+    const relationship = context.relationship
+    const ownerField = context.ownerField
+    if (!relationship || ownerField === undefined) {
+      throw new MutationError('operation', 'Relationship-backed collection is unresolved')
+    }
+    let scoped = filter
+    if (context.viaFilter !== undefined) {
+      scoped = { filters: [context.viaFilter, filter as Filter], operator: Operator.Logical.And }
+    }
+    const edited = await editRelationship(
+      options,
+      relationship,
+      scoped,
+      changes,
+      { column: `${ownerField}.id`, value: ownerId },
+      true,
+    )
+    items.push(...(edited.records ?? []))
+  }
+  return collectionResult(options, owner, ownerId, collection, items)
+}
+
+/**
+ * Build a collection mutation envelope with authoritative totals.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @param items - Actual affected records.
+ * @returns The collection envelope.
+ */
+async function collectionResult(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+  items: readonly MutationRecord[],
+): Promise<CollectionMutationResult> {
+  const total = await collectionTotal(options, owner, ownerId, collection)
+  return { $matched: items.length, $total: total, items }
+}
+
+/**
+ * Read one collection's authorized total through the canonical query compiler.
+ * @param options - Canonical definitions and transaction client.
+ * @param owner - Owning entity.
+ * @param ownerId - Owning identity.
+ * @param collection - Collection navigation.
+ * @returns The resulting collection population.
+ */
+async function collectionTotal(
+  options: MutationOptions,
+  owner: EntityDefinition,
+  ownerId: string,
+  collection: DerivedCollectionDefinition,
+): Promise<number> {
+  const { entities, sql } = options
+  const fields = [collection.name]
+  const compiled = compilePolymorphicQuery(entities, owner, {
+    fields,
+    limit: 1,
+    projectionBudget: {
+      paths: Number.MAX_SAFE_INTEGER,
+      work: Number.MAX_SAFE_INTEGER,
+    },
+    where: { id: ownerId },
+  })
+  const rows = await execute(sql, { sql: compiled.sql, values: compiled.values })
+  const [row] = rows
+  const envelope = row === undefined
+    ? undefined
+    : compiled.hydrate(row)[collection.name] as { readonly $total?: number } | undefined
+  return envelope?.$total ?? 0
+}
+
+/**
+ * Whether a value is a compatible persisted entity record.
+ * @param value - Candidate value.
+ * @param entities - Canonical definitions.
+ * @param target - Expected target entity, when known.
+ * @returns Whether the value is a persisted record.
+ */
+function isPersistedEntity(
+  value: unknown,
+  entities: EntityDefinitions,
+  target?: string,
+): value is MutationRecord & { readonly id: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const metadata = recordMetadata(value)
+  if (metadata?.kind === 'relationship') return false
+  const record = value as Record<string, unknown>
+  if (typeof record.id !== 'string') return false
+  const entity = typeof record.entity === 'string'
+    ? record.entity
+    : metadata?.kind === 'entity' ? metadata.name : undefined
+  if (entity === undefined || !entities.entity(entity)) return false
+  if (target !== undefined && !entities.isA(entity, target)) return false
+  return true
+}
+
+/**
+ * Whether a value is a persisted relationship record.
+ * @param value - Candidate value.
+ * @param name - Relationship name.
+ * @returns Whether the value is a relationship record.
+ */
+function isPersistedRelationship(
+  value: unknown,
+  name: string,
+): value is MutationRecord {
+  const metadata = recordMetadata(value)
+  return metadata?.kind === 'relationship' && metadata.name === name
+}
+
+/**
+ * Resolve a persisted relationship record's composite endpoints.
+ * @param value - Candidate relationship record.
+ * @param relationship - Target relationship.
+ * @returns Endpoint identities, or undefined when the value is not a record.
+ */
+function persistedRelationshipEndpoints(
+  value: unknown,
+  relationship: RelationshipDefinition,
+): readonly string[] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const metadata = recordMetadata(value)
+  const record = value as Record<string, unknown>
+  if (
+    metadata !== undefined
+    && (metadata.kind !== 'relationship' || metadata.name !== relationship.name)
+  ) {
+    return undefined
+  }
+  const endpoints: string[] = []
+  for (const endpoint of relationship.between) {
+    const identity = record[endpoint.field]
+    if (typeof identity !== 'string') return undefined
+    endpoints.push(identity)
+  }
+  return endpoints
+}
+
+/**
+ * Resolve one identity or persisted record to an identity string.
+ * @param value - Identity string or record.
+ * @returns The identity, when present.
+ */
+function identityFromValue(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length > 0) return value
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  return typeof record.id === 'string' ? record.id : undefined
+}
+
+/**
+ * Resolve a reference value from an identity or compatible persisted record.
+ * @param entities - Canonical definitions.
+ * @param target - Referenced entity or `Entity`.
+ * @param value - Submitted reference value.
+ * @returns The identity, or undefined when incompatible.
+ */
+function referenceIdentity(
+  entities: EntityDefinitions,
+  target: string,
+  value: unknown,
+): string | undefined {
+  if (typeof value === 'string') return value.length === 0 ? undefined : value
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.id !== 'string' || record.id.length === 0) return undefined
+  const metadata = recordMetadata(value)
+  const entity = typeof record.entity === 'string'
+    ? record.entity
+    : metadata?.kind === 'entity' ? metadata.name : undefined
+  if (entity === undefined) return undefined
+  if (target !== 'Entity' && !entities.isA(entity, target)) return undefined
+  return record.id
+}
+
+/**
+ * Normalize a JSON-compatible mutation value.
+ *
+ * /**
  * Group selected identities by concrete leaf entity.
  * @param matches - Frozen identities.
  * @returns Identities grouped by leaf.
@@ -1383,6 +3159,16 @@ function normalizeJSON(value: unknown, seen = new Set<object>()): unknown {
   )
   seen.delete(value)
   return normalized
+}
+
+/**
+ * Copy one record without a computed key.
+ * @param record - Source record.
+ * @param key - Key to omit.
+ * @returns A shallow copy without the key.
+ */
+function omitKey(record: Readonly<Record<string, unknown>>, key: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 }
 
 /**

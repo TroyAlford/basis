@@ -4,8 +4,8 @@ import { SQL } from 'bun'
 import { currentActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
 import { ManagedPostgresService } from './ManagedPostgresService'
-import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationValues, UpsertResult } from './Mutation'
-import { mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
+import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationValues, UpsertResult } from './Mutation'
+import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 import type { Filter } from './Predicate'
 export { managedDatabaseIdentity } from './ManagedPostgresService'
@@ -208,12 +208,16 @@ export interface Database extends MutationDatabase {
   /** Establishes the database pool's connection. */
   connect(): Promise<void>,
   /**
-   * Creates one entity or a finite batch atomically.
-   * @param entity - Exact concrete entity name.
+   * Creates one entity, named relationship, or a finite batch atomically.
+   * @param target - Exact concrete entity or relationship name.
    * @param values - One value object or finite iterable.
-   * @returns The created count, plus the hydrated record for a single object.
+   * @returns The hydrated record for one object, or the created count for a batch.
    */
-  create(entity: string, values: MutationValues | Iterable<MutationValues>): Promise<CreateResult>,
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues,
+  ): Promise<RecordShape>,
+  create(target: string, values: Iterable<MutationValues>): Promise<CreateResult>,
   /**
    * Deletes every actor-authorized match.
    * @param entity - Entity or abstract ancestor name.
@@ -309,13 +313,18 @@ class PostgresDatabase implements Database {
   }
 
   /**
-   * Create one entity or a finite batch atomically.
-   * @param entity - Exact concrete entity name.
+   * Create one entity, named relationship, or a finite batch atomically.
+   * @param target - Exact concrete entity or relationship name.
    * @param values - One value object or finite iterable.
-   * @returns The created count.
+   * @returns The hydrated record for one object, or the created count for a batch.
    */
-  create(entity: string, values: MutationValues | Iterable<MutationValues>): Promise<CreateResult> {
-    return this.#mutate(transaction => transaction.create(entity, values))
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues | Iterable<MutationValues>,
+  ): Promise<RecordShape | CreateResult> {
+    return this.#mutate(transaction => (
+      transaction.create(target, values as MutationValues)
+    )) as Promise<RecordShape | CreateResult>
   }
 
   /**
@@ -362,10 +371,15 @@ class PostgresDatabase implements Database {
     if (this.#closed) return Promise.reject(new Error('Database is closed'))
     return this.#sql.begin(async tx => {
       const actor = currentActor()
-      await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
-      const result = await callback(this.#transaction(tx))
-      if (this.#entities) await validateTransactionState(this.#entities, tx)
-      return result
+      const lifecycle = new MutationLifecycle()
+      try {
+        await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
+        const result = await callback(this.#transaction(tx, lifecycle))
+        if (this.#entities) await validateTransactionState(this.#entities, tx)
+        return result
+      } finally {
+        lifecycle.close()
+      }
     }).catch((error: unknown) => {
       if (error instanceof RollbackSignal) return error.value as SQL.ContextCallbackResult<T>
       throw error
@@ -395,10 +409,11 @@ class PostgresDatabase implements Database {
   /**
    * Attach mutation verbs to one native transaction client.
    * @param tx - Bun transaction client.
+   * @param lifecycle - Lifecycle shared by returned collection targets.
    * @returns The same transaction with mutation verbs.
    */
-  #transaction(tx: TransactionSQL): DatabaseTransaction {
-    return transactionWithMutations(this.#entities, tx)
+  #transaction(tx: TransactionSQL, lifecycle: MutationLifecycle): DatabaseTransaction {
+    return transactionWithMutations(this.#entities, tx, lifecycle)
   }
 }
 
@@ -406,13 +421,15 @@ class PostgresDatabase implements Database {
  * Attach the Graph mutation vocabulary to one native Bun transaction client.
  * @param entities - Canonical definitions, or undefined when unconfigured.
  * @param tx - Bun transaction client.
+ * @param lifecycle - Lifecycle shared by returned collection targets.
  * @returns The same transaction with mutation verbs.
  */
 export function transactionWithMutations(
   entities: EntityDefinitions | undefined,
   tx: TransactionSQL,
+  lifecycle: MutationLifecycle = new MutationLifecycle(),
 ): DatabaseTransaction {
-  const mutations = entities ? mutationRunner(entities, tx) : undefined
+  const mutations = entities ? mutationRunner(entities, tx, lifecycle) : undefined
   let savepointIndex = 0
   // Assigned after the proxy exists because savepoint/test callbacks re-enter it.
   // eslint-disable-next-line prefer-const
@@ -537,12 +554,15 @@ export class NullDatabase implements Database {
 
   /**
    * Rejects because no database is configured.
-   * @param entity - Entity name; unused without a database.
+   * @param target - Entity or relationship name; unused without a database.
    * @param values - Mutation values; unused without a database.
    * @returns A rejected promise naming the missing configuration.
    */
-  create(entity: string, values: MutationValues | Iterable<MutationValues>): Promise<CreateResult> {
-    void entity
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues | Iterable<MutationValues>,
+  ): Promise<RecordShape | CreateResult> {
+    void target
     void values
     return Promise.reject(new Error('No database is configured for this server'))
   }
@@ -661,14 +681,17 @@ class ManagedDatabase implements Database {
   }
 
   /**
-   * Create one entity or a finite batch atomically.
-   * @param entity - Exact concrete entity name.
+   * Create one entity, named relationship, or a finite batch atomically.
+   * @param target - Exact concrete entity or relationship name.
    * @param values - One value object or finite iterable.
-   * @returns The created count.
+   * @returns The hydrated record for one object, or the created count for a batch.
    */
-  create(entity: string, values: MutationValues | Iterable<MutationValues>): Promise<CreateResult> {
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues | Iterable<MutationValues>,
+  ): Promise<RecordShape | CreateResult> {
     if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.create(entity, values)
+    return this.#database.create(target, values)
   }
 
   /**

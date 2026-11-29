@@ -200,7 +200,7 @@ constraints: [{
 }]
 ```
 
-`where` accepts the same string or structured predicate grammar as `where` queries, including field-to-field references (`{ $field: 'revision.owner' }`), `$me`, and bounded collection paths. Entity constraints apply to the entity and its descendants; relationship constraints compile against relationship-owned fields. `TRUE` passes; `FALSE` or `UNKNOWN` fails. Validation runs against the transaction-final state of Graph-native writes before `db.tx` commits, so an intermediate mismatch repaired later in the same transaction passes, while a mismatch surviving to completion aborts every write in that transaction. Deleted subjects are skipped from recorded delete intent, never by re-reading visibility. Each surviving subject is evaluated by its Graph-managed `SECURITY DEFINER` Boolean helper (installed and reviewed through the same physical-function path as the schema-local `policy_*` helpers), so the result does not depend on whether the writer retains READ permission. The helper returns only a Boolean and requires the canonical `Entity` root tuple's system `xmin` to belong to the current transaction tree; Graph-native create/edit/upsert always writes that root, so inherited and child MTI edits validate without extra writes, while ordinary app-role SQL cannot use the helper as an oracle for foreign rows. Validation never grants the caller read or write rights. It is not a PostgreSQL trigger, a generic database-side query runtime, a second transaction manager, or an implicit authorization grant. Raw `db.sql` writes bypass Graph-native application validation; relationship constraints have no Graph-native edge-write verb to enforce today.
+`where` accepts the same string or structured predicate grammar as `where` queries, including field-to-field references (`{ $field: 'revision.owner' }`), `$me`, and bounded collection paths. Entity constraints apply to the entity and its descendants; relationship constraints compile against relationship-owned fields. `TRUE` passes; `FALSE` or `UNKNOWN` fails. Validation runs against the transaction-final state of Graph-native writes before `db.tx` commits, so an intermediate mismatch repaired later in the same transaction passes, while a mismatch surviving to completion aborts every write in that transaction. Deleted subjects are skipped from recorded delete intent, never by re-reading visibility. Each surviving subject is evaluated by its Graph-managed `SECURITY DEFINER` Boolean helper (installed and reviewed through the same physical-function path as the schema-local `policy_*` helpers), so the result does not depend on whether the writer retains READ permission. The helper returns only a Boolean and requires the canonical `Entity` root tuple's system `xmin` to belong to the current transaction tree; Graph-native create/edit/upsert always writes that root, so inherited and child MTI edits validate without extra writes, while ordinary app-role SQL cannot use the helper as an oracle for foreign rows. Validation never grants the caller read or write rights. It is not a PostgreSQL trigger, a generic database-side query runtime, a second transaction manager, or an implicit authorization grant. Relationship constraints use the same transaction-final validation boundary; their helper identifies the relationship row by its complete endpoint tuple and uses that row's `xmin` as write provenance. Raw `db.sql` writes still bypass Graph-native application validation.
 
 A reciprocal navigation is a navigation-only field with `type: "Inverse"`, a `target`, the forward field name in `inverse`, and `cardinality: "One" | "Many"`. It creates no PostgreSQL column and is never a predicate or ordering scalar. `One` means zero or one, so it is nullable and physically enforced with a unique index on the forward FK; `Many` uses the normal reverse-lookup index.
 
@@ -255,7 +255,7 @@ A named relationship is a first-class many-to-many declaration in the top-level 
 - `fields` is required, may be empty, and may contain only scalar, `Array`, or `JSON` fields. It cannot contain `Entity`, `Collection`, `Structured`, or `ValueCollection` fields.
 - Relationship fields are properties of the relationship itself, not target entity fields.
 
-The physical table is named by the relationship. Each endpoint column is the endpoint field's dotted path (`"user.id"`, `"campaign.id"`), is `text not null`, and participates in the composite primary key in authored order. Deferrable foreign keys target the respective entity or supported ancestor `id`, and both endpoint columns receive indexes. Relationship fields are regular non-null columns. There is no surrogate `id`, `name`, `entity`, or root `Entity` row for a relationship.
+The physical table is named by the relationship. Each endpoint column is the endpoint field's dotted path (`"user.id"`, `"campaign.id"`), is `text not null`, and participates in the composite primary key in authored order. Deferrable foreign keys target the respective entity or supported ancestor `id`, and both endpoint columns receive indexes. Relationship fields are regular non-null columns. There is no surrogate `id`, `name`, `entity`, or root `Entity` row for a relationship. The Graph mutation verbs address this table by relationship name, and its composite endpoint tuple is the mutation identity.
 
 Duplicate pairs fail with SQLSTATE `23505`; a missing endpoint target fails with `23503`. Relationship tables are unordered sets of pairs and do not have fake `ordered`, `unique`, or `storage` flags. The entity tables, `TableDefinition`, phased foreign-key reconciliation, and query compiler all use the same canonical metadata.
 
@@ -335,7 +335,7 @@ const pet = await server.db.create(Entity.Pet, {
   name: 'Toby',
   species: 'Frog',
 })
-// pet.record contains the hydrated persisted Pet, including its generated id.
+// pet is the hydrated persisted Pet, including its generated id.
 
 await server.db.create(Entity.Pet, [
   { name: 'Toby', species: 'Frog' },
@@ -357,14 +357,95 @@ await server.db.delete(Entity.Article, {
 })
 ```
 
-- `create(entity, values)` accepts one plain object or any finite synchronous iterable. A single-object create returns `{ created: 1, record }` with the hydrated persisted row, including its generated or supplied `id`. An iterable or batch input always returns count only, even when it contains one element. Arrays, sets, and generators are consumed exactly once, validated as one batch, and written atomically. A `Map` is not treated as values; pass `map.values()`. The batch is bounded to 1,000 records.
-- `edit(entity, filter, changes)` patches every actor-authorized entity selected by the existing string, structured, or shorthand filter. Zero matches is a successful `{ edited: 0 }`; exactly one match includes the hydrated `record`; multiple matches keep the accurate count without fabricating a single record. Omitted properties are unchanged; explicit `null` is allowed only by declared nullability.
-- `delete(entity, filter)` deletes every actor-authorized match and preserves foreign keys, MTI inheritance, and relationship integrity. Zero matches is a successful `{ deleted: 0 }`.
-- `upsert(entity, filter, values)` edits exactly one mutable match, creates when there is no mutable match, and rejects more than one mutable match with a cardinality error before changing values. Success returns the count branch plus the hydrated created or edited `record`. The created row must satisfy the same selector; otherwise the create branch is rejected with an `operation` error and leaves no row behind. A conservative transaction-scoped per-entity advisory lock serializes concurrent upserts so equivalent string and structured filters cannot race into duplicate creates.
+The same verbs accept a named relationship anywhere they accept an entity. Relationship endpoints and relationship-owned fields are ordinary logical fields, and an endpoint value may be an identity string or a compatible persisted record:
 
-The filter is not restricted to one target. Selection is frozen inside the operation before fields that participate in the filter are changed. Single-result create/edit/upsert responses are hydrated through the canonical query compiler under the same transaction and actor, so defaults, generated IDs, normalized references, and effective fields reflect stored state. Delete and bulk/set-oriented writes return truthful counts only. A single-result `record` is a canonical hydrated row containing `id`, `name`, `entity`, and the entity's effective fields, with singular references exposed as identity objects.
+```ts
+const membership = await server.db.create('WorkspaceMembership', {
+  workspace: workspace.id,
+  user: member.id,
+  role: 'editor',
+})
 
-Mutation values use logical field names. `id` may be supplied on create when it is canonical for the entity format; otherwise an omitted `id` is generated as a UUID (Snowflake entities require an explicit `id`). `entity` and the update-tracking fields are generated/readonly. Unknown fields, missing required fields, invalid references, invalid bounds, readonly fields, and bulk-item failures produce a `MutationError` with a stable `code` and a JSON Pointer path rooted in the submitted payload (`/values/title`, `/values/1/name`, or `/changes/title`). The codes are `validation`, `filter`, `operation`, `cardinality`, `authorization`, `constraint`, and `infrastructure`; database authorization, constraint, and transport faults keep those distinct categories. Validation never uses a separate DTO or schema authority.
+await server.db.edit(
+  'WorkspaceMembership',
+  { workspace: workspace.id, user: member.id },
+  { role: 'viewer' },
+)
+
+await server.db.delete('WorkspaceMembership', { user: member.id })
+```
+
+Relationship records keep their composite endpoint identity. They have no surrogate `id`, `name`, `entity`, or root row. The returned record contains the endpoint identities and relationship-owned fields.
+
+- `create(target, values)` accepts one plain object or any finite synchronous iterable. A single-object create returns the hydrated persisted record directly, including its generated or supplied `id`; a relationship record returns its endpoint identities instead. An iterable or batch input always returns `{ created }`, even when it contains one element. Arrays, sets, and generators are consumed exactly once, validated as one batch, and written atomically. A `Map` is not treated as values; pass `map.values()`. The batch is bounded to 1,000 records. A failed record or batch is rolled back inside a mutation-local savepoint.
+- `edit(target, filter, changes)` patches every actor-authorized entity or relationship selected by the existing string, structured, or shorthand filter. Zero matches is a successful `{ edited: 0 }`; exactly one match includes the hydrated `record`; multiple matches keep the accurate count without fabricating a single record. Omitted properties are unchanged; explicit `null` is allowed only by declared nullability.
+- `delete(target, filter)` deletes every actor-authorized match and preserves foreign keys, MTI inheritance, and relationship integrity. Zero matches is a successful `{ deleted: 0 }`.
+- `upsert(target, filter, values)` edits exactly one mutable match, creates when there is no mutable match, and rejects more than one mutable match with a cardinality error before changing values. Success returns the count branch plus the hydrated created or edited `record`. The created row must satisfy the same selector; otherwise the create branch is rejected with an `operation` error and leaves no row behind. A conservative transaction-scoped per-target advisory lock serializes concurrent upserts so equivalent string and structured filters cannot race into duplicate creates.
+
+The filter is not restricted to one target. Selection is frozen inside the operation before fields that participate in the filter are changed. Single-result create/edit/upsert responses are hydrated through the canonical query compiler under the same transaction and actor, so defaults, generated IDs, normalized references, and effective fields reflect stored state. Delete and bulk/set-oriented writes return truthful counts only. An entity record is a canonical hydrated row containing `id`, `name`, `entity`, and the entity's effective fields, with singular references exposed as identity objects. A relationship record is the persisted endpoint/field row instead.
+
+Mutation values use logical field names. `id` may be supplied on create when it is canonical for the entity format; otherwise an omitted `id` is generated as a UUID (Snowflake entities require an explicit `id`). `entity` and the update-tracking fields are generated/readonly. Relationship endpoints are required on create and must resolve to compatible persisted rows. Unknown fields, missing required fields, invalid references, invalid bounds, readonly fields, and bulk-item failures produce a `MutationError` with a stable `code` and a JSON Pointer path rooted in the submitted payload (`/values/title`, `/values/1/name`, or `/changes/title`). The codes are `validation`, `filter`, `operation`, `cardinality`, `authorization`, `constraint`, and `infrastructure`; database authorization, constraint, and transport faults keep those distinct categories. Validation never uses a separate DTO or schema authority.
+
+### Collection mutations
+
+Inside one active transaction, a returned record exposes its declared Collection navigations as mutation targets. A reference-backed Collection (`inverse`) derives the forward reference; a named-relationship or explicit Collection derives the relationship table and owning endpoint. These forms are equivalent for a reference-backed Collection:
+
+```ts
+const child = await tx.create('Child', {
+  ...values,
+  parent: parent.id,
+})
+
+const { items: [child] } = await parent.children.add(values)
+```
+
+An existing record may be associated instead:
+
+```ts
+await parent.children.add(child)
+```
+
+Basis distinguishes a persisted record from creation values by record provenance and the record's entity discriminator, not merely by the presence of an identity field.
+
+For a relationship-backed Collection, addition creates the relationship record and derives the owning endpoint:
+
+```ts
+await parent.members.add({
+  member,
+  role: 'editor',
+})
+```
+
+The relationship target entity is created when the supplied value contains target fields and no related endpoint identity. Relationship-owned attributes are ordinary fields on the relationship record, so the caller does not need to know the storage mechanism.
+
+```ts
+await parent.children.add(a, b, c)
+await parent.children.remove(a, b)
+await parent.children.clear()
+
+await parent.members.edit(
+  { member },
+  { role: 'viewer' },
+)
+
+await record.edit(changes)
+```
+
+Every collection operation composes the mutation engine and executes immediately inside the active transaction. There is no separate save operation. `add` creates or establishes associations and relies on the Graph's existing uniqueness constraints instead of implicitly upserting. `remove` detaches a reference or deletes the relationship record without deleting the associated entity. `clear` removes every association in the actor's authorized mutation population. `edit` applies the existing filter and update semantics within the owning Collection's scope. `record.edit(changes)` uses the record's own identity.
+
+Collection operations return the existing Collection envelope:
+
+```ts
+{
+  items: [...], // actual affected records
+  $matched: 3,  // affected population
+  $total: 10,   // resulting Collection population
+}
+```
+
+`$total` uses the canonical Collection count under the current actor and row-level security. Removal snapshots are read before deletion, and only records PostgreSQL actually deleted or detached are returned. Navigating or mutating a Collection target after its originating transaction completes fails with a stable operation error; it never opens a second transaction.
+
+Generated identities are available immediately. Entity and relationship mutations share the same transaction, authorization, rollback, and validation machinery, including transaction-final relationship constraints and savepoint-aware affected-subject tracking.
 
 Canonical scalar fields may declare JSON-Schema-style bounds: `minimum`/`maximum` on `Number` and `minLength`/`maxLength` on `String`. Bounds are enforced by mutation validation and by generated PostgreSQL `CHECK` constraints.
 
@@ -379,7 +460,7 @@ await server.db.tx(async tx => {
 })
 ```
 
-Throwing from the callback rolls back both the native SQL and every mutation. `server.db.create`, `edit`, `delete`, and `upsert` each open their own transaction when called outside `db.tx`.
+Throwing from the callback rolls back both the native SQL and every mutation. `server.db.create`, `edit`, `delete`, and `upsert` each open their own transaction when called outside `db.tx`. Records returned by transaction-bound mutations carry Collection navigators only while that transaction is active; after it commits or rolls back, attempting a Collection mutation fails instead of starting another transaction.
 
 ## `db.query`
 

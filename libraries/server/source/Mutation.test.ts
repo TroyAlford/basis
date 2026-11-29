@@ -89,12 +89,13 @@ describe('Mutation', () => {
     const mutations = runner(sql)
     expect(await mutations.create('Pet', [{ name: 'Toby', species: 'Frog' }]))
       .toEqual({ created: 1 })
-    expect(sql.calls.map(call => call.sql)).toEqual([
+    const writes = sql.calls.filter(call => call.sql.startsWith('INSERT'))
+    expect(writes.map(call => call.sql)).toEqual([
       'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
       'INSERT INTO "Pet" ("id", "species") VALUES ($1, $2)',
     ])
-    expect(sql.calls[0]?.values[1]).toBe('Toby')
-    expect(sql.calls[0]?.values[2]).toBe('Pet')
+    expect(writes[0]?.values[1]).toBe('Toby')
+    expect(writes[0]?.values[2]).toBe('Pet')
   })
 
   test('inserts the complete MTI chain with owned fields only', async () => {
@@ -105,7 +106,7 @@ describe('Mutation', () => {
       email: 'ada@example.com',
       name: 'Ada',
     }])).toEqual({ created: 1 })
-    expect(sql.calls.map(call => call.sql)).toEqual([
+    expect(sql.calls.filter(call => call.sql.startsWith('INSERT')).map(call => call.sql)).toEqual([
       'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
       'INSERT INTO "User" ("id", "email") VALUES ($1, $2)',
       'INSERT INTO "Member" ("id", "department") VALUES ($1, $2)',
