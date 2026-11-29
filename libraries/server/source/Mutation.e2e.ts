@@ -308,6 +308,33 @@ describe('Graph mutations', () => {
         { name: 'B', owner: ada.id, score: 6, title: 'Old' },
         { name: 'C', owner: ada.id, score: 1, title: 'Keep' },
       ])
+      const tagged = await database.create('Article', {
+        name: 'Tagged',
+        owner: ada.id,
+        payload: { kind: 'before' },
+        tags: ['one', 'two'],
+        title: 'Tagged',
+      })
+      expect(tagged).toMatchObject({
+        payload: { kind: 'before' },
+        tags: ['one', 'two'],
+        title: 'Tagged',
+      })
+      expect(await database.edit('Article', 'title == \'Tagged\'', {
+        payload: { kind: 'after' },
+        tags: ['three', 'four'],
+      })).toMatchObject({
+        edited: 1,
+        record: {
+          payload: { kind: 'after' },
+          tags: ['three', 'four'],
+          title: 'Tagged',
+        },
+      })
+      expect(await database.query('Article', {
+        fields: ['payload', 'tags'],
+        where: 'title == \'Tagged\'',
+      })).toEqual([{ payload: { kind: 'after' }, tags: ['three', 'four'] }])
 
       expect(await database.edit('Article', 'score >= 5', { score: 0 }))
         .toEqual({ edited: 2 })
@@ -328,6 +355,7 @@ describe('Graph mutations', () => {
         { score: 1, title: 'Keep' },
         { score: 0, title: 'New' },
         { score: 0, title: 'New' },
+        { score: 0, title: 'Tagged' },
       ])
       const nulls = await mutationFailure(() => database.edit('Article', 'title == \'Keep\'', {
         title: null,

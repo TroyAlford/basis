@@ -1541,52 +1541,35 @@ async function insertEntity(
 }
 
 /**
+ * Bind one normalized value as a field-aware SQL fragment.
+ * @param value - Normalized value.
+ * @param field - Field metadata, when known.
+ * @returns The value expression and its ordered bindings.
+ */
+function valueFragment(value: unknown, field: FieldDefinition | undefined): SqlFragment {
+  if (field?.type === FieldType.Array) {
+    const type = postgresScalarType(field.items.type)
+    if (value === null) return sqlFragment`${sqlValue(null)}::${sqlText(type)}[]`
+    const array = value as readonly unknown[]
+    if (array.length === 0) return sqlText(`ARRAY[]::${type}[]`)
+    return sqlFragment`ARRAY[${sqlConcat(array.map(element => (
+      sqlFragment`${sqlValue(element)}::${sqlText(postgresScalarType(field.items.type))}`
+    )), ', ')}]`
+  }
+  const type = field?.type === FieldType.JSON ? '::jsonb' : ''
+  return sqlFragment`${sqlValue(value)}${sqlText(type)}`
+}
+
+/**
  * Build one parameterized INSERT statement.
  * @param table - Physical table name.
  * @param columns - Physical columns and normalized values.
  * @returns The write statement.
  */
 function insertStatement(table: string, columns: readonly WriteColumn[]): WriteStatement {
-  const bindings: unknown[] = []
-  const placeholders = columns.map(column => bindValue(column.value, column.field, bindings))
-  return {
-    sql: `INSERT INTO ${quote(table)} (${columns.map(column => quote(column.column)).join(', ')}) ` +
-      `VALUES (${placeholders.join(', ')})`,
-    values: bindings,
-  }
-}
-
-/**
- * Bind one value, adapting arrays and JSON to PostgreSQL text parameters.
- * @param value - Normalized value.
- * @param field - Field metadata, when known.
- * @param bindings - Binding sink.
- * @returns The placeholder expression.
- */
-function bindValue(
-  value: unknown,
-  field: FieldDefinition | undefined,
-  bindings: unknown[],
-): string {
-  if (field?.type === FieldType.Array) {
-    const type = postgresScalarType(field.items.type)
-    if (value === null) {
-      bindings.push(null)
-      return `$${bindings.length}::${type}[]`
-    }
-    const array = value as readonly unknown[]
-    if (array.length === 0) {
-      return `ARRAY[]::${type}[]`
-    }
-    const elements = array.map(element => {
-      bindings.push(element)
-      return `$${bindings.length}::${postgresScalarType(field.items.type)}`
-    })
-    return `ARRAY[${elements.join(', ')}]`
-  }
-  const type = field?.type === FieldType.JSON ? '::jsonb' : ''
-  bindings.push(value)
-  return `$${bindings.length}${type}`
+  return fragmentStatement(sqlFragment`INSERT INTO ${sqlText(quote(table))} (${
+    sqlText(columns.map(column => quote(column.column)).join(', '))}) VALUES (${
+    sqlConcat(columns.map(column => valueFragment(column.value, column.field)), ', ')})`)
 }
 
 /** One physical keyed-write target. */
@@ -1739,18 +1722,21 @@ async function writeKeyedIdentities(
   const assignments = [...changes].map(([name, value]) => {
     const field = findField(target.definition, name)
     const column = fieldColumn(field)
-    return sqlFragment`${sqlText(quote(column))} = ${sqlValue(value)}`
+    return sqlFragment`${sqlText(quote(column))} = ${valueFragment(value, field)}`
   })
   if (assignments.length === 0) {
     const column = target.keyColumns[0] as string
     assignments.push(sqlText(`${quote(column)} = ${quote(column)}`))
   }
+  const assignmentValues = assignments.reduce((total, assignment) => (
+    total + assignment.values.length
+  ), 0)
   const returning = target.keyColumns.map(column => `${quote('r')}.${quote(column)}`)
   const transitions: IdentityTransition[] = []
   for (const population of keyedPopulations(
     target.keyColumns,
     identities,
-    changes.size,
+    assignmentValues,
   )) {
     const statement = sqlFragment`WITH ${population.cte} UPDATE ${
       sqlText(quote(target.table))} AS ${sqlText(quote('r'))} SET ${
@@ -1803,11 +1789,12 @@ async function deleteKeyedIdentities(
 }
 
 /**
- * Delete one complete MTI chain in a single statement.
+ * Delete one complete MTI chain in parameter-safe statements.
  *
  * The concrete leaf delete runs first so its RLS policy is the authorization
  * boundary. The root and ancestor deletes are restricted to the leaf rows the
- * policy returned; deferred foreign keys are checked against the final state.
+ * policy returned; every chunk remains one atomic CTE statement. Deferred
+ * foreign keys are checked against the final transaction state.
  * @param sql - Transaction-scoped SQL client.
  * @param leaf - Concrete leaf table.
  * @param ancestry - Intermediate parent tables from leaf toward the root.
@@ -1821,28 +1808,27 @@ async function deleteChain(
   ids: readonly string[],
 ): Promise<readonly string[]> {
   if (ids.length === 0) return []
-  const bindings: unknown[] = []
-  const placeholders = ids.map(id => {
-    bindings.push(id)
-    return `$${bindings.length}`
-  })
-  const condition = `${quote('id')} IN (${placeholders.join(', ')})`
+  const deleted: string[] = []
   const parents = ancestry.map((table, index) => (
     `"parent_${index}_deleted" AS (` +
     `DELETE FROM ${quote(table)} WHERE ${quote('id')} IN (SELECT ${quote('id')} FROM "leaf_deleted") ` +
     `RETURNING ${quote('id')})`
   ))
-  const rows = await execute(sql, {
-    sql: 'WITH "leaf_deleted" AS (' +
-      `DELETE FROM ${quote(leaf)} WHERE ${condition} RETURNING ${quote('id')}), ` +
+  const identities = ids.map(id => ({ keys: [id], target: leaf }))
+  for (const population of keyedPopulations(['id'], identities)) {
+    const chain = '"leaf_deleted" AS (' +
+      `DELETE FROM ${quote(leaf)} AS ${quote('r')} USING ${quote('population')} ` +
+      `WHERE ${population.join} RETURNING ${quote('id')}), ` +
       '"root_deleted" AS (' +
       `DELETE FROM ${quote('Entity')} WHERE ${quote('id')} IN (SELECT ${quote('id')} FROM "leaf_deleted") ` +
       `RETURNING ${quote('id')})` +
       (parents.length === 0 ? '' : `, ${parents.join(', ')}`) +
-      ` SELECT ${quote('id')} FROM "leaf_deleted"`,
-    values: bindings,
-  })
-  return rows.map(row => String(row.id))
+      ` SELECT ${quote('id')} FROM "leaf_deleted"`
+    const statement = sqlFragment`WITH ${population.cte}, ${sqlText(chain)}`
+    const rows = await execute(sql, fragmentStatement(statement))
+    deleted.push(...rows.map(row => String(row.id)))
+  }
+  return deleted
 }
 
 /**

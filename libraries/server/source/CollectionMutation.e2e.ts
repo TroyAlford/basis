@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { Constraint } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
-import type { CollectionMutationTarget, MutationRecord } from './Mutation'
+import type { CollectionMutationTarget, MutationFilter, MutationRecord } from './Mutation'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
 
@@ -622,44 +622,62 @@ describe('Graph relationship and collection mutations', () => {
           })
           .sort((left, right) => left.user.localeCompare(right.user))
 
-        const equality = await primary.memberships.edit(
-          "user.email == 'ada@example.com'",
-          { role: 'admin' },
-        )
-        expect(membershipItems(equality.items)).toEqual([{ role: 'admin', user: ada.id }])
-        const inequality = await primary.memberships.edit({
-          field: 'user.email',
-          operator: Operator.Comparison.NotEqual,
-          value: 'ada@example.com',
-        }, { role: 'viewer' })
-        expect(membershipItems(inequality.items)).toEqual([
-          { role: 'viewer', user: grace.id },
-          { role: 'viewer', user: linus.id },
-        ].sort((left, right) => left.user.localeCompare(right.user)))
-        const negation = await primary.memberships.edit({
-          filters: [{
+        const cases: readonly {
+          readonly expected: readonly { readonly role: string, readonly user: string }[],
+          readonly filter: MutationFilter,
+          readonly role: string,
+        }[] = [{
+          expected: [{ role: 'admin', user: ada.id }],
+          filter: "user.email == 'ada@example.com'",
+          role: 'admin',
+        }, {
+          expected: [
+            { role: 'viewer', user: grace.id },
+            { role: 'viewer', user: linus.id },
+          ],
+          filter: {
             field: 'user.email',
-            operator: Operator.Comparison.Equal,
+            operator: Operator.Comparison.NotEqual,
             value: 'ada@example.com',
-          }],
-          operator: Operator.Logical.Not,
-        }, { role: 'member' })
-        expect(membershipItems(negation.items)).toEqual([
-          { role: 'member', user: grace.id },
-          { role: 'member', user: linus.id },
-        ].sort((left, right) => left.user.localeCompare(right.user)))
-        const nulls = await primary.memberships.edit({
-          field: 'user.nickname',
-          operator: Operator.Comparison.Equal,
-          value: null,
-        }, { role: 'nullable' })
-        expect(membershipItems(nulls.items)).toEqual([{ role: 'nullable', user: grace.id }])
-        const multiHop = await primary.memberships.edit({
-          field: 'user.manager.email',
-          operator: Operator.Comparison.Equal,
-          value: 'grace@example.com',
-        }, { role: 'managed' })
-        expect(membershipItems(multiHop.items)).toEqual([{ role: 'managed', user: linus.id }])
+          },
+          role: 'viewer',
+        }, {
+          expected: [
+            { role: 'member', user: grace.id },
+            { role: 'member', user: linus.id },
+          ],
+          filter: {
+            filters: [{
+              field: 'user.email',
+              operator: Operator.Comparison.Equal,
+              value: 'ada@example.com',
+            }],
+            operator: Operator.Logical.Not,
+          },
+          role: 'member',
+        }, {
+          expected: [{ role: 'nullable', user: grace.id }],
+          filter: {
+            field: 'user.nickname',
+            operator: Operator.Comparison.Equal,
+            value: null,
+          },
+          role: 'nullable',
+        }, {
+          expected: [{ role: 'managed', user: linus.id }],
+          filter: {
+            field: 'user.manager.email',
+            operator: Operator.Comparison.Equal,
+            value: 'grace@example.com',
+          },
+          role: 'managed',
+        }]
+        for (const predicate of cases) {
+          const edited = await primary.memberships.edit(predicate.filter, {
+            role: predicate.role,
+          })
+          expect(membershipItems(edited.items)).toEqual(membershipItems(predicate.expected))
+        }
         expect(await sql.upsert('Membership', {
           filters: [
             { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },

@@ -52,6 +52,8 @@ class FakeSQL {
   readonly calls: SQLCall[] = []
   /** Rows returned by SELECT statements. */
   rows: Record<string, unknown>[] = []
+  /** Rows returned by the most recent keyed write. */
+  lastKeyedRows: Record<string, unknown>[] = []
 
   /**
    * Record and answer one statement.
@@ -62,17 +64,43 @@ class FakeSQL {
   async unsafe(sql: string, values: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
     this.calls.push({ sql, values })
     if (sql.includes('pg_advisory_xact_lock')) return []
+    if (sql.includes('FROM "leaf_deleted"')) {
+      return [...sql.matchAll(/\((\d+), \$(\d+)\)/gu)]
+        .map(match => ({ id: values[Number(match[2]) - 1] }))
+        .reverse()
+    }
     if (sql.includes('RETURNING "population"."ord"')) {
       const tail = sql.slice(sql.indexOf('RETURNING "population"."ord"'))
       const keys = [...tail.matchAll(/"r"\."([^"]+)"/gu)].map(match => match[1] as string)
-      const tuples = [...sql.matchAll(/\((\d+), ((?:\$\d+)(?:, \$\d+)*)\)/gu)]
-      return tuples.map(match => {
-        const row: Record<string, unknown> = { ord: Number(match[1]) }
-        const parameters = [...(match[2] as string).matchAll(/\$(\d+)/gu)]
-        keys.forEach((key, index) => {
-          row[key] = values[Number(parameters[index]?.[1]) - 1]
+      const set = sql.match(/ SET ([\s\S]*?) FROM "population"/u)?.[1] ?? ''
+      const updates = new Map(
+        [...set.matchAll(/"([^"]+)" = \$(\d+)/gu)]
+          .map(match => [match[1] as string, values[Number(match[2]) - 1]] as const),
+      )
+      this.lastKeyedRows = [...sql.matchAll(/\((\d+), ((?:\$\d+)(?:, \$\d+)*)\)/gu)]
+        .map(match => {
+          const row: Record<string, unknown> = { ord: Number(match[1]) }
+          const parameters = [...(match[2] as string).matchAll(/\$(\d+)/gu)]
+          keys.forEach((key, index) => {
+            row[key] = updates.get(key) ?? values[Number(parameters[index]?.[1]) - 1]
+          })
+          return row
         })
-        return row
+        .reverse()
+      return this.lastKeyedRows
+    }
+    if (
+      /^(?:SELECT|WITH)\b/u.test(sql.trimStart())
+      && sql.includes('JOIN "population"')
+      && this.lastKeyedRows.length > 0
+    ) {
+      const projections = [...sql.matchAll(/"r"\."([^"]+)" AS "([^"]+)"/gu)]
+      return this.lastKeyedRows.map(row => {
+        const projected: Record<string, unknown> = { ord: row.ord }
+        for (const match of projections) {
+          projected[match[2] as string] = row[match[1] as string]
+        }
+        return projected
       })
     }
     if (/^(?:SELECT|WITH)\b/u.test(sql.trimStart())) return this.rows
@@ -348,5 +376,28 @@ describe('Mutation', () => {
     expect(oversizedDeletes.length).toBeLessThanOrEqual(4)
     expect(oversizedDeletes.every(call => call.values.length < 65_535)).toBe(true)
     expect(oversizedSql.calls.every(call => call.values.length < 65_535)).toBe(true)
+
+    const scalarDeleteSql = new FakeSQL()
+    scalarDeleteSql.rows = Array.from({ length: 70_000 }, (_value, index) => ({
+      entity: 'Job',
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(scalarDeleteSql).delete('Job', {})).toEqual({ deleted: 70_000 })
+    const scalarDeletes = scalarDeleteSql.calls.filter(call => (
+      call.sql.includes('FROM "leaf_deleted"')
+    ))
+    expect(scalarDeletes.length).toBeGreaterThan(1)
+    expect(scalarDeletes.length).toBeLessThanOrEqual(4)
+    expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
+
+    const changedSql = new FakeSQL()
+    const job = '00000000-0000-4000-8000-000000000010'
+    const oldPet = '00000000-0000-4000-8001-000000000010'
+    const newPet = '00000000-0000-4000-8001-000000000011'
+    changedSql.rows = [{ 'job.id': job, 'pet.id': oldPet }]
+    expect(await runner(changedSql).edit('PetJob', {}, { pet: newPet })).toMatchObject({
+      edited: 1,
+      record: { job, pet: newPet },
+    })
   })
 })
