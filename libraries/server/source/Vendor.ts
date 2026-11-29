@@ -25,6 +25,8 @@ export interface VendorEntry {
 export interface VendorBuildOptions {
   /** Entrypoints to build, in order. */
   entries: readonly VendorEntry[],
+  /** Build environment substituted for `NODE_ENV`; defaults to production. */
+  nodeEnv?: 'development' | 'production',
   /**
    * Directory to write chunks to, resolved relative to {@link VendorBuildOptions.root}.
    * Defaults to `dist/vendor`.
@@ -46,6 +48,8 @@ export interface DiscoverVendorOptions {
 
 /** Options for building the automatic vendor bundle. */
 export interface VendorBundleOptions {
+  /** Build environment substituted for `NODE_ENV`; defaults to production. */
+  nodeEnv?: 'development' | 'production',
   /** Directory to write the bundle to, resolved relative to {@link VendorBundleOptions.root}. */
   outdir?: string,
   /** Root used to resolve relative paths. Defaults to the working directory. */
@@ -224,6 +228,7 @@ export async function buildVendorBundle(options: VendorBundleOptions): Promise<V
 
   return buildVendor({
     entries: [{ entrypoint, name: 'vendor' }],
+    ...(options.nodeEnv === undefined ? {} : { nodeEnv: options.nodeEnv }),
     outdir,
     root,
   })
@@ -242,6 +247,7 @@ export async function buildVendor(options: VendorBuildOptions): Promise<VendorBu
   const root = path.resolve(options.root ?? process.cwd())
   const outdirOption = options.outdir ?? 'dist/vendor'
   const outdir = path.isAbsolute(outdirOption) ? outdirOption : path.resolve(root, outdirOption)
+  const nodeEnv = options.nodeEnv ?? 'production'
   const assets: VendorAsset[] = []
   const names = new Set<string>()
 
@@ -263,8 +269,8 @@ export async function buildVendor(options: VendorBuildOptions): Promise<VendorBu
 
     const build = await Bun.build({
       define: {
-        'Bun.env.NODE_ENV': '"production"',
-        'process.env.NODE_ENV': '"production"',
+        'Bun.env.NODE_ENV': JSON.stringify(nodeEnv),
+        'process.env.NODE_ENV': JSON.stringify(nodeEnv),
       },
       entrypoints: [entrypoint],
       format: 'iife',

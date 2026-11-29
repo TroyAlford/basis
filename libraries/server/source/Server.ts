@@ -691,9 +691,13 @@ export class Server<
    * application shell consumes it. This is a startup snapshot; adding or removing
    * a client dependency, or changing an installed package, requires a restart.
    * @param entrypoints - The generated browser entrypoints.
+   * @param nodeEnv - Vendor build environment for the current serving mode.
    * @returns The client vendor specifiers.
    */
-  async #prepareVendor(entrypoints: readonly string[]): Promise<ReadonlySet<string>> {
+  async #prepareVendor(
+    entrypoints: readonly string[],
+    nodeEnv: 'development' | 'production',
+  ): Promise<ReadonlySet<string>> {
     if (entrypoints.length === 0) return new Set()
 
     /*
@@ -710,7 +714,12 @@ export class Server<
         plugins: [pluginSASS(), pluginMarkdown()],
         root: this.#root,
       })
-      this.#vendorBuild = await buildVendorBundle({ outdir, root: this.#root, specifiers })
+      this.#vendorBuild = await buildVendorBundle({
+        nodeEnv,
+        outdir,
+        root: this.#root,
+        specifiers,
+      })
       return new Set(specifiers)
     }
 
@@ -737,8 +746,12 @@ export class Server<
     if (process.env.NODE_ENV === 'production') {
       throw new Error(`client vendor discovery failed: ${failure.message}`, { cause: failure })
     }
-    this.#vendorBuild = await buildVendorBundle({ outdir, root: this.#root, specifiers: [] })
-      .catch(() => null)
+    this.#vendorBuild = await buildVendorBundle({
+      nodeEnv,
+      outdir,
+      root: this.#root,
+      specifiers: [],
+    }).catch(() => null)
     return new Set()
   }
 
@@ -988,7 +1001,7 @@ export class Server<
       }))
     }
     const vendorReady = entrypoints.length > 0
-      ? this.#prepareVendor(entrypoints)
+      ? this.#prepareVendor(entrypoints, servingHmr ? 'development' : 'production')
       : Promise.resolve(new Set<string>())
     setVendorSpecifiers(vendorReady)
 

@@ -218,6 +218,24 @@ describe('vendor assets', () => {
     }
   })
 
+  test('builds development React exports for HMR vendor bundles', async () => {
+    const root = tempDirectory('basis-vendor-development-')
+
+    try {
+      await symlink(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir')
+      const build = await buildVendorBundle({
+        nodeEnv: 'development',
+        root,
+        specifiers: ['react/jsx-dev-runtime'],
+      })
+      const source = await Bun.file(artifact(build, 'vendor').file).text()
+      expect(source).toContain('jsxDEV')
+      expect(source).not.toContain('jsxDEV=void 0')
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  }, 120_000)
+
   test('wires the discovered vendor bundle into a Server application automatically', async () => {
     const { application, appRoot } = await isolatedVendorApplication()
 
