@@ -533,6 +533,54 @@ describe('Graph relationship and collection mutations', () => {
     }, { graph })
   })
 
+  test('filters relationship mutations through canonical endpoint references', async () => {
+    await withDatabase('relationship-endpoint-filter-mutations', null, async database => {
+      await database.tx(async sql => {
+        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+        const other = await sql.create('Project', { name: 'Other', title: 'Other' })
+        const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
+        const grace = await sql.create('User', { email: 'grace@example.com', name: 'Grace' })
+        await sql.create('Membership', {
+          project: project.id,
+          role: 'member',
+          user: ada.id,
+        })
+        await sql.create('Membership', {
+          project: project.id,
+          role: 'member',
+          user: grace.id,
+        })
+        await sql.create('Membership', {
+          project: other.id,
+          role: 'member',
+          user: ada.id,
+        })
+
+        expect(await sql.edit(
+          'Membership',
+          "user.email == 'ada@example.com' $and project.title == 'Project'",
+          { role: 'admin' },
+        )).toMatchObject({
+          edited: 1,
+          record: { project: project.id, role: 'admin', user: ada.id },
+        })
+        expect(await sql.delete('Membership', {
+          filters: [
+            { field: 'user.email', operator: Operator.Comparison.Equal, value: 'ada@example.com' },
+            { field: 'project.title', operator: Operator.Comparison.Equal, value: 'Other' },
+          ],
+          operator: Operator.Logical.And,
+        })).toEqual({ deleted: 1 })
+        expect(await sql.query<{
+          readonly memberships: Envelope<MembershipItem>,
+        }>('Project', {
+          fields: ['memberships.user'],
+          where: { id: project.id },
+        })).toMatchObject([{ memberships: { $matched: 2, $total: 2 } }])
+      })
+    }, { graph })
+  })
+
   test('applies relationship validation, invalid references, and transaction-bound targets', async () => {
     await withDatabase('collection-validation-lifecycle', null, async database => {
       let projectId = ''

@@ -382,7 +382,7 @@ Relationship records keep their composite endpoint identity. They have no surrog
 - `delete(target, filter)` deletes every actor-authorized match and preserves foreign keys, MTI inheritance, and relationship integrity. Zero matches is a successful `{ deleted: 0 }`.
 - `upsert(target, filter, values)` edits exactly one mutable match, creates when there is no mutable match, and rejects more than one mutable match with a cardinality error before changing values. Success returns the count branch plus the hydrated created or edited `record`. The created row must satisfy the same selector; otherwise the create branch is rejected with an `operation` error and leaves no row behind. A conservative transaction-scoped per-target advisory lock serializes concurrent upserts so equivalent string and structured filters cannot race into duplicate creates.
 
-The filter is not restricted to one target. Selection is frozen inside the operation before fields that participate in the filter are changed. Single-result create/edit/upsert responses are hydrated through the canonical query compiler under the same transaction and actor, so defaults, generated IDs, normalized references, and effective fields reflect stored state. Delete and bulk/set-oriented writes return truthful counts only. An entity record is a canonical hydrated row containing `id`, `name`, `entity`, and the entity's effective fields, with singular references exposed as identity objects. A relationship record is the persisted endpoint/field row instead.
+The filter is not restricted to one target. Entity and relationship filters use the canonical predicate compiler. A relationship endpoint is a declared reference, so mutation filters can traverse it with the same dotted-path semantics as entity queries; for example `delete('PrintingPanelFace', { 'panel.printing': printingId })` selects faces through their panel's printing. Selection is frozen inside the operation before fields that participate in the filter are changed. Single-result create/edit/upsert responses are hydrated through the canonical query compiler under the same transaction and actor, so defaults, generated IDs, normalized references, and effective fields reflect stored state. Delete and bulk/set-oriented writes return truthful counts only. An entity record is a canonical hydrated row containing `id`, `name`, `entity`, and the entity's effective fields, with singular references exposed as identity objects. A relationship record is the persisted endpoint/field row instead.
 
 Mutation values use logical field names. `id` may be supplied on create when it is canonical for the entity format; otherwise an omitted `id` is generated as a UUID (Snowflake entities require an explicit `id`). `entity` and the update-tracking fields are generated/readonly. Relationship endpoints are required on create and must resolve to compatible persisted rows. Unknown fields, missing required fields, invalid references, invalid bounds, readonly fields, and bulk-item failures produce a `MutationError` with a stable `code` and a JSON Pointer path rooted in the submitted payload (`/values/title`, `/values/1/name`, or `/changes/title`). The codes are `validation`, `filter`, `operation`, `cardinality`, `authorization`, `constraint`, and `infrastructure`; database authorization, constraint, and transport faults keep those distinct categories. Validation never uses a separate DTO or schema authority.
 
@@ -451,11 +451,16 @@ Canonical scalar fields may declare JSON-Schema-style bounds: `minimum`/`maximum
 
 ### Mutations in transactions
 
-The existing `db.tx` callback now receives the same native Bun SQL client with the mutation verbs attached. Existing `sql\`...\`\` callers are unchanged. SQL and mutations share one transaction and one actor setting, so they commit or roll back together:
+The existing `db.tx` callback now receives the same native Bun SQL client with the mutation verbs and canonical query method attached. Existing `sql\`...\`\` callers are unchanged. SQL, mutations, and transaction-scoped reads share one transaction and one actor setting, so they commit or roll back together:
 
 ```ts
 await server.db.tx(async tx => {
   await tx.edit('Job', filter, { status: 'TimedOut' })
+  const panels = await tx.query('PrintingPanel', {
+    fields: ['id'],
+    where: { printing: printingId },
+    limit: null,
+  })
   await tx.create('AuditEvent', { action: 'expire-old-jobs' })
 })
 ```

@@ -531,4 +531,30 @@ describe('Graph mutations', () => {
       expect(rolledBack[0]?.count).toBe(0)
     }, { fresh: true })
   })
+
+  test('queries canonical entities through the transaction client', async () => {
+    await withLifecycleDatabase('mutation-transaction-query', async database => {
+      await database.use(definitions)
+      await database.tx(async sql => {
+        const user = await sql.create('User', {
+          email: 'transaction-query@example.com',
+          name: 'Transaction query',
+        })
+        expect(await sql.query('User', {
+          fields: ['email', 'name'],
+          where: { id: user.id },
+        })).toEqual([{ email: 'transaction-query@example.com', name: 'Transaction query' }])
+
+        await sql.create('Article', [
+          { name: 'Second', owner: user.id, title: 'Second' },
+          { name: 'First', owner: user.id, title: 'First' },
+        ])
+        expect(await sql.query('Article', {
+          fields: ['title'],
+          limit: null,
+          orderBy: 'title',
+        })).toEqual([{ title: 'First' }, { title: 'Second' }])
+      })
+    })
+  })
 })

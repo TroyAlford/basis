@@ -13,6 +13,8 @@ import type { OrderBy } from './SQL'
 
 /** A transaction-scoped SQL client with the Graph mutation vocabulary. */
 export interface DatabaseTransactionExtensions {
+  /** Query one canonical entity on this transaction's connection and actor. */
+  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]>,
   /** Abort the transaction and resolve its `db.tx`/`test` wrapper without committing. */
   rollback(): never,
   /** Run work inside one savepoint, rolling it back and rethrowing on failure. */
@@ -444,11 +446,17 @@ export function transactionWithMutations(
   lifecycle: MutationLifecycle = new MutationLifecycle(),
 ): DatabaseTransaction {
   const mutations = entities ? mutationRunner(entities, tx, lifecycle) : undefined
+  const query = <T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> => (
+    entities
+      ? queryEntity<T>(tx, entities, entity, options)
+      : Promise.reject(new Error('No entity definitions are configured for this database'))
+  )
   let savepointIndex = 0
   // Assigned after the proxy exists because savepoint/test callbacks re-enter it.
   // eslint-disable-next-line prefer-const
   let self: DatabaseTransaction
   const control: DatabaseTransactionExtensions = {
+    query,
     rollback: () => {
       throw new RollbackSignal()
     },
@@ -502,6 +510,7 @@ export function transactionWithMutations(
           new Error('No entity definitions are configured for this database'),
         ))
       }
+      if (property === 'query') return query
       if (property === 'rollback' || property === 'savepoint' || property === 'test') {
         return control[property]
       }
