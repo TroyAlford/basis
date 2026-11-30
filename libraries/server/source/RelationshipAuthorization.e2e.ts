@@ -12,25 +12,13 @@ const publicActions = {
 } as const
 
 const adminRule = {
-  where: 'project.members $contains (' +
-    'id = $me ' +
-    "$and membership.role = 'admin' " +
-    "$and memberships $contains (role = 'admin')" +
-    ')',
+  where: "project.members $contains (id = $me $and membership.role = 'admin')",
 } as const
 
 const graph = new Graph({
   entities: [
     {
-      fields: [
-        { field: 'email', type: 'String' },
-        {
-          field: 'memberships',
-          target: 'Membership',
-          type: 'Collection',
-          via: 'Membership[user = @]',
-        },
-      ],
+      fields: [{ field: 'email', type: 'String' }],
       name: 'User',
       security: publicActions,
     },
