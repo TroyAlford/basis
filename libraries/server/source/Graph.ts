@@ -1184,7 +1184,6 @@ export class Graph {
         scope: this.#collectionScopeForCollection(
           terminalField,
           traversal.parentId as string,
-          parentAlias,
           depth,
           allowSubqueries,
           nextPolicyFieldAlias,
@@ -1205,7 +1204,6 @@ export class Graph {
    * Build one correlated collection scope from a resolved collection and parent identity.
    * @param collection - Collection navigation.
    * @param parentId - Identity expression of the owning occurrence.
-   * @param parentAlias - Alias of the policy row used for proposed endpoint identities.
    * @param depth - Number of nested collection scopes.
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
@@ -1217,7 +1215,6 @@ export class Graph {
   #collectionScopeForCollection(
     collection: DerivedCollectionDefinition,
     parentId: string,
-    parentAlias: string,
     depth: number,
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
@@ -1379,9 +1376,8 @@ export class Graph {
     if (!entity) return null
     const relationship = this.definitions.relationship(leaf)
     const virtual = relationship === undefined ? this.#virtualEntity(entity) : entity
-    const exclusion = this.definitions.relationship(leaf)
-    const create = this.#createConditions(leaf, virtual, Action.Create, exclusion)
-    const read = this.#createConditions(leaf, virtual, Action.Read, exclusion)
+    const create = this.#createConditions(leaf, virtual, Action.Create, relationship)
+    const read = this.#createConditions(leaf, virtual, Action.Read, relationship)
     if (create.length === 0 || read.length === 0) return null
     const name = this.#createHelperName(leaf)
     const qualified = this.#qualified(name)
