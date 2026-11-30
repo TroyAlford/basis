@@ -9,8 +9,8 @@ import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { currentActor, runAsActor } from '../source/ActorContext'
-import type { Database, DatabaseTransaction, QueryOptions } from '../source/Database'
-import { queryEntity, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
+import type { Database, DatabaseTransaction, OwnerDatabase, QueryOptions } from '../source/Database'
+import { ownerDatabase, queryEntity, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
@@ -809,6 +809,16 @@ class FixtureDatabase implements Database {
       this.#closing = this.#sql.close()
     }
     return this.#closing
+  }
+
+  /**
+   * Run work through the fixture's owner connection.
+   * @param work - Owner connection work.
+   * @returns The callback result.
+   */
+  asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
+    if (this.#closed) return Promise.reject(new Error('Database fixture is closed'))
+    return work(ownerDatabase(this.#sql, this.#entities))
   }
 
   /**

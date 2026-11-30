@@ -133,11 +133,15 @@ describe('Public database fixture isolation', () => {
     })
   })
 
-  test('does not expose privileged owner switching', async () => {
+  test('exposes explicit owner elevation', async () => {
     await withDatabase('public-owner-context', null, async database => {
-      expect('asOwner' in database).toBe(false)
-      // @ts-expect-error asOwner is reserved for internal owner proofs.
-      expect(database.asOwner).toBeUndefined()
+      expect(typeof database.asOwner).toBe('function')
+      await database.asOwner(async ownerDatabase => {
+        const [role] = await ownerDatabase.sql<{ role: string }[]>`
+          SELECT current_role AS role
+        `
+        expect(role?.role).not.toBe('basis_app')
+      })
     })
   })
 

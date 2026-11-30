@@ -224,4 +224,30 @@ describe('request context and RLS', () => {
       await rm(install, { force: true, recursive: true })
     }
   }, 30_000)
+
+  test('asOwner elevates intentionally without changing ordinary database access', async () => {
+    const install = tempDirectory('basis-context-owner-')
+    const fixture = await start(install, { count: 0 })
+
+    try {
+      const elevated = await fixture.server.db.asOwner(async owner => (
+        owner.query<{ title: string }>('Article', { fields: ['title'], orderBy: 'title' })
+      ))
+      expect(elevated.map(article => article.title)).toEqual(['Alice article', 'Bob article'])
+
+      const count = await fixture.server.db.asOwner(async owner => owner.tx(async sql => {
+        const [row] = await sql<{ count: number }[]>`
+          SELECT count(*)::INT AS count
+          FROM "Article"
+        `
+        return row?.count ?? 0
+      }))
+      expect(count).toBe(2)
+
+      expect(await fixture.server.db.query('Article', { fields: ['title'] })).toEqual([])
+    } finally {
+      await fixture.stop()
+      await rm(install, { force: true, recursive: true })
+    }
+  }, 30_000)
 })
