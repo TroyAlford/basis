@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installSchema } from '../testing/Schema'
+import { runAsActor } from './ActorContext'
 import { createDatabase, openAdmin } from './Database'
 import { Action } from './Graph'
 import { Graph } from './Graph'
@@ -245,6 +246,36 @@ describe('request context and RLS', () => {
       expect(count).toBe(2)
 
       expect(await fixture.server.db.query('Article', { fields: ['title'] })).toEqual([])
+
+      const created = `Owner-created ${randomUUID()}`
+      await runAsActor({ id: fixture.alice }, async () => {
+        const actor = await fixture.server.db.asOwner(owner => owner.tx(async sql => {
+          const [row] = await sql<{ actor: string }[]>`
+            SELECT current_setting('actor.id', TRUE) AS actor
+          `
+          await sql.create('Article', { owner: fixture.alice, title: created })
+          return row?.actor
+        }))
+        expect(actor).toBe(fixture.alice)
+        expect(await fixture.server.db.query('Article', {
+          fields: ['title'],
+          where: { title: created },
+        })).toEqual([{ title: created }])
+      })
+
+      await fixture.server.db.asOwner(owner => owner.tx(
+        sql => sql.delete('Article', { title: created }),
+      ))
+
+      const rolledBack = `Owner-rolled-back ${randomUUID()}`
+      await expect(fixture.server.db.asOwner(owner => owner.tx(async sql => {
+        await sql.create('Article', { owner: fixture.alice, title: rolledBack })
+        throw new Error('rollback proof')
+      }))).rejects.toThrow('rollback proof')
+      expect(await fixture.server.db.asOwner(owner => owner.query('Article', {
+        fields: ['id'],
+        where: { title: rolledBack },
+      }))).toEqual([])
     } finally {
       await fixture.stop()
       await rm(install, { force: true, recursive: true })

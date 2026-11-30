@@ -206,4 +206,4 @@ await database.asOwner(async owner => {
 })
 ```
 
-Ordinary `database.query`, mutations, and `tx` remain on the restricted application role.
+Ordinary `database.query`, mutations, and `tx` remain on the restricted application role. Inside the fixture, a successful `owner.tx` commits within the test transaction so ordinary fixture access observes it; the fixture's outer rollback still removes all writes after the test.

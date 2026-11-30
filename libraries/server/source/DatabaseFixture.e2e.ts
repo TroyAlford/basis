@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/max-len -- dprint cannot break this trigger statement. */
-import { Graph } from 'basis/server'
+import { Action, Graph, Security } from 'basis/server'
 import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
@@ -34,6 +34,18 @@ const graph = new Graph({
   }],
 })
 
+const ownerProofGraph = new Graph({
+  entities: [{
+    fields: [],
+    name: 'OwnerProof',
+    security: {
+      [Action.Create]: { role: 'admin' },
+      [Action.Read]: Security.Public,
+      [Action.Update]: { role: 'admin' },
+    },
+  }],
+})
+
 const options = {
   graph,
   setup: async database => {
@@ -60,27 +72,28 @@ test('custom Graph fixtures install app-role RLS and select an actor', async () 
   }, options)).rejects.toThrow(/row-level security|authorization/i)
 })
 
-test('asOwner swaps role and exposes the same fixture context', async () => {
+test('asOwner swaps role and commits inside the fixture transaction', async () => {
   await withInternalDatabase('custom-graph-owner-api', owner, async database => {
     const appRole = await database.sql<{ role: string }[]>`
       SELECT current_role AS role
     `
     expect(appRole[0]?.role).toBe('basis_app')
-    const schema = database.schema
 
     await database.asOwner(async ownerDatabase => {
-      expect(ownerDatabase.schema).toBe(schema)
       const ownerRole = await ownerDatabase.sql<{ role: string }[]>`SELECT current_role AS role`
       expect(ownerRole[0]?.role).not.toBe('basis_app')
 
       await ownerDatabase.sql`CREATE TABLE "OwnerApiProof" ("id" uuid PRIMARY KEY)`
-      await ownerDatabase.tx(async () => {
-        await ownerDatabase.sql`INSERT INTO "OwnerApiProof" ("id") VALUES (gen_random_uuid())`
+      await ownerDatabase.tx(async sql => {
+        await sql`
+          INSERT INTO "OwnerApiProof" ("id")
+          VALUES (gen_random_uuid())
+        `
       })
-      const [rolledBack] = await ownerDatabase.sql<{ count: number }[]>`
+      const [committed] = await ownerDatabase.sql<{ count: number }[]>`
         SELECT count(*)::int AS count FROM "OwnerApiProof"
       `
-      expect(rolledBack?.count).toBe(0)
+      expect(committed?.count).toBe(1)
       await ownerDatabase.sql`DROP TABLE "OwnerApiProof"`
     })
 
@@ -133,16 +146,43 @@ describe('Public database fixture isolation', () => {
     })
   })
 
-  test('exposes explicit owner elevation', async () => {
-    await withDatabase('public-owner-context', null, async database => {
+  test('owner work commits within the fixture boundary and restores restricted access', async () => {
+    const id = randomUUID()
+    await withDatabase('public-owner-context', viewer, async database => {
       expect(typeof database.asOwner).toBe('function')
+      await expect(database.create('OwnerProof', { id, name: 'ordinary' }))
+        .rejects.toThrow(/authoriz|row-level security/i)
+
       await database.asOwner(async ownerDatabase => {
-        const [role] = await ownerDatabase.sql<{ role: string }[]>`
-          SELECT current_role AS role
-        `
-        expect(role?.role).not.toBe('basis_app')
+        await ownerDatabase.tx(async sql => {
+          const [actor] = await sql<{ actor: string }[]>`
+            SELECT current_setting('actor.id', TRUE) AS actor
+          `
+          expect(actor?.actor).toBe(viewer)
+          await sql.create('OwnerProof', { id, name: 'owner' })
+        })
       })
-    })
+
+      expect(await database.query('OwnerProof', {
+        fields: ['id', 'name'],
+        where: { id },
+      })).toEqual([{ id, name: 'owner' }])
+
+      const rolledBackId = randomUUID()
+      await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async sql => {
+        await sql.create('OwnerProof', { id: rolledBackId, name: 'rolled back' })
+        throw new Error('rollback proof')
+      }))).rejects.toThrow('rollback proof')
+      expect(await database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id: rolledBackId },
+      })).toEqual([])
+
+      const [role] = await database.sql<{ role: string }[]>`
+        SELECT current_role AS role
+      `
+      expect(role?.role).toBe('basis_app')
+    }, { graph: ownerProofGraph })
   })
 
   test('rolls back owner setup before the next consumer test', async () => {

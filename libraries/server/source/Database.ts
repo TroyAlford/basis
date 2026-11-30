@@ -201,41 +201,8 @@ export async function openAdmin(database: Database): Promise<AdminConnection> {
   return opener()
 }
 
-/** A short-lived owner-authorized database capability. */
-export interface OwnerDatabase {
-  /** Create one entity, relation, or finite batch. */
-  create<Target extends string>(
-    target: Target,
-    values: MutationValues,
-  ): Promise<MutationTargetRecord<Target>>,
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues,
-  ): Promise<RecordShape>,
-  create(target: string, values: Iterable<MutationValues>): Promise<CreateResult>,
-  /** Delete every owner-authorized match. */
-  delete(entity: string, filter: MutationFilter): Promise<DeleteResult>,
-  /** Patch every owner-authorized match. */
-  edit<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    changes: MutationValues,
-  ): Promise<EditResult<MutationTargetRecord<Target>>>,
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>,
-  /** Project effective scalar and singular reference paths from one entity. */
-  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]>,
-  /** The owner connection's Bun SQL tagged-template API. */
-  readonly sql: SQL,
-  /** Run one owner transaction. */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T>,
-  /** Edit exactly one owner-authorized match or create one. */
-  upsert<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    values: MutationValues,
-  ): Promise<UpsertResult<MutationTargetRecord<Target>>>,
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult>,
-}
+/** The callback-facing database capability of one explicit owner scope. */
+export type OwnerDatabase = Omit<Database, 'asOwner' | 'close' | 'closed' | 'connect'>
 
 /** A server-owned database capability. */
 export interface Database extends MutationDatabase {
@@ -291,7 +258,7 @@ export interface Database extends MutationDatabase {
    * @param callback - Transaction-scoped work with native SQL and mutation verbs.
    * @returns The callback result after commit.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>>,
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T>,
   /**
    * Edits exactly one authorized match or creates one.
    * @param target - Exact concrete entity or relationship name.
@@ -312,7 +279,7 @@ export interface Database extends MutationDatabase {
  *
  * Instances are owned by the server; callers reach them through `server.db`.
  */
-class PostgresDatabase implements Database {
+class PostgresDatabase implements OwnerDatabase {
   #closed = false
   #closing: Promise<void> | null = null
   #entities: EntityDefinitions | undefined
@@ -352,21 +319,6 @@ class PostgresDatabase implements Database {
   async connect(): Promise<void> {
     if (this.#closed) throw new Error('Database is closed')
     await this.#sql.connect()
-  }
-
-  /**
-   * Run work through an owner-authorized connection.
-   * @param work - Owner connection work.
-   * @returns The callback result.
-   */
-  async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
-    if (this.#closed) throw new Error('Database is closed')
-    const admin = await openAdmin(this)
-    try {
-      return await work(new OwnerDatabaseConnection(admin.sql, this.#entities))
-    } finally {
-      await admin.close()
-    }
   }
 
   /**
@@ -436,7 +388,7 @@ class PostgresDatabase implements Database {
    * @returns The callback result after commit.
    * @throws {Error} When the pool is closed or the callback fails.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Database is closed'))
     return this.#sql.begin(async tx => {
       const actor = currentActor()
@@ -450,9 +402,9 @@ class PostgresDatabase implements Database {
         lifecycle.close()
       }
     }).catch((error: unknown) => {
-      if (error instanceof RollbackSignal) return error.value as SQL.ContextCallbackResult<T>
+      if (error instanceof RollbackSignal) return error.value as T
       throw error
-    })
+    }) as Promise<T>
   }
 
   /**
@@ -591,81 +543,6 @@ function boundTransactionMember(
   return typeof value === 'function' ? value.bind(target) : value
 }
 
-/**
- * A short-lived owner-authorized database connection.
- *
- * Basis owns the connection and closes it after `Database.asOwner` settles.
- */
-class OwnerDatabaseConnection implements OwnerDatabase {
-  #entities: EntityDefinitions | undefined
-  #sql: SQL
-
-  /**
-   * @param sql - The privileged connection pool.
-   * @param entities - Canonical entity definitions.
-   */
-  constructor(sql: SQL, entities?: EntityDefinitions) {
-    this.#entities = entities
-    this.#sql = sql
-  }
-
-  get sql(): SQL {
-    return this.#sql
-  }
-
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues | Iterable<MutationValues>,
-  ): Promise<RecordShape | CreateResult> {
-    return this.tx(transaction => transaction.create(
-      target,
-      values as MutationValues,
-    )) as Promise<RecordShape | CreateResult>
-  }
-
-  delete(entity: string, filter: MutationFilter): Promise<DeleteResult> {
-    return this.tx(transaction => transaction.delete(entity, filter))
-  }
-
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    return this.tx(transaction => transaction.edit(entity, filter, changes))
-  }
-
-  async query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    return this.tx(tx => queryEntity<T>(tx, this.#entities as EntityDefinitions, entity, options))
-  }
-
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    return this.#sql.begin(async tx => {
-      const lifecycle = new MutationLifecycle()
-      try {
-        const result = await callback(transactionWithMutations(this.#entities, tx, lifecycle))
-        if (this.#entities) await validateTransactionState(this.#entities, tx)
-        return result
-      } finally {
-        lifecycle.close()
-      }
-    }).catch((error: unknown) => {
-      if (error instanceof RollbackSignal) return error.value as T
-      throw error
-    })
-  }
-
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    return this.tx(transaction => transaction.upsert(entity, filter, values))
-  }
-}
-
-/**
- * Build one short-lived owner database capability over an existing owner connection.
- * @param sql - The owner connection pool.
- * @param entities - Canonical entity definitions.
- * @returns The owner database capability.
- */
-export function ownerDatabase(sql: SQL, entities?: EntityDefinitions): OwnerDatabase {
-  return new OwnerDatabaseConnection(sql, entities)
-}
-
 /** The database capability used when a server has no database configured. */
 export class NullDatabase implements Database {
   #closed = false
@@ -771,7 +648,7 @@ export class NullDatabase implements Database {
    * @param callback - Transaction-scoped work; unused without a database.
    * @returns A rejected promise naming the missing configuration.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     void callback
     return Promise.reject(new Error('No database is configured for this server'))
   }
@@ -809,6 +686,7 @@ class ManagedDatabase implements Database {
   #authorization: boolean
   #database: PostgresDatabase | null = null
   #entities: EntityDefinitions | undefined
+  #ownerUrl: string | null = null
   #service: ManagedPostgresService
 
   /**
@@ -896,7 +774,7 @@ class ManagedDatabase implements Database {
    * @returns The callback result after commit.
    * @throws {Error} When the managed pool is not connected or the callback fails.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
     return this.#database.tx(callback)
   }
@@ -948,18 +826,22 @@ class ManagedDatabase implements Database {
    * @returns The callback result.
    */
   async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
-    if (!this.#database) throw new Error('Managed database is not connected')
-    const admin = await openAdmin(this)
+    if (!this.#database || this.#ownerUrl === null) {
+      throw new Error('Managed database is not connected')
+    }
+    const owner = new PostgresDatabase(this.#ownerUrl, this.#entities)
+    await owner.connect()
     try {
-      return await work(new OwnerDatabaseConnection(admin.sql, this.#entities))
+      return await work(owner)
     } finally {
-      await admin.close()
+      await owner.close()
     }
   }
 
   /** Reconciles the service, discovers its port, and connects the pool. */
   async #start(): Promise<void> {
     const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization)
+    this.#ownerUrl = ownerUrl
     ADMIN_CONNECTIONS.set(this, async () => {
       const pool = new PostgresDatabase(ownerUrl)
       await pool.connect()

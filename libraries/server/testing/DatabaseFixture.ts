@@ -10,7 +10,7 @@ import { reapDeadTestContainers, testContainerLabels } from '../../testing/conta
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { currentActor, runAsActor } from '../source/ActorContext'
 import type { Database, DatabaseTransaction, OwnerDatabase, QueryOptions } from '../source/Database'
-import { ownerDatabase, queryEntity, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
+import { queryEntity, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
@@ -515,8 +515,8 @@ export interface DatabaseTestOptions {
 
 /** The one shared-fixture transaction context. */
 export interface DatabaseContext {
-  /** Switch to the owner role for explicit DDL, owner SQL, or commit proofs. */
-  asOwner: <T>(work: (database: DatabaseContext) => Promise<T>) => Promise<T>,
+  /** Run work with explicit owner privileges inside the fixture transaction. */
+  asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Run one expected-failure savepoint unit. */
   captureError: (work: (database: DatabaseContext) => Promise<unknown>) => Promise<unknown>,
   /** Run one Graph-native mutation; validation runs before the savepoint releases. */
@@ -581,7 +581,7 @@ class OwnerDatabaseContext implements DatabaseContext {
     return (this.#transaction ?? this.connection) as unknown as DatabaseTransaction
   }
 
-  asOwner<T>(work: (database: DatabaseContext) => Promise<T>): Promise<T> {
+  asOwner<T>(work: (database: OwnerDatabase) => Promise<T>): Promise<T> {
     return work(this)
   }
 
@@ -818,7 +818,7 @@ class FixtureDatabase implements Database {
    */
   asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Database fixture is closed'))
-    return work(ownerDatabase(this.#sql, this.#entities))
+    return work(this)
   }
 
   /**
@@ -866,7 +866,7 @@ class FixtureDatabase implements Database {
    * @param callback - Transaction-scoped work.
    * @returns The callback result after commit.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<BunSQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Database fixture is closed'))
     return this.#sql.begin(async tx => {
       const actor = currentActor()
@@ -880,9 +880,9 @@ class FixtureDatabase implements Database {
         lifecycle.close()
       }
     }).catch((error: unknown) => {
-      if (error instanceof RollbackSignal) return error.value as BunSQL.ContextCallbackResult<T>
+      if (error instanceof RollbackSignal) return error.value as T
       throw error
-    })
+    }) as Promise<T>
   }
 
   /**
@@ -1473,6 +1473,7 @@ export async function withDatabase<T>(
       let currentEntities = entities
       let currentSchema = schema
       let active = sql as DatabaseTransaction
+      let appRoleActive = false
       const context = (): DatabaseContext => {
         const tx = async <Result>(work: (sql: DatabaseTransaction) => Result | Promise<Result>) => {
           const savepoint = active.savepoint as unknown as <Value>(
@@ -1507,24 +1508,25 @@ export async function withDatabase<T>(
           return failure
         }
         const asOwner = async <Result>(
-          work: (database: DatabaseContext) => Promise<Result>,
+          work: (database: OwnerDatabase) => Promise<Result>,
         ): Promise<Result> => {
-          const connection = await fixture.database.sql.reserve()
+          const restoreAppRole = appRoleActive
+          await sql.unsafe('reset role').simple()
           try {
-            await connection.unsafe('reset role').simple()
-            await connection.unsafe(
-              `set search_path to ${quoteIdentifier(currentSchema)}, public, basis, pg_temp`,
-            ).simple()
-            return await work(new OwnerDatabaseContext(
-              connection,
-              currentSchema,
-              currentEntities,
-              nextEntities => fixture.schemaFor(nextEntities),
-            ))
+            const owner = context()
+            return await work({
+              create: owner.create,
+              delete: owner.delete,
+              edit: owner.edit,
+              query: owner.query,
+              sql: owner.sql,
+              tx: owner.tx,
+              upsert: owner.upsert,
+            })
           } finally {
-            await connection.unsafe('rollback').simple().catch(() => undefined)
-            await connection.unsafe('reset all').simple().catch(() => undefined)
-            connection.release()
+            if (restoreAppRole) {
+              await sql.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+            }
           }
         }
         const use = async (nextEntities: EntityDefinitions): Promise<void> => {
@@ -1562,6 +1564,7 @@ export async function withDatabase<T>(
       }
       await options.setup?.(context())
       await sql.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+      appRoleActive = true
       await sql`
         SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
       `
