@@ -1470,9 +1470,6 @@ export async function withDatabase<T>(
           throw new Error('Ordinary database access is unavailable during fixture owner elevation')
         }
       }
-      const assertOwner = (): void => {
-        if (!ownerActive) throw new Error('Fixture owner capability is no longer active')
-      }
       const guardSql = (allowed: () => void): DatabaseTransaction => (
         new Proxy(sql, {
           apply: (target, _thisArg, args) => {
@@ -1491,7 +1488,6 @@ export async function withDatabase<T>(
         }) as DatabaseTransaction
       )
       const restrictedSql = guardSql(assertRestricted)
-      const ownerSql = guardSql(assertOwner)
       const tx = async <Result>(work: (sql: DatabaseTransaction) => Result | Promise<Result>) => {
         const savepoint = active.savepoint as unknown as <Value>(
           callback: (sql: DatabaseTransaction) => Value | Promise<Value>,
@@ -1542,37 +1538,6 @@ export async function withDatabase<T>(
           transactionClient(active) as unknown as TransactionSQL,
         )
       }
-      const ownerCapability: OwnerDatabase = {
-        create: ((target: string, values: MutationValues | Iterable<MutationValues>) => {
-          assertOwner()
-          return createInput(target, values)
-        }) as OwnerDatabase['create'],
-        delete: (entity, filter) => {
-          assertOwner()
-          return deleteEntity(entity, filter)
-        },
-        edit: (entity, filter, changes) => {
-          assertOwner()
-          return editEntity(entity, filter, changes)
-        },
-        query: <Result = Record<string, unknown>>(entity: string, queryOptions: QueryOptions) => {
-          assertOwner()
-          return query<Result>(entity, queryOptions)
-        },
-        get sql(): DatabaseTransaction {
-          assertOwner()
-          return ownerSql
-        },
-        tx: ((work: (transaction: DatabaseTransaction) => unknown) => {
-          assertOwner()
-          return tx(work)
-        }) as OwnerDatabase['tx'],
-
-        upsert: (entity, filter, values) => {
-          assertOwner()
-          return upsert(entity, filter, values)
-        },
-      }
       const context = (): DatabaseContext => {
         const captureError = async (work: (database: DatabaseContext) => Promise<unknown>) => {
           assertRestricted()
@@ -1593,6 +1558,41 @@ export async function withDatabase<T>(
           if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
           assertRestricted()
           const restoreAppRole = appRoleActive
+          let live = true
+          const assertLive = (): void => {
+            if (!live) throw new Error('Fixture owner capability is no longer active')
+          }
+          const ownerSql = guardSql(assertLive)
+          const ownerCapability: OwnerDatabase = {
+            create: ((target: string, values: MutationValues | Iterable<MutationValues>) => {
+              assertLive()
+              return createInput(target, values)
+            }) as OwnerDatabase['create'],
+            delete: (entity, filter) => {
+              assertLive()
+              return deleteEntity(entity, filter)
+            },
+            edit: (entity, filter, changes) => {
+              assertLive()
+              return editEntity(entity, filter, changes)
+            },
+            query: <Row = Record<string, unknown>>(entity: string, queryOptions: QueryOptions) => {
+              assertLive()
+              return query<Row>(entity, queryOptions)
+            },
+            get sql(): DatabaseTransaction {
+              assertLive()
+              return ownerSql
+            },
+            tx: ((innerWork: (transaction: DatabaseTransaction) => unknown) => {
+              assertLive()
+              return tx(innerWork)
+            }) as OwnerDatabase['tx'],
+            upsert: (entity, filter, values) => {
+              assertLive()
+              return upsert(entity, filter, values)
+            },
+          }
           ownerActive = true
           try {
             return await sql.savepoint(async () => {
@@ -1605,6 +1605,7 @@ export async function withDatabase<T>(
                 await sql.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
               }
             } finally {
+              live = false
               ownerActive = false
             }
           }

@@ -190,8 +190,10 @@ describe('Public database fixture isolation', () => {
     await withDatabase('public-owner-guard', viewer, async database => {
       const cachedSql = database.sql
       let escaped: OwnerDatabase | undefined
+      let escapedSql: OwnerDatabase['sql'] | undefined
       await database.asOwner(async ownerDatabase => {
         escaped = ownerDatabase
+        escapedSql = ownerDatabase.sql
         expect(() => database.sql`
           SELECT 1
         `).toThrow(/Ordinary database access/u)
@@ -206,6 +208,12 @@ describe('Public database fixture isolation', () => {
 
       expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
         .toThrow(/no longer active/u)
+      await database.asOwner(async ownerDatabase => {
+        expect(ownerDatabase).not.toBe(escaped)
+        expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
+          .toThrow(/no longer active/u)
+        expect(() => escapedSql`SELECT 1`).toThrow(/no longer active/u)
+      })
       await expect(database.asOwner(ownerDatabase => (
         ownerDatabase.sql`SELECT * FROM "MissingOwnerProof"`
       ))).rejects.toThrow()
