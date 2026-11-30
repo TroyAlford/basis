@@ -68,7 +68,10 @@ const graph = new Graph({
         { where: 'project.owner = $me' },
         adminRule,
       ],
-      [Action.Read]: Security.Public,
+      [Action.Read]: [
+        { where: 'project.owner = $me' },
+        adminRule,
+      ],
       [Action.Update]: [
         { where: 'project.owner = $me' },
         adminRule,
@@ -137,6 +140,11 @@ test('authorized relationship creation succeeds through the owner predicate', as
       expect.objectContaining({ role: 'viewer', user: member }),
       expect.objectContaining({ role: 'viewer', user: nativeMember }),
     ]))
+    expect(await database.sql<{ count: number }[]>`
+      SELECT COUNT(*)::INT AS count
+      FROM "Membership"
+      WHERE "project.id" = ${projectId}
+    `).toEqual([{ count: 2 }])
   }, {
     graph,
     setup: async ownerDatabase => seedProject(ownerDatabase, projectId, owner, [member, nativeMember]),
@@ -212,6 +220,11 @@ test('an existing delegated admin can create another membership', async () => {
       expect.objectContaining({ role: 'admin', user: admin }),
       expect.objectContaining({ role: 'viewer', user: member }),
     ]))
+    expect(await database.sql<{ count: number }[]>`
+      SELECT COUNT(*)::INT AS count
+      FROM "Membership"
+      WHERE "project.id" = ${projectId}
+    `).toEqual([{ count: 2 }])
   }, {
     graph,
     setup: async ownerDatabase => {
