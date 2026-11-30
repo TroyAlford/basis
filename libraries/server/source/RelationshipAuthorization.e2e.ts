@@ -12,7 +12,7 @@ const publicActions = {
 } as const
 
 const adminRule = {
-  where: 'project.memberLinks $contains (user.id = $me $and role = \'admin\')',
+  where: 'project.members $contains (id = $me $and memberships $contains (role = \'admin\'))',
 } as const
 
 const graph = new Graph({
@@ -34,10 +34,10 @@ const graph = new Graph({
       fields: [
         { field: 'owner', target: 'User', type: 'Entity' },
         {
-          field: 'memberLinks',
-          target: 'Membership',
+          field: 'members',
+          target: 'User',
           type: 'Collection',
-          via: 'Membership[project = @]',
+          via: 'Membership[project = @].user',
         },
       ],
       name: 'Project',
@@ -46,7 +46,7 @@ const graph = new Graph({
         [Action.Delete]: { where: 'owner = $me' },
         [Action.Read]: [
           { where: 'owner = $me' },
-          { where: 'memberLinks $contains (user.id = $me)' },
+          { where: 'members $contains (id = $me)' },
         ],
         [Action.Update]: { where: 'owner = $me' },
       },
@@ -82,10 +82,10 @@ const graph = new Graph({
 
 interface ProjectRow {
   readonly id: string,
-  readonly memberLinks: {
+  readonly members: {
     readonly $matched: number,
     readonly $total: number,
-    readonly items: readonly { readonly role: string, readonly user: string }[],
+    readonly items: readonly { readonly id: string }[],
   },
 }
 
@@ -133,12 +133,12 @@ test('authorized relationship creation succeeds through the owner predicate', as
       )
     })
     const [project] = await database.query<ProjectRow>('Project', {
-      fields: ['id', 'memberLinks.role', 'memberLinks.user'],
+      fields: ['id', 'members.id'],
       where: { id: projectId },
     })
-    expect(project?.memberLinks.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'viewer', user: member }),
-      expect.objectContaining({ role: 'viewer', user: nativeMember }),
+    expect(project?.members.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: member }),
+      expect.objectContaining({ id: nativeMember }),
     ]))
     expect(await database.sql<{ count: number }[]>`
       SELECT COUNT(*)::INT AS count
@@ -213,12 +213,12 @@ test('an existing delegated admin can create another membership', async () => {
       user: member,
     })).toMatchObject({ project: projectId, role: 'viewer', user: member })
     const [project] = await database.query<ProjectRow>('Project', {
-      fields: ['id', 'memberLinks.role', 'memberLinks.user'],
+      fields: ['id', 'members.id'],
       where: { id: projectId },
     })
-    expect(project?.memberLinks.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'admin', user: admin }),
-      expect.objectContaining({ role: 'viewer', user: member }),
+    expect(project?.members.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: admin }),
+      expect.objectContaining({ id: member }),
     ]))
     expect(await database.sql<{ count: number }[]>`
       SELECT COUNT(*)::INT AS count
