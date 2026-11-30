@@ -416,7 +416,7 @@ await parent.members.add({
 })
 ```
 
-The relationship target entity is created when the supplied value contains target fields and no related endpoint identity. Relationship-owned attributes are ordinary fields on the relationship record, so the caller does not need to know the storage mechanism.
+Relationship-backed addition requires the applicable remote endpoint as an identity or compatible persisted record. It creates the relationship record only; it does not implicitly create a target entity from otherwise unknown fields. Relationship-owned attributes are ordinary fields on the relationship record, so the caller does not need to know the storage mechanism.
 
 ```ts
 await parent.children.add(a, b, c)
