@@ -9,7 +9,7 @@ import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { currentActor, runAsActor } from '../source/ActorContext'
-import type { Database, DatabaseTransaction, QueryOptions } from '../source/Database'
+import type { Database, DatabaseTransaction, OwnerDatabase, QueryOptions } from '../source/Database'
 import { queryEntity, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
@@ -515,8 +515,8 @@ export interface DatabaseTestOptions {
 
 /** The one shared-fixture transaction context. */
 export interface DatabaseContext {
-  /** Switch to the owner role for explicit DDL, owner SQL, or commit proofs. */
-  asOwner: <T>(work: (database: DatabaseContext) => Promise<T>) => Promise<T>,
+  /** Run work with explicit owner privileges inside the fixture transaction. */
+  asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Run one expected-failure savepoint unit. */
   captureError: (work: (database: DatabaseContext) => Promise<unknown>) => Promise<unknown>,
   /** Run one Graph-native mutation; validation runs before the savepoint releases. */
@@ -581,8 +581,8 @@ class OwnerDatabaseContext implements DatabaseContext {
     return (this.#transaction ?? this.connection) as unknown as DatabaseTransaction
   }
 
-  asOwner<T>(work: (database: DatabaseContext) => Promise<T>): Promise<T> {
-    return work(this)
+  asOwner<T>(work: (database: OwnerDatabase) => Promise<T>): Promise<T> {
+    return work(this as unknown as OwnerDatabase)
   }
 
   /** Begin the outer owner test transaction. */
@@ -757,7 +757,7 @@ function guardedPool(pool: BunSQL): BunSQL {
 }
 
 /** The test-owned pool connected to the one seeded database container. */
-class FixtureDatabase implements Database {
+class FixtureDatabase implements Omit<Database, 'asOwner'> {
   #closed = false
   #closing: Promise<void> | null = null
   #entities: EntityDefinitions
@@ -916,7 +916,7 @@ class FixtureDatabase implements Database {
 /** A started in-process database fixture. */
 export interface DatabaseFixture {
   /** The pooled test database connected to the one seeded container. */
-  readonly database: Database,
+  readonly database: Omit<Database, 'asOwner'>,
   /** Entity definitions attached to the shared database. */
   readonly entities: EntityDefinitions,
   /** Fixture schema installed once by this fixture. */
@@ -1232,7 +1232,7 @@ const ensuredApplicationRoles = new Map<string, Promise<void>>()
  * @returns A promise that settles once the role is ready.
  */
 function ensureApplicationRole(
-  database: Database,
+  database: Omit<Database, 'asOwner'>,
   roleName = FIXTURE_APP_ROLE,
 ): Promise<void> {
   let pending = ensuredApplicationRoles.get(roleName)
@@ -1249,7 +1249,7 @@ function ensureApplicationRole(
  * @param database - Connected fixture pool.
  * @param roleName - Application role to create or normalize.
  */
-async function createApplicationRole(database: Database, roleName: string): Promise<void> {
+async function createApplicationRole(database: Omit<Database, 'asOwner'>, roleName: string): Promise<void> {
   const role = quoteIdentifier(roleName)
   await database.sql.unsafe(`
     DO $$
@@ -1463,28 +1463,84 @@ export async function withDatabase<T>(
       let currentEntities = entities
       let currentSchema = schema
       let active = sql as DatabaseTransaction
-      const context = (): DatabaseContext => {
-        const tx = async <Result>(work: (sql: DatabaseTransaction) => Result | Promise<Result>) => {
-          const savepoint = active.savepoint as unknown as <Value>(
-            callback: (sql: DatabaseTransaction) => Value | Promise<Value>,
-          ) => Promise<Value>
-          return savepoint(async savepointSql => {
-            const lifecycle = new MutationLifecycle()
-            try {
-              const transaction = transactionWithMutations(
-                currentEntities,
-                transactionClient(savepointSql),
-                lifecycle,
-              )
-              const result = await work(transaction)
-              await validateTransactionState(currentEntities, transactionClient(savepointSql))
-              return result
-            } finally {
-              lifecycle.close()
-            }
-          })
+      let appRoleActive = false
+      let ownerActive = false
+      const assertRestricted = (): void => {
+        if (ownerActive) {
+          throw new Error('Ordinary database access is unavailable during fixture owner elevation')
         }
+      }
+      const guardSql = (allowed: () => void): DatabaseTransaction => (
+        new Proxy(sql, {
+          apply: (target, _thisArg, args) => {
+            allowed()
+            return Reflect.apply(target, target, args)
+          },
+          get: (target, property, receiver) => {
+            allowed()
+            const value = Reflect.get(target, property, receiver)
+            if (typeof value !== 'function') return value
+            return (...args: unknown[]) => {
+              allowed()
+              return Reflect.apply(value, target, args)
+            }
+          },
+        }) as DatabaseTransaction
+      )
+      const restrictedSql = guardSql(assertRestricted)
+      const tx = async <Result>(work: (sql: DatabaseTransaction) => Result | Promise<Result>) => {
+        const savepoint = active.savepoint as unknown as <Value>(
+          callback: (sql: DatabaseTransaction) => Value | Promise<Value>,
+        ) => Promise<Value>
+        return savepoint(async savepointSql => {
+          const lifecycle = new MutationLifecycle()
+          try {
+            const transaction = transactionWithMutations(
+              currentEntities,
+              transactionClient(savepointSql),
+              lifecycle,
+            )
+            const result = await work(transaction)
+            await validateTransactionState(currentEntities, transactionClient(savepointSql))
+            return result
+          } finally {
+            lifecycle.close()
+          }
+        })
+      }
+      const createInput = (target: string, values: MutationValues | Iterable<MutationValues>) => (
+        tx(savepoint => savepoint.create(target, values as MutationValues))
+      ) as Promise<MutationRecord | CreateResult>
+      const deleteEntity = ((entity: string, filter: MutationFilter) => (
+        tx(savepoint => savepoint.delete(entity, filter))
+      )) as Database['delete']
+      const editEntity = ((entity: string, filter: MutationFilter, changes: MutationValues) => (
+        tx(savepoint => savepoint.edit(entity, filter, changes))
+      )) as Database['edit']
+      const query = <Result = Record<string, unknown>>(
+        entity: string,
+        queryOptions: QueryOptions,
+      ): Promise<Result[]> => queryEntity<Result>(sql, currentEntities, entity, queryOptions)
+      const upsert = ((entity: string, filter: MutationFilter, values: MutationValues) => (
+        tx(savepoint => savepoint.upsert(entity, filter, values))
+      )) as Database['upsert']
+      const use = async (nextEntities: EntityDefinitions): Promise<void> => {
+        const nextSchema = await fixture.schemaFor(nextEntities)
+        if (nextSchema !== currentSchema) {
+          await sql.unsafe(
+            `set local search_path to ${quoteIdentifier(nextSchema)}, public, basis, pg_temp`,
+          ).simple()
+          currentSchema = nextSchema
+        }
+        currentEntities = nextEntities
+        active = transactionWithMutations(
+          currentEntities,
+          transactionClient(active) as unknown as TransactionSQL,
+        )
+      }
+      const context = (): DatabaseContext => {
         const captureError = async (work: (database: DatabaseContext) => Promise<unknown>) => {
+          assertRestricted()
           let failure: unknown
           try {
             await tx(async () => {
@@ -1497,61 +1553,105 @@ export async function withDatabase<T>(
           return failure
         }
         const asOwner = async <Result>(
-          work: (database: DatabaseContext) => Promise<Result>,
+          work: (database: OwnerDatabase) => Promise<Result>,
         ): Promise<Result> => {
-          const connection = await fixture.database.sql.reserve()
+          if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
+          assertRestricted()
+          const restoreAppRole = appRoleActive
+          let live = true
+          const assertLive = (): void => {
+            if (!live) throw new Error('Fixture owner capability is no longer active')
+          }
+          const ownerSql = guardSql(assertLive)
+          const ownerCapability: OwnerDatabase = {
+            create: ((target: string, values: MutationValues | Iterable<MutationValues>) => {
+              assertLive()
+              return createInput(target, values)
+            }) as OwnerDatabase['create'],
+            delete: (entity, filter) => {
+              assertLive()
+              return deleteEntity(entity, filter)
+            },
+            edit: (entity, filter, changes) => {
+              assertLive()
+              return editEntity(entity, filter, changes)
+            },
+            query: <Row = Record<string, unknown>>(entity: string, queryOptions: QueryOptions) => {
+              assertLive()
+              return query<Row>(entity, queryOptions)
+            },
+            get sql(): DatabaseTransaction {
+              assertLive()
+              return ownerSql
+            },
+            tx: ((innerWork: (transaction: DatabaseTransaction) => unknown) => {
+              assertLive()
+              return tx(innerWork)
+            }) as OwnerDatabase['tx'],
+            upsert: (entity, filter, values) => {
+              assertLive()
+              return upsert(entity, filter, values)
+            },
+          }
+          ownerActive = true
           try {
-            await connection.unsafe('reset role').simple()
-            await connection.unsafe(
-              `set search_path to ${quoteIdentifier(currentSchema)}, public, basis, pg_temp`,
-            ).simple()
-            return await work(new OwnerDatabaseContext(
-              connection,
-              currentSchema,
-              currentEntities,
-              nextEntities => fixture.schemaFor(nextEntities),
-            ))
+            return await sql.savepoint(async () => {
+              await sql.unsafe('reset role').simple()
+              return await work(ownerCapability)
+            })
           } finally {
-            await connection.unsafe('rollback').simple().catch(() => undefined)
-            await connection.unsafe('reset all').simple().catch(() => undefined)
-            connection.release()
+            try {
+              if (restoreAppRole) {
+                await sql.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+              }
+            } finally {
+              live = false
+              ownerActive = false
+            }
           }
-        }
-        const use = async (nextEntities: EntityDefinitions): Promise<void> => {
-          const nextSchema = await fixture.schemaFor(nextEntities)
-          if (nextSchema !== currentSchema) {
-            await sql.unsafe(
-              `set local search_path to ${quoteIdentifier(nextSchema)}, public, basis, pg_temp`,
-            ).simple()
-            currentSchema = nextSchema
-          }
-          currentEntities = nextEntities
-          active = transactionWithMutations(
-            currentEntities,
-            transactionClient(active) as unknown as TransactionSQL,
-          )
         }
         return {
           asOwner,
           captureError,
-          create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
-            tx(savepoint => savepoint.create(target, values as MutationValues))
-          )) as Database['create'],
-          delete: (entity, filter) => tx(savepoint => savepoint.delete(entity, filter)),
-          edit: (entity, filter, changes) => tx(savepoint => savepoint.edit(entity, filter, changes)),
+          create: ((target: string, values: MutationValues | Iterable<MutationValues>) => {
+            assertRestricted()
+            return createInput(target, values)
+          }) as Database['create'],
+          delete: (entity, filter) => {
+            assertRestricted()
+            return deleteEntity(entity, filter)
+          },
+          edit: (entity, filter, changes) => {
+            assertRestricted()
+            return editEntity(entity, filter, changes)
+          },
           entities: currentEntities,
-          query: <Result = Record<string, unknown>>(entity: string, queryOptions: QueryOptions) => (
-            queryEntity<Result>(sql, currentEntities, entity, queryOptions)
-          ),
+          query: <Result = Record<string, unknown>>(entity: string, queryOptions: QueryOptions) => {
+            assertRestricted()
+            return query<Result>(entity, queryOptions)
+          },
           schema: currentSchema,
-          sql,
-          tx,
-          upsert: (entity, filter, values) => tx(savepoint => savepoint.upsert(entity, filter, values)),
-          use,
+          get sql(): DatabaseTransaction {
+            assertRestricted()
+            return restrictedSql
+          },
+          tx: <Result>(work: (transaction: DatabaseTransaction) => Result | Promise<Result>) => {
+            assertRestricted()
+            return tx(work)
+          },
+          upsert: (entity, filter, values) => {
+            assertRestricted()
+            return upsert(entity, filter, values)
+          },
+          use: async (nextEntities: EntityDefinitions) => {
+            assertRestricted()
+            await use(nextEntities)
+          },
         }
       }
       await options.setup?.(context())
       await sql.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+      appRoleActive = true
       await sql`
         SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
       `
@@ -1676,7 +1776,7 @@ async function ensureSchema(
  * @param database - Connected fixture pool.
  * @returns The fixture graph schema name.
  */
-async function ensureGraphSchema(database: Database): Promise<string> {
+async function ensureGraphSchema(database: Omit<Database, 'asOwner'>): Promise<string> {
   const schema = FIXTURE_SCHEMA
   await database.tx(async sql => {
     await sql`

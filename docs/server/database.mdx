@@ -6,6 +6,20 @@ title: Database & Transactions
 
 For canonical User/Role/Grant authorization and PostgreSQL row-level security, use [Authorization & Row-Level Security](./authorization.mdx). Basis owns the managed PostgreSQL service and keeps the restricted application pool separate from the trusted administrative owner.
 
+## Explicit owner elevation
+
+Ordinary `server.db`, route `db`, `db.query`, and `db.tx` always use the restricted application role. A deliberately trusted operation may request one short-lived owner-authorized callback:
+
+```ts
+await server.db.asOwner(async owner => {
+  await owner.tx(async sql => {
+    // Application-authorized privileged work.
+  })
+})
+```
+
+Basis opens a short-lived pool with the existing owner credential, binds the same Graph entity definitions, mutation vocabulary, transaction-final validation and application actor identity to it, and closes the pool when the callback settles. `owner.tx` owns commit/rollback. The same Graph query and mutation verbs are available on both ordinary and owner capabilities; elevation changes privileges, not the vocabulary. Each callback receives a new capability, and once the pool closes, later operations through that capability fail. Use this only where the application itself is the authority boundary; do not forward it to clients or use it to bypass Graph authorization for ordinary operations.
+
 `server.database()` gives the server one owned PostgreSQL capability, exposed as `server.db`. Basis keys the database to the normalized application working directory, lets Docker allocate a loopback port, reconciles an existing app-owned service, and waits for the pool before reporting healthy. The service and its data outlive any one web-server process. Externally managed PostgreSQL is not a supported application configuration.
 
 Managed state and credentials live inside the installation under `.basis/database/`; backups are written beneath `.basis/backups/`. Basis writes a local ignore file and static serving never exposes `.basis`. Managed PostgreSQL uses `postgres:17-alpine` by default; `database({ image })` selects another pinned image for an upgrade proof or test.

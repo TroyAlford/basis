@@ -2,8 +2,8 @@ import type { Graph } from '../server/source/Graph'
 import type { DatabaseContext, DatabaseTestOptions } from '../server/testing/DatabaseFixture'
 import { withDatabase as withInternalDatabase } from '../server/testing/DatabaseFixture'
 
-/** The public database context. Privileged owner switching is internal-only. */
-export type WithDatabaseContext = Omit<DatabaseContext, 'asOwner'>
+/** The public database context, including explicit owner elevation. */
+export type WithDatabaseContext = DatabaseContext
 
 /** Public options for a consumer database test. */
 export interface WithDatabaseOptions {
@@ -23,6 +23,7 @@ type WithDatabaseCallback<T> = (database: WithDatabaseContext) => Promise<T>
  */
 function publicContext(context: DatabaseContext): WithDatabaseContext {
   return {
+    asOwner: context.asOwner,
     captureError: context.captureError,
     create: context.create,
     delete: context.delete,

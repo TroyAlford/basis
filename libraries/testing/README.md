@@ -195,3 +195,15 @@ Snapshot capture runs Chromium inside the pinned Playwright container (`mcr.micr
 `basis/testing` resolves the installed Playwright version and runs the mounted Playwright package's `run-server` inside the container, publishing it to a random localhost port. It connects once with `chromium.connect`, exposing the client's loopback so the containerised browser can reach the application server. The run-scoped container name includes the process id; the host port is random and the browser connection is process-local. Set `BASIS_SNAPSHOT_ACTIVITY_LOG` to a path to record lifecycle events; `libraries/testing/runtime.lifecycle.e2e.ts`, run through `test:runtime-lifecycle`, uses it to prove one ephemeral container start, one browser connection, and one teardown across several files and dozens of snapshots.
 
 The pre-commit hook runs the fast, deterministic checks (lint, typecheck, and build); `bun test` runs the fast lane, and `test:all` is the deliberate full acceptance run.
+
+Consumer fixtures expose the same explicit elevation boundary:
+
+```ts
+await database.asOwner(async owner => {
+  await owner.tx(async sql => {
+    // Application-authorized owner work.
+  })
+})
+```
+
+Ordinary `database.query`, mutations, and `tx` remain on the restricted application role. Inside the fixture, a successful `owner.tx` commits within the test transaction so ordinary fixture access observes it; the fixture's outer rollback still removes all writes after the test. While an owner callback is active, the ordinary fixture handle fails fast, including cached raw SQL, instead of silently using owner privileges. Nested elevation is rejected, and each callback's owner capability fails after that callback scope ends. The fixture wraps the owner callback in a savepoint for role restoration: if the callback later throws after an earlier inner `owner.tx` succeeded, that outer savepoint rolls the earlier write back too, whereas runtime commits each transaction independently. This is fixture isolation behavior, not a runtime contract. These guards are fixture-only because the runtime owner pool is already connection-scoped; they prevent an application test from accidentally exercising the wrong handle.

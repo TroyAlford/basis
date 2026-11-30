@@ -201,8 +201,13 @@ export async function openAdmin(database: Database): Promise<AdminConnection> {
   return opener()
 }
 
+/** The callback-facing database capability of one explicit owner scope. */
+export type OwnerDatabase = Omit<Database, 'asOwner' | 'close' | 'closed' | 'connect'>
+
 /** A server-owned database capability. */
 export interface Database extends MutationDatabase {
+  /** Run work through a short-lived owner-authorized connection. */
+  asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T>,
   /** Closes the database pool and releases its resources. */
   close(): Promise<void>,
   /** Whether the pool has been closed. */
@@ -274,7 +279,7 @@ export interface Database extends MutationDatabase {
  *
  * Instances are owned by the server; callers reach them through `server.db`.
  */
-class PostgresDatabase implements Database {
+class PostgresDatabase implements OwnerDatabase {
   #closed = false
   #closing: Promise<void> | null = null
   #entities: EntityDefinitions | undefined
@@ -577,6 +582,16 @@ export class NullDatabase implements Database {
 
   /**
    * Rejects because no database is configured.
+   * @param work - Owner connection work.
+   * @returns A rejected promise naming the missing configuration.
+   */
+  asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
+    void work
+    return Promise.reject(new Error('No database is configured for this server'))
+  }
+
+  /**
+   * Rejects because no database is configured.
    * @param target - Entity or relationship name; unused without a database.
    * @param values - Mutation values; unused without a database.
    * @returns A rejected promise naming the missing configuration.
@@ -671,6 +686,7 @@ class ManagedDatabase implements Database {
   #authorization: boolean
   #database: PostgresDatabase | null = null
   #entities: EntityDefinitions | undefined
+  #ownerUrl: string | null = null
   #service: ManagedPostgresService
 
   /**
@@ -804,9 +820,28 @@ class ManagedDatabase implements Database {
     return this.#closing
   }
 
+  /**
+   * Run work through a short-lived owner-authorized connection.
+   * @param work - Owner connection work.
+   * @returns The callback result.
+   */
+  async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
+    if (!this.#database || this.#ownerUrl === null) {
+      throw new Error('Managed database is not connected')
+    }
+    const owner = new PostgresDatabase(this.#ownerUrl, this.#entities)
+    try {
+      await owner.connect()
+      return await work(owner)
+    } finally {
+      await owner.close()
+    }
+  }
+
   /** Reconciles the service, discovers its port, and connects the pool. */
   async #start(): Promise<void> {
     const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization)
+    this.#ownerUrl = ownerUrl
     ADMIN_CONNECTIONS.set(this, async () => {
       const pool = new PostgresDatabase(ownerUrl)
       await pool.connect()

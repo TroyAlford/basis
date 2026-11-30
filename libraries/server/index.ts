@@ -70,6 +70,7 @@ export { NullDatabase } from './source/Database'
 export type {
   Database,
   DatabaseOptions,
+  OwnerDatabase,
   DatabaseTransaction,
   QueryOptions,
 } from './source/Database'
