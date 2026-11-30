@@ -198,6 +198,8 @@ describe('Public database fixture isolation', () => {
         expect(() => cachedSql`SELECT 1`).toThrow(/Ordinary database access/u)
         expect(() => database.query('OwnerProof', { fields: ['id'] }))
           .toThrow(/Ordinary database access/u)
+        expect(() => database.create('OwnerProof', { id: randomUUID(), name: 'ordinary' }))
+          .toThrow(/Ordinary database access/u)
         await expect(database.asOwner(async () => undefined))
           .rejects.toThrow(/Nested fixture owner elevation/u)
       })
