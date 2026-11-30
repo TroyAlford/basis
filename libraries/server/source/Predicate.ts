@@ -69,6 +69,15 @@ export const ACTOR_FIELD: ScalarFieldDefinition = Object.freeze({
   type: 'ID' as FieldType.ID,
 })
 
+/** Canonical field suffix for transaction-local entity insertion provenance. */
+export const INSERTED_FIELD_NAME = '$inserted'
+
+/** The synthetic boolean field used by insertion-provenance predicates. */
+export const INSERTED_FIELD: ScalarFieldDefinition = Object.freeze({
+  name: INSERTED_FIELD_NAME,
+  type: 'Boolean' as FieldType.Boolean,
+})
+
 /** A canonical right-hand field reference inside a comparison. */
 export interface FieldOperand {
   /** Canonical logical path to the referenced field. */

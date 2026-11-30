@@ -99,17 +99,38 @@ function writtenSubjects(sql: object): ReadonlyMap<string, ReadonlyMap<string, W
 }
 
 /**
+ * Record one entity or relationship and every entity endpoint it touches.
+ * @param options - Canonical definitions and transaction client.
+ * @param identity - Written entity or relationship identity.
+ * @param state - Final operation on the identity.
+ */
+function recordIdentity(
+  options: MutationOptions,
+  identity: RecordIdentity,
+  state: SubjectState = 'written',
+): void {
+  recordSubject(options.sql, identity, state)
+  const relationship = options.entities.relationship(identity.target)
+  if (!relationship) return
+  for (const [index, endpoint] of relationship.between.entries()) {
+    const key = identity.keys[index]
+    if (key === undefined) continue
+    recordSubject(options.sql, { keys: [key], target: endpoint.target })
+  }
+}
+
+/**
  * Record an edit's explicit identity transitions.
- * @param sql - Transaction-scoped SQL client.
+ * @param options - Canonical definitions and transaction client.
  * @param transitions - Written before/after identity pairs.
  */
 function recordTransition(
-  sql: object,
+  options: MutationOptions,
   transitions: readonly IdentityTransition[],
 ): void {
   for (const { after, before } of transitions) {
-    if (identityKey(before) !== identityKey(after)) recordSubject(sql, before, 'deleted')
-    recordSubject(sql, after)
+    if (identityKey(before) !== identityKey(after)) recordIdentity(options, before, 'deleted')
+    recordIdentity(options, after)
   }
 }
 
@@ -547,7 +568,7 @@ async function createTarget(
     if (item === undefined) return { created: 0 }
     return { item, record: await readTarget(options, item.identity) }
   })
-  for (const item of prepared) recordSubject(options.sql, item.identity)
+  for (const item of prepared) recordIdentity(options, item.identity)
   return 'record' in result ? result.record : result
 }
 
@@ -626,7 +647,7 @@ async function editTarget(
       transitions,
     }
   })
-  recordTransition(options.sql, outcome.transitions)
+  recordTransition(options, outcome.transitions)
   if ('records' in outcome) return { edited: outcome.transitions.length, records: outcome.records }
   if (outcome.transitions.length !== 1) return { edited: outcome.transitions.length }
   if (!outcome.record) throw new MutationError('infrastructure', 'Edit record was not materialized')
@@ -674,7 +695,7 @@ async function removeTarget(
     return { deleted, snapshots }
   })
   for (const transition of outcome.deleted) {
-    recordSubject(options.sql, transition.before, 'deleted')
+    recordIdentity(options, transition.before, 'deleted')
   }
   if (!collect) return { deleted: outcome.deleted.length }
   const snapshotByKey = new Map(matches.map((match, index) => (
@@ -751,7 +772,7 @@ async function upsertTarget(
     return { mutable, record: await readTarget(options, match), transitions }
   })
   if ('create' in outcome) return createUpsertTarget(options, target, filter, values)
-  recordTransition(options.sql, outcome.transitions)
+  recordTransition(options, outcome.transitions)
   return { created: 0, edited: 1, record: outcome.record }
 }
 
@@ -781,7 +802,7 @@ async function createUpsertTarget(
     }
     return { item: prepared, record: await readTarget(options, prepared.identity) }
   })
-  recordSubject(options.sql, result.item.identity)
+  recordIdentity(options, result.item.identity)
   return { created: 1, edited: 0, record: result.record }
 }
 
@@ -1161,19 +1182,58 @@ async function deleteTarget(
   }
   const deleted: IdentityTransition[] = []
   for (const [leaf, identities] of groupByIdentity(matches)) {
+    const ids = identities.map(identity => identity.keys[0] as string)
+    await recordCascadedRelationships(options, leaf, ids)
     const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
-    const deletedIds = await deleteChain(
-      options.sql,
-      leaf,
-      ancestry,
-      identities.map(identity => identity.keys[0] as string),
-    )
+    const deletedIds = await deleteChain(options.sql, leaf, ancestry, ids)
     for (const id of deletedIds) {
       const identity = { keys: [id], target: leaf }
       deleted.push({ after: identity, before: identity })
     }
   }
   return deleted
+}
+
+/**
+ * Record relationship rows removed by authored parent-delete cascades.
+ * @param options - Canonical definitions and transaction client.
+ * @param leaf - Concrete entity table being deleted.
+ * @param ids - Entity identities being deleted.
+ */
+async function recordCascadedRelationships(
+  options: MutationOptions,
+  leaf: string,
+  ids: readonly string[],
+): Promise<void> {
+  if (ids.length === 0) return
+  const ancestry = new Set(options.entities.ancestry(leaf))
+  const seen = new Set<string>()
+  for (const relationship of options.entities.relationships) {
+    const endpoint = relationship.between.find(candidate => (
+      candidate.onDelete === 'Cascade' && ancestry.has(candidate.target)
+    ))
+    if (endpoint === undefined || seen.has(relationship.name)) continue
+    seen.add(relationship.name)
+    const columns = relationship.between.map(candidate => (
+      `${quote(`${candidate.field}.id`)} AS ${quote(candidate.field)}`
+    ))
+    const bindings: unknown[] = [...ids]
+    const placeholders = ids.map((_id, index) => `$${index + 1}`)
+    const rows = await execute(options.sql, {
+      sql: `SELECT ${columns.join(', ')} FROM ${quote(relationship.name)} ` +
+        `WHERE ${quote(`${endpoint.field}.id`)} IN (${placeholders.join(', ')})`,
+      values: bindings,
+    })
+    for (const row of rows) {
+      const endpoints = relationship.between.map(candidate => String(row[candidate.field]))
+      recordSubject(options.sql, { keys: endpoints, target: relationship.name }, 'deleted')
+      for (const [index, candidate] of relationship.between.entries()) {
+        const key = endpoints[index]
+        if (key === undefined) continue
+        recordSubject(options.sql, { keys: [key], target: candidate.target })
+      }
+    }
+  }
 }
 
 /**

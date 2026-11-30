@@ -135,6 +135,17 @@ export const QueryLexer = {
           index += 3
           continue
         }
+        if (source.startsWith('$inserted', index) && !IDENTIFIER_PART.test(source[index + 9] ?? '')) {
+          tokens.push({
+            end: index + 9,
+            raw: '$inserted',
+            start: index,
+            type: TokenType.Field,
+            value: '$inserted',
+          })
+          index += 9
+          continue
+        }
         const token = operatorToken(source, index, diagnostics)
         tokens.push(token)
         index = token.end
@@ -465,7 +476,7 @@ function fieldToken(source: string, start: number, diagnostics: QueryDiagnostic[
       continue
     }
     if (source[end] !== '.') break
-    const special = ['$total', '$matched'].find(candidate => (
+    const special = ['$total', '$matched', '$inserted'].find(candidate => (
       source.startsWith(candidate, end + 1)
       && !IDENTIFIER_PART.test(source[end + 1 + candidate.length] ?? '')
     ))

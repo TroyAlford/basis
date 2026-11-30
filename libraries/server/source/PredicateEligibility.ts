@@ -4,7 +4,7 @@ import { Operator } from './Operator'
 import type { ConcreteEligibility } from './PathResolution'
 import { resolvePredicatePath } from './PathResolution'
 import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
-import { isFieldOperand, Predicate } from './Predicate'
+import { INSERTED_FIELD_NAME, isFieldOperand, Predicate } from './Predicate'
 
 /** One analyzed predicate with its applicability guard and matching expression. */
 export interface AnalyzedPredicate {
@@ -288,6 +288,14 @@ function resolveEligibility(
   path: string,
 ): readonly ConcreteEligibility[] {
   if (path === '$me') return []
+  if (path === INSERTED_FIELD_NAME) return []
+  if (path.endsWith(`.${INSERTED_FIELD_NAME}`)) {
+    return resolveEligibility(
+      definitions,
+      startEntity,
+      path.slice(0, -`.${INSERTED_FIELD_NAME}`.length),
+    )
+  }
   const resolved = resolvePredicatePath(startEntity, path, { definitions })
   if ('kind' in resolved) {
     throw new Error(`Predicate path "${path}" cannot be resolved: ${resolved.kind}`)
