@@ -150,11 +150,11 @@ test('does not bootstrap ownership of an existing aggregate or for an unrelated 
     })).rejects.toThrow()
     await expect(database.tx(async sql => {
       await sql.create('GroupMembership', { group: groupId, role: 'owner', user: creator })
-    })).rejects.toThrow(/authorization|constraint/u)
+    })).rejects.toThrow(/authoriz|constraint|row-level security/u)
 
     await expect(database.tx(async sql => {
       await sql.create('GroupMembership', { group: groupId, role: 'owner', user: owner })
-    })).rejects.toThrow(/authorization|constraint/u)
+    })).rejects.toThrow(/authoriz|constraint|row-level security/u)
   }, {
     graph,
     setup: async ownerContext => {

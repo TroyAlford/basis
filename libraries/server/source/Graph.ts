@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
-import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, QueryFieldDefinition } from './EntityDefinitions'
+import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, QueryFieldDefinition, RelationshipDefinition } from './EntityDefinitions'
 import { Constraint, EntityDefinitions, FieldType, identityDefinition, isCanonicalUUID } from './EntityDefinitions'
 import type { AuthoredDocument, AuthoredEntity, AuthoredEnumSource, AuthoredRelationship, AuthoredSecurity } from './GraphAuthoring'
 import { Operator } from './Operator'
@@ -1339,6 +1339,7 @@ END
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param depth - Number of nested collection scopes.
+   * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
    * @returns Collection scope, or undefined when not a collection.
    */
   #collectionSqlScope(
@@ -1350,6 +1351,7 @@ END
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
     depth = 0,
+    exclusion?: RelationshipDefinition,
   ): CollectionScope | undefined {
     return this.#canonicalCollectionSqlScope(
       entity,
@@ -1360,6 +1362,7 @@ END
       allowSubqueries,
       nextPolicyFieldAlias,
       depth,
+      exclusion,
     )
   }
 
@@ -1373,6 +1376,7 @@ END
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param depth - Number of nested collection scopes.
+   * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
    * @returns Variant-aware collection scope, or undefined.
    * @throws {Error} When a canonical physical variant cannot be compiled.
    */
@@ -1385,6 +1389,7 @@ END
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
     depth: number,
+    exclusion?: RelationshipDefinition,
   ): CollectionScope | undefined {
     const resolved = resolvePredicatePath(entity, name, { definitions: this.definitions })
     if ('kind' in resolved) return undefined
@@ -1423,12 +1428,14 @@ END
         scope: this.#collectionScopeForCollection(
           terminalField,
           traversal.parentId as string,
+          parentAlias,
           depth,
           allowSubqueries,
           nextPolicyFieldAlias,
           resolved.variants.length === 1
             ? `${depth}_${name.replace(/[^A-Za-z0-9_]/gu, '_')}`
             : `${depth}_${index}_${name.replace(/[^A-Za-z0-9_]/gu, '_')}`,
+          exclusion,
         ),
       }
     })
@@ -1441,19 +1448,23 @@ END
    * Build one correlated collection scope from a resolved collection and parent identity.
    * @param collection - Collection navigation.
    * @param parentId - Identity expression of the owning occurrence.
+   * @param parentAlias - Alias of the policy row used for proposed endpoint identities.
    * @param depth - Number of nested collection scopes.
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param suffix - Unique alias suffix for this collection variant.
+   * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
    * @returns The collection scope.
    */
   #collectionScopeForCollection(
     collection: DerivedCollectionDefinition,
     parentId: string,
+    parentAlias: string,
     depth: number,
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
     suffix: string,
+    exclusion?: RelationshipDefinition,
   ): CollectionScope {
     const record = collection.persistence.kind === 'record'
     const target = this.#collectionTarget(collection)
@@ -1472,6 +1483,22 @@ END
       throw new Error(`Graph: collection "${collection.name}" has no row alias`)
     }
     const relationship = 'relationship' in collection ? collection.relationship : undefined
+    const excluded = exclusion !== undefined
+      && relationship !== undefined
+      && relationship.name === exclusion.name
+      && sql.relationshipAlias !== undefined
+    const exclusionCondition = excluded
+      ? `NOT (${exclusion.between.map(endpoint => (
+        `${quoteIdentifier(sql.relationshipAlias as string)}.` +
+        `${quoteIdentifier(`${endpoint.field}.id`)} = ` +
+        `${quoteIdentifier(parentAlias)}.${quoteIdentifier(`${endpoint.field}.id`)}`
+      )).join(' AND ')})`
+      : undefined
+    const condition = exclusionCondition === undefined
+      ? sql.condition
+      : sql.condition === ''
+        ? exclusionCondition
+        : `(${sql.condition}) AND ${exclusionCondition}`
     const resolver = this.#policyResolver(
       target,
       quoteIdentifier(rowAlias),
@@ -1537,6 +1564,7 @@ END
         true,
         nextPolicyFieldAlias,
         depth + 1,
+        exclusion,
       )
     }
     return {
@@ -1558,7 +1586,7 @@ END
         }
       },
       collection: nestedCollection,
-      condition: sql.condition,
+      condition,
       definition: target,
       expression: field => {
         const expression = expressions.get(field.name)
@@ -1590,8 +1618,9 @@ END
     if (!entity) return null
     const relationship = this.definitions.relationship(leaf)
     const virtual = relationship === undefined ? this.#virtualEntity(entity) : entity
-    const create = this.#createConditions(leaf, virtual, Action.Create)
-    const read = this.#createConditions(leaf, virtual, Action.Read)
+    const exclusion = this.definitions.relationship(leaf)
+    const create = this.#createConditions(leaf, virtual, Action.Create, exclusion)
+    const read = this.#createConditions(leaf, virtual, Action.Read, exclusion)
     if (create.length === 0 || read.length === 0) return null
     const name = this.#createHelperName(leaf)
     const qualified = this.#qualified(name)
@@ -1663,7 +1692,12 @@ END
     }
   }
 
-  #createConditions(leaf: string, virtual: EntityDefinition, action: Action): string[] {
+  #createConditions(
+    leaf: string,
+    virtual: EntityDefinition,
+    action: Action,
+    exclusion?: RelationshipDefinition,
+  ): string[] {
     const targets = new Set(this.#ancestry(leaf))
     const conditions: { predicate: string, role: string }[] = []
     for (const grant of this.grants) {
@@ -1672,7 +1706,7 @@ END
         || (MANAGED_ENTITIES.has(leaf) && grant.action === Action.Manage)
       if (!actionMatches) continue
       const predicate = grant.predicate
-        ? this.#compileDirectPredicate(grant, '__row', leaf, true, virtual)
+        ? this.#compileDirectPredicate(grant, '__row', leaf, true, virtual, exclusion)
         : 'TRUE'
       conditions.push({ predicate, role: roleCondition(grant.role, this.#schema) })
     }
@@ -1923,6 +1957,7 @@ END
     table: string,
     allowSubqueries: boolean,
     entityOverride?: EntityDefinition,
+    exclusion?: RelationshipDefinition,
   ): string {
     const entity = entityOverride ??
       (grant.target === 'Entity' ? identityDefinition() : this.#policyEntity(grant.target))
@@ -1959,7 +1994,17 @@ END
           return undefined
         }
       },
-      collection: name => this.#collectionSqlScope(entity, name, alias, alias, rootAlias, allowSubqueries, nextAlias),
+      collection: name => this.#collectionSqlScope(
+        entity,
+        name,
+        alias,
+        alias,
+        rootAlias,
+        allowSubqueries,
+        nextAlias,
+        0,
+        exclusion,
+      ),
       definition: entity,
       expression: value => {
         const expression = expressions.get(value.name)
