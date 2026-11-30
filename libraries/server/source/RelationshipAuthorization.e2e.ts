@@ -12,7 +12,11 @@ const publicActions = {
 } as const
 
 const adminRule = {
-  where: 'project.members $contains (id = $me $and memberships $contains (role = \'admin\'))',
+  where: 'project.members $contains (' +
+    'id = $me ' +
+    "$and membership.role = 'admin' " +
+    "$and memberships $contains (role = 'admin')" +
+    ')',
 } as const
 
 const graph = new Graph({
@@ -180,7 +184,16 @@ test('an unauthorized relationship creation leaves no persisted change', async (
   const owner = randomUUID()
   const stranger = randomUUID()
   const projectId = randomUUID()
+  const otherProjectId = randomUUID()
   await withDatabase('relationship-stranger-create', stranger, async database => {
+    expect(await database.query('Project', {
+      fields: ['id'],
+      where: { id: projectId },
+    })).toEqual([])
+    expect(await database.query('Project', {
+      fields: ['id'],
+      where: { id: otherProjectId },
+    })).toEqual([{ id: otherProjectId }])
     await expect(database.tx(async sql => {
       await sql.create('Membership', { project: projectId, role: 'viewer', user: stranger })
     })).rejects.toThrow(/authoriz|row-level security/u)
@@ -190,14 +203,28 @@ test('an unauthorized relationship creation leaves no persisted change', async (
         [projectId, stranger, 'viewer'],
       )
     })).rejects.toThrow(/authoriz|row-level security/u)
-    expect(await database.sql<{ count: number }[]>`
-      SELECT COUNT(*)::INT AS count
-      FROM "Membership"
-      WHERE "project.id" = ${projectId}
-    `).toEqual([{ count: 0 }])
+    expect(await database.asOwner(async ownerDatabase => (
+      ownerDatabase.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS count
+        FROM "Membership"
+        WHERE "project.id" = ${projectId}
+      `
+    ))).toEqual([{ count: 0 }])
   }, {
     graph,
-    setup: async ownerDatabase => seedProject(ownerDatabase, projectId, owner, [stranger]),
+    setup: async ownerDatabase => {
+      await seedProject(ownerDatabase, projectId, owner, [stranger])
+      await ownerDatabase.create('Project', {
+        id: otherProjectId,
+        name: 'Other Project',
+        owner,
+      })
+      await ownerDatabase.create('Membership', {
+        project: otherProjectId,
+        role: 'admin',
+        user: stranger,
+      })
+    },
   })
 })
 
