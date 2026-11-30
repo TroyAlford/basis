@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
-import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, QueryFieldDefinition } from './EntityDefinitions'
+import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, QueryFieldDefinition, RelationshipDefinition } from './EntityDefinitions'
 import { Constraint, EntityDefinitions, FieldType, identityDefinition, isCanonicalUUID } from './EntityDefinitions'
 import type { AuthoredDocument, AuthoredEntity, AuthoredEnumSource, AuthoredRelationship, AuthoredSecurity } from './GraphAuthoring'
 import { Operator } from './Operator'
@@ -1090,6 +1090,8 @@ export class Graph {
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param depth - Number of nested collection scopes.
+   * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
+   * @param exclusionAlias - Original proposed-row alias whose endpoint tuple is excluded.
    * @returns Collection scope, or undefined when not a collection.
    */
   #collectionSqlScope(
@@ -1101,6 +1103,8 @@ export class Graph {
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
     depth = 0,
+    exclusion?: RelationshipDefinition,
+    exclusionAlias?: string,
   ): CollectionScope | undefined {
     return this.#canonicalCollectionSqlScope(
       entity,
@@ -1111,6 +1115,8 @@ export class Graph {
       allowSubqueries,
       nextPolicyFieldAlias,
       depth,
+      exclusion,
+      exclusionAlias,
     )
   }
 
@@ -1124,6 +1130,8 @@ export class Graph {
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param depth - Number of nested collection scopes.
+   * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
+   * @param exclusionAlias - Original proposed-row alias whose endpoint tuple is excluded.
    * @returns Variant-aware collection scope, or undefined.
    * @throws {Error} When a canonical physical variant cannot be compiled.
    */
@@ -1136,13 +1144,26 @@ export class Graph {
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
     depth: number,
+    exclusion?: RelationshipDefinition,
+    exclusionAlias?: string,
   ): CollectionScope | undefined {
     const resolved = resolvePredicatePath(entity, name, { definitions: this.definitions })
     if ('kind' in resolved) return undefined
     const terminal = resolved.terminal
     if (!('kind' in terminal)) return undefined
+    const prefix = name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : ''
+    const parentId = prefix === ''
+      ? `${parentAlias}.${quoteIdentifier('id')}`
+      : this.#canonicalPolicyExpression(
+        entity,
+        prefix,
+        baseAlias,
+        rootAlias,
+        allowSubqueries,
+        nextPolicyFieldAlias,
+        parentAlias,
+      ).expression
     const scopes = resolved.variants.map((variant, index) => {
-      const parentId = `${parentAlias}.${quoteIdentifier('id')}`
       const traversal = this.#canonicalPolicyTraversal(
         entity,
         name,
@@ -1169,6 +1190,8 @@ export class Graph {
           resolved.variants.length === 1
             ? `${depth}_${name.replace(/[^A-Za-z0-9_]/gu, '_')}`
             : `${depth}_${index}_${name.replace(/[^A-Za-z0-9_]/gu, '_')}`,
+          exclusion,
+          exclusionAlias,
         ),
       }
     })
@@ -1185,6 +1208,8 @@ export class Graph {
    * @param allowSubqueries - Whether inherited fields may use correlated subqueries.
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param suffix - Unique alias suffix for this collection variant.
+   * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
+   * @param exclusionAlias - Original proposed-row alias whose endpoint tuple is excluded.
    * @returns The collection scope.
    */
   #collectionScopeForCollection(
@@ -1194,6 +1219,8 @@ export class Graph {
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
     suffix: string,
+    exclusion?: RelationshipDefinition,
+    exclusionAlias?: string,
   ): CollectionScope {
     const record = collection.persistence.kind === 'record'
     const target = this.#collectionTarget(collection)
@@ -1212,6 +1239,23 @@ export class Graph {
       throw new Error(`Graph: collection "${collection.name}" has no row alias`)
     }
     const relationship = 'relationship' in collection ? collection.relationship : undefined
+    const excluded = exclusion !== undefined
+      && exclusionAlias !== undefined
+      && relationship !== undefined
+      && relationship.name === exclusion.name
+      && sql.relationshipAlias !== undefined
+    const exclusionCondition = excluded
+      ? `NOT (${exclusion.between.map(endpoint => (
+        `${quoteIdentifier(sql.relationshipAlias as string)}.` +
+        `${quoteIdentifier(`${endpoint.field}.id`)} = ` +
+        `${quoteIdentifier(exclusionAlias as string)}.${quoteIdentifier(`${endpoint.field}.id`)}`
+      )).join(' AND ')})`
+      : undefined
+    const condition = exclusionCondition === undefined
+      ? sql.condition
+      : sql.condition === ''
+        ? exclusionCondition
+        : `(${sql.condition}) AND ${exclusionCondition}`
     const resolver = this.#policyResolver(
       target,
       quoteIdentifier(rowAlias),
@@ -1277,6 +1321,8 @@ export class Graph {
         true,
         nextPolicyFieldAlias,
         depth + 1,
+        exclusion,
+        exclusionAlias,
       )
     }
     return {
@@ -1298,7 +1344,7 @@ export class Graph {
         }
       },
       collection: nestedCollection,
-      condition: sql.condition,
+      condition,
       definition: target,
       expression: field => {
         const expression = expressions.get(field.name)
@@ -1318,15 +1364,20 @@ export class Graph {
       const helper = this.#createHelper(leaf.name)
       if (helper) helpers.push(helper)
     }
+    for (const relationship of this.definitions.relationships) {
+      const helper = this.#createHelper(relationship.name)
+      if (helper) helpers.push(helper)
+    }
     return helpers
   }
 
   #createHelper(leaf: string): PhysicalFunction | null {
     const entity = this.#policyEntity(leaf)
     if (!entity) return null
-    const virtual = this.#virtualEntity(entity)
-    const create = this.#createConditions(leaf, virtual, Action.Create)
-    const read = this.#createConditions(leaf, virtual, Action.Read)
+    const relationship = this.definitions.relationship(leaf)
+    const virtual = relationship === undefined ? this.#virtualEntity(entity) : entity
+    const create = this.#createConditions(leaf, virtual, Action.Create, relationship)
+    const read = this.#createConditions(leaf, virtual, Action.Read, relationship)
     if (create.length === 0 || read.length === 0) return null
     const name = this.#createHelperName(leaf)
     const qualified = this.#qualified(name)
@@ -1335,7 +1386,7 @@ export class Graph {
       const key = literal(column)
       const type = this.#policyType(field)
       let value: string
-      if (field.owner !== leaf) {
+      if (relationship === undefined && field.owner !== leaf) {
         value = `(SELECT ${quoteIdentifier(column)} FROM ${quoteIdentifier(field.owner)} ` +
           `WHERE ${quoteIdentifier('id')} = root_id)`
       } else if (field.type === FieldType.Array) {
@@ -1361,11 +1412,12 @@ export class Graph {
         WHERE ((${read.join(' OR ')}) AND (${create.join(' OR ')}))
       )
     `
+    const signature = relationship === undefined ? 'root_id text, proposed jsonb' : 'proposed jsonb'
     const generated = securityDefinerFunction({
       body: body.trim(),
       qualified,
       searchPath: this.#searchPath(),
-      signature: 'root_id text, proposed jsonb',
+      signature,
     })
     return {
       body: generated.body,
@@ -1374,14 +1426,16 @@ export class Graph {
       required: [name],
       searchPath: this.#searchPath(),
       securityDefiner: true,
-      signature: 'root_id text, proposed jsonb',
+      signature,
       sql: generated.sql,
     }
   }
 
   #createPolicyExpression(leaf: string, alias: string): string | null {
     if (!this.#createHelper(leaf)) return null
-    return `${this.#qualified(this.#createHelperName(leaf))}(${alias}.${quoteIdentifier('id')}, to_jsonb(${alias}.*))`
+    const helper = this.#qualified(this.#createHelperName(leaf))
+    if (this.definitions.relationship(leaf)) return `${helper}(to_jsonb(${alias}.*))`
+    return `${helper}(${alias}.${quoteIdentifier('id')}, to_jsonb(${alias}.*))`
   }
 
   #createHelperName(leaf: string): string {
@@ -1395,7 +1449,12 @@ export class Graph {
     }
   }
 
-  #createConditions(leaf: string, virtual: EntityDefinition, action: Action): string[] {
+  #createConditions(
+    leaf: string,
+    virtual: EntityDefinition,
+    action: Action,
+    exclusion?: RelationshipDefinition,
+  ): string[] {
     const targets = new Set(this.#ancestry(leaf))
     const conditions: { predicate: string, role: string }[] = []
     for (const grant of this.grants) {
@@ -1404,7 +1463,7 @@ export class Graph {
         || (MANAGED_ENTITIES.has(leaf) && grant.action === Action.Manage)
       if (!actionMatches) continue
       const predicate = grant.predicate
-        ? this.#compileDirectPredicate(grant, '__row', leaf, true, virtual)
+        ? this.#compileDirectPredicate(grant, '__row', leaf, true, virtual, exclusion)
         : 'TRUE'
       conditions.push({ predicate, role: roleCondition(grant.role, this.#schema) })
     }
@@ -1512,6 +1571,7 @@ export class Graph {
   }
 
   #relationshipExpression(target: string, action: Action, alias: string): string | null {
+    if (action === Action.Create) return this.#createPolicyExpression(target, alias)
     return this.#grantExpression(target, action, alias, false, target)
   }
 
@@ -1654,6 +1714,7 @@ export class Graph {
     table: string,
     allowSubqueries: boolean,
     entityOverride?: EntityDefinition,
+    exclusion?: RelationshipDefinition,
   ): string {
     const entity = entityOverride ??
       (grant.target === 'Entity' ? identityDefinition() : this.#policyEntity(grant.target))
@@ -1690,7 +1751,18 @@ export class Graph {
           return undefined
         }
       },
-      collection: name => this.#collectionSqlScope(entity, name, alias, alias, rootAlias, allowSubqueries, nextAlias),
+      collection: name => this.#collectionSqlScope(
+        entity,
+        name,
+        alias,
+        alias,
+        rootAlias,
+        allowSubqueries,
+        nextAlias,
+        0,
+        exclusion,
+        alias,
+      ),
       definition: entity,
       expression: value => {
         const expression = expressions.get(value.name)
