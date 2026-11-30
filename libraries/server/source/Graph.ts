@@ -1091,6 +1091,7 @@ export class Graph {
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param depth - Number of nested collection scopes.
    * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
+   * @param exclusionAlias - Original proposed-row alias whose endpoint tuple is excluded.
    * @returns Collection scope, or undefined when not a collection.
    */
   #collectionSqlScope(
@@ -1103,6 +1104,7 @@ export class Graph {
     nextPolicyFieldAlias: () => string,
     depth = 0,
     exclusion?: RelationshipDefinition,
+    exclusionAlias?: string,
   ): CollectionScope | undefined {
     return this.#canonicalCollectionSqlScope(
       entity,
@@ -1114,6 +1116,7 @@ export class Graph {
       nextPolicyFieldAlias,
       depth,
       exclusion,
+      exclusionAlias,
     )
   }
 
@@ -1128,6 +1131,7 @@ export class Graph {
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param depth - Number of nested collection scopes.
    * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
+   * @param exclusionAlias - Original proposed-row alias whose endpoint tuple is excluded.
    * @returns Variant-aware collection scope, or undefined.
    * @throws {Error} When a canonical physical variant cannot be compiled.
    */
@@ -1141,6 +1145,7 @@ export class Graph {
     nextPolicyFieldAlias: () => string,
     depth: number,
     exclusion?: RelationshipDefinition,
+    exclusionAlias?: string,
   ): CollectionScope | undefined {
     const resolved = resolvePredicatePath(entity, name, { definitions: this.definitions })
     if ('kind' in resolved) return undefined
@@ -1187,6 +1192,7 @@ export class Graph {
             ? `${depth}_${name.replace(/[^A-Za-z0-9_]/gu, '_')}`
             : `${depth}_${index}_${name.replace(/[^A-Za-z0-9_]/gu, '_')}`,
           exclusion,
+          exclusionAlias,
         ),
       }
     })
@@ -1205,6 +1211,7 @@ export class Graph {
    * @param nextPolicyFieldAlias - Allocator for one collision-free subquery alias.
    * @param suffix - Unique alias suffix for this collection variant.
    * @param exclusion - Relationship being created, whose proposed row must not authorize itself.
+   * @param exclusionAlias - Original proposed-row alias whose endpoint tuple is excluded.
    * @returns The collection scope.
    */
   #collectionScopeForCollection(
@@ -1216,6 +1223,7 @@ export class Graph {
     nextPolicyFieldAlias: () => string,
     suffix: string,
     exclusion?: RelationshipDefinition,
+    exclusionAlias?: string,
   ): CollectionScope {
     const record = collection.persistence.kind === 'record'
     const target = this.#collectionTarget(collection)
@@ -1235,6 +1243,7 @@ export class Graph {
     }
     const relationship = 'relationship' in collection ? collection.relationship : undefined
     const excluded = exclusion !== undefined
+      && exclusionAlias !== undefined
       && relationship !== undefined
       && relationship.name === exclusion.name
       && sql.relationshipAlias !== undefined
@@ -1242,7 +1251,7 @@ export class Graph {
       ? `NOT (${exclusion.between.map(endpoint => (
         `${quoteIdentifier(sql.relationshipAlias as string)}.` +
         `${quoteIdentifier(`${endpoint.field}.id`)} = ` +
-        `${quoteIdentifier(parentAlias)}.${quoteIdentifier(`${endpoint.field}.id`)}`
+        `${quoteIdentifier(exclusionAlias as string)}.${quoteIdentifier(`${endpoint.field}.id`)}`
       )).join(' AND ')})`
       : undefined
     const condition = exclusionCondition === undefined
@@ -1316,6 +1325,7 @@ export class Graph {
         nextPolicyFieldAlias,
         depth + 1,
         exclusion,
+        exclusionAlias,
       )
     }
     return {
@@ -1755,6 +1765,7 @@ export class Graph {
         nextAlias,
         0,
         exclusion,
+        alias,
       ),
       definition: entity,
       expression: value => {

@@ -17,7 +17,19 @@ const adminRule = {
 
 const graph = new Graph({
   entities: [
-    { fields: [{ field: 'email', type: 'String' }], name: 'User', security: publicActions },
+    {
+      fields: [
+        { field: 'email', type: 'String' },
+        {
+          field: 'memberships',
+          target: 'Membership',
+          type: 'Collection',
+          via: 'Membership[user = @]',
+        },
+      ],
+      name: 'User',
+      security: publicActions,
+    },
     {
       fields: [
         { field: 'owner', target: 'User', type: 'Entity' },
@@ -103,6 +115,7 @@ async function seedProject(
 test('authorized relationship creation succeeds through the owner predicate', async () => {
   const owner = randomUUID()
   const member = randomUUID()
+  const nativeMember = randomUUID()
   const projectId = randomUUID()
   await withDatabase('relationship-owner-create', owner, async database => {
     expect(await database.create('Membership', {
@@ -110,14 +123,23 @@ test('authorized relationship creation succeeds through the owner predicate', as
       role: 'viewer',
       user: member,
     })).toMatchObject({ project: projectId, role: 'viewer', user: member })
+    await database.tx(async sql => {
+      await sql.unsafe(
+        'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
+        [projectId, nativeMember, 'viewer'],
+      )
+    })
     const [project] = await database.query<ProjectRow>('Project', {
       fields: ['id', 'memberLinks.role', 'memberLinks.user'],
       where: { id: projectId },
     })
-    expect(project?.memberLinks.items).toMatchObject([{ role: 'viewer', user: member }])
+    expect(project?.memberLinks.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'viewer', user: member }),
+      expect.objectContaining({ role: 'viewer', user: nativeMember }),
+    ]))
   }, {
     graph,
-    setup: async ownerDatabase => seedProject(ownerDatabase, projectId, owner, [member]),
+    setup: async ownerDatabase => seedProject(ownerDatabase, projectId, owner, [member, nativeMember]),
   })
 })
 
@@ -128,6 +150,12 @@ test('a proposed membership cannot satisfy its own admin authorization predicate
   await withDatabase('relationship-self-authorization', actor, async database => {
     await expect(database.tx(async sql => {
       await sql.create('Membership', { project: projectId, role: 'admin', user: actor })
+    })).rejects.toThrow(/authoriz|row-level security/u)
+    await expect(database.tx(async sql => {
+      await sql.unsafe(
+        'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
+        [projectId, actor, 'admin'],
+      )
     })).rejects.toThrow(/authoriz|row-level security/u)
     expect(await database.sql<{ count: number }[]>`
       SELECT COUNT(*)::INT AS count
@@ -147,6 +175,12 @@ test('an unauthorized relationship creation leaves no persisted change', async (
   await withDatabase('relationship-stranger-create', stranger, async database => {
     await expect(database.tx(async sql => {
       await sql.create('Membership', { project: projectId, role: 'viewer', user: stranger })
+    })).rejects.toThrow(/authoriz|row-level security/u)
+    await expect(database.tx(async sql => {
+      await sql.unsafe(
+        'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
+        [projectId, stranger, 'viewer'],
+      )
     })).rejects.toThrow(/authoriz|row-level security/u)
     expect(await database.sql<{ count: number }[]>`
       SELECT COUNT(*)::INT AS count
