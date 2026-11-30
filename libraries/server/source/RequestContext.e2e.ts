@@ -253,7 +253,7 @@ describe('request context and RLS', () => {
           const [row] = await sql<{ actor: string }[]>`
             SELECT current_setting('actor.id', TRUE) AS actor
           `
-          await sql.create('Article', { owner: fixture.alice, title: created })
+          await sql.create('Article', { name: created, owner: fixture.alice, title: created })
           return row?.actor
         }))
         expect(actor).toBe(fixture.alice)
@@ -269,7 +269,7 @@ describe('request context and RLS', () => {
 
       const rolledBack = `Owner-rolled-back ${randomUUID()}`
       await expect(fixture.server.db.asOwner(owner => owner.tx(async sql => {
-        await sql.create('Article', { owner: fixture.alice, title: rolledBack })
+        await sql.create('Article', { name: rolledBack, owner: fixture.alice, title: rolledBack })
         throw new Error('rollback proof')
       }))).rejects.toThrow('rollback proof')
       expect(await fixture.server.db.asOwner(owner => owner.query('Article', {

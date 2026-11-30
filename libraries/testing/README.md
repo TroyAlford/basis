@@ -206,4 +206,4 @@ await database.asOwner(async owner => {
 })
 ```
 
-Ordinary `database.query`, mutations, and `tx` remain on the restricted application role. Inside the fixture, a successful `owner.tx` commits within the test transaction so ordinary fixture access observes it; the fixture's outer rollback still removes all writes after the test.
+Ordinary `database.query`, mutations, and `tx` remain on the restricted application role. Inside the fixture, a successful `owner.tx` commits within the test transaction so ordinary fixture access observes it; the fixture's outer rollback still removes all writes after the test. While an owner callback is active, the ordinary fixture handle fails fast, including cached raw SQL, instead of silently using owner privileges. Nested elevation is rejected, and the owner capability fails after its callback scope ends. These guards are fixture-only because the runtime owner pool is already connection-scoped; they prevent an application test from accidentally exercising the wrong handle.

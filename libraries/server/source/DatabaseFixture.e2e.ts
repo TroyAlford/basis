@@ -1,4 +1,5 @@
 /* eslint-disable @stylistic/max-len -- dprint cannot break this trigger statement. */
+import type { OwnerDatabase } from 'basis/server'
 import { Action, Graph, Security } from 'basis/server'
 import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
@@ -182,6 +183,39 @@ describe('Public database fixture isolation', () => {
         SELECT current_role AS role
       `
       expect(role?.role).toBe('basis_app')
+    }, { graph: ownerProofGraph })
+  })
+
+  test('owner elevation guards ordinary access and restores after failure', async () => {
+    await withDatabase('public-owner-guard', viewer, async database => {
+      const cachedSql = database.sql
+      let escaped: OwnerDatabase | undefined
+      await database.asOwner(async ownerDatabase => {
+        escaped = ownerDatabase
+        expect(() => database.sql`
+          SELECT 1
+        `).toThrow(/Ordinary database access/u)
+        expect(() => cachedSql`SELECT 1`).toThrow(/Ordinary database access/u)
+        expect(() => database.query('OwnerProof', { fields: ['id'] }))
+          .toThrow(/Ordinary database access/u)
+        await expect(database.asOwner(async () => undefined))
+          .rejects.toThrow(/Nested fixture owner elevation/u)
+      })
+
+      expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
+        .toThrow(/no longer active/u)
+      await expect(database.asOwner(ownerDatabase => (
+        ownerDatabase.sql`SELECT * FROM "MissingOwnerProof"`
+      ))).rejects.toThrow()
+
+      const [role] = await database.sql<{ role: string }[]>`
+        SELECT current_role AS role
+      `
+      expect(role?.role).toBe('basis_app')
+      expect(await database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id: randomUUID() },
+      })).toEqual([])
     }, { graph: ownerProofGraph })
   })
 

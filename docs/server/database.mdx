@@ -18,7 +18,7 @@ await server.db.asOwner(async owner => {
 })
 ```
 
-Basis opens a short-lived pool with the existing owner credential, binds the same Graph entity definitions, mutation vocabulary, transaction-final validation and application actor identity to it, and closes the pool when the callback settles. `owner.tx` owns commit/rollback. `owner.query` and the mutation verbs are available inside the callback but never on the ordinary database capability. Use this only where the application itself is the authority boundary; do not forward it to clients or use it to bypass Graph authorization for ordinary operations.
+Basis opens a short-lived pool with the existing owner credential, binds the same Graph entity definitions, mutation vocabulary, transaction-final validation and application actor identity to it, and closes the pool when the callback settles. `owner.tx` owns commit/rollback. `owner.query` and the mutation verbs are available inside the callback but never on the ordinary database capability. The capability is scoped to the callback; once the pool closes, later operations fail. Use this only where the application itself is the authority boundary; do not forward it to clients or use it to bypass Graph authorization for ordinary operations.
 
 `server.database()` gives the server one owned PostgreSQL capability, exposed as `server.db`. Basis keys the database to the normalized application working directory, lets Docker allocate a loopback port, reconciles an existing app-owned service, and waits for the pool before reporting healthy. The service and its data outlive any one web-server process. Externally managed PostgreSQL is not a supported application configuration.
 
