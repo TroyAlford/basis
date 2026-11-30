@@ -185,6 +185,26 @@ describe('Public database fixture isolation', () => {
     }, { graph: ownerProofGraph })
   })
 
+  test('owner writes remain inside the consumer test boundary', async () => {
+    const id = randomUUID()
+    await withDatabase('public-owner-isolation-write', viewer, async database => {
+      await database.asOwner(ownerDatabase => ownerDatabase.tx(
+        sql => sql.create('OwnerProof', { id, name: 'isolated' }),
+      ))
+      expect(await database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id },
+      })).toEqual([{ id }])
+    }, { graph: ownerProofGraph })
+
+    await withDatabase('public-owner-isolation-read', viewer, async database => {
+      expect(await database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id },
+      })).toEqual([])
+    }, { graph: ownerProofGraph })
+  })
+
   test('rolls back owner setup before the next consumer test', async () => {
     const label = `public-owner-setup-${randomUUID()}`
     await withDatabase('public-owner-setup-write', null, async database => {
