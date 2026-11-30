@@ -1,7 +1,8 @@
 import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
 import type { AssociationDefinition, DerivedCollectionDefinition, DerivedSingularDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, QueryFieldDefinition, RelationshipDefinition, RelationshipEndpointDefinition } from './EntityDefinitions'
-import { Constraint, FieldType, identityDefinition, logicalFieldContract } from './EntityDefinitions'
+import { Constraint, FieldType, identityDefinition, logicalFieldContract, relationshipRecordFields, relationshipView } from './EntityDefinitions'
+import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant, ResolvedPredicatePath } from './PathResolution'
 import { resolvePredicatePath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
@@ -426,6 +427,8 @@ class AuthorizedRelations {
   readonly #baseUsed = new Set<string>()
   /** CTE relations available before the current emission point. */
   readonly #available = new Set<string>()
+  /** Raw table relations registered as query roots. */
+  readonly #raw = new Map<string, string>()
 
   /**
    * Create one relation planner for a query compilation.
@@ -675,6 +678,8 @@ class AuthorizedRelations {
    * @returns Quoted authorized relation name.
    */
   relation(name: string): string {
+    const raw = this.#raw.get(name)
+    if (raw !== undefined) return raw
     this.#ensure(name)
     this.#markBase(name)
     return quote(this.relationName(name))
@@ -794,10 +799,20 @@ class AuthorizedRelations {
     let fields = this.#relations.get(name)
     if (fields) return fields
     const definition = name === 'Entity' ? identityDefinition() : this.#entities.entity(name)
-    if (!definition) throw new Error(`Unknown entity "${name}"`)
+    if (!definition && !this.#raw.has(name)) throw new Error(`Unknown entity "${name}"`)
     fields = new Map()
     this.#relations.set(name, fields)
     return fields
+  }
+
+  /**
+   * Register one raw table relation as a query root.
+   * @param definition - Synthetic definition owning the relation.
+   * @param relation - Quoted physical relation.
+   */
+  registerRaw(definition: EntityDefinition, relation: string): void {
+    this.#raw.set(definition.name, relation)
+    if (!this.#relations.has(definition.name)) this.#relations.set(definition.name, new Map())
   }
 
   /**
@@ -1258,11 +1273,7 @@ class QueryProjection {
     }
     const sourceSql = typeof parentSource === 'string' ? parentSource : parentSource.sql
     const collection = plan.collection
-    const owner = collection.kind === 'relationship'
-      ? collection.endpoint
-      : collection.kind === 'explicit'
-        ? collection.ownerEndpoint.field
-        : collection.reference.name
+    const owner = collection.persistence.ownerField
     const key = `${sourceSql}\u0000${relationship.name}\u0000${owner}\u0000` +
       `${plan.predicate?.sql ?? ''}`
     const cached = this.#shared.sources.get(key)
@@ -1389,6 +1400,15 @@ class QueryProjection {
     this.#markAvailable(name)
     this.#batchParentSelections.set(key, name)
     return name
+  }
+
+  /**
+   * Register one raw table relation as this projection's query root.
+   * @param definition - Synthetic root definition.
+   * @param relation - Quoted physical relation.
+   */
+  registerRawRoot(definition: EntityDefinition, relation: string): void {
+    this.#relations.registerRaw(definition, relation)
   }
 
   /**
@@ -3029,8 +3049,9 @@ class QueryProjection {
     if (collection.kind !== 'explicit') return true
     const relationship = collection.relationship
     if (relationship.between.length === 2) return true
-    const target = collection.targetEndpoint
-    if (!target) return false
+    const persistence = collection.persistence
+    if (persistence.kind !== 'relationship') return false
+    const target = persistence.remote
     return relationship.constraints.some(constraint => (
       constraint.type === Constraint.Structural
       && constraint.fields.length === 2
@@ -4234,6 +4255,126 @@ export function compileEntityRecordQuery(
   })
 }
 
+/** One compiled relationship mutation selection. */
+export interface CompiledRelationshipMutationQuery {
+  /** Complete SQL statement. */
+  readonly sql: string,
+  /** Values bound to `$1`, `$2`, … in order. */
+  readonly values: readonly unknown[],
+}
+
+/**
+ * Compile one canonical relationship mutation selection.
+ *
+ * The relationship table is the query root. Endpoint fields retain their
+ * declared reference identity, so the canonical predicate compiler can join
+ * and filter through them exactly as it does for entity queries.
+ * @param entities - Canonical entity definitions.
+ * @param relationship - Named relationship being selected.
+ * @param filter - Existing string, structured, or shorthand filter.
+ * @param scope - Optional owning-collection condition.
+ * @param scope.column - Physical relationship endpoint column.
+ * @param scope.value - Required owner identity.
+ * @param restriction - Optional authored collection predicate.
+ * @returns The complete SQL and ordered bindings.
+ */
+export function compileRelationshipMutationQuery(
+  entities: EntityDefinitions,
+  relationship: RelationshipDefinition,
+  filter: Filter | Readonly<Record<string, unknown>> | string,
+  scope?: { readonly column: string, readonly value: string },
+  restriction?: Filter | Readonly<Record<string, unknown>> | string,
+): CompiledRelationshipMutationQuery {
+  const definition = relationshipView(relationship)
+  const alias = 't'
+  const projection = new QueryProjection(
+    entities,
+    definition,
+    {
+      paths: Number.MAX_SAFE_INTEGER,
+      work: Number.MAX_SAFE_INTEGER,
+    },
+    alias,
+  )
+  projection.registerRawRoot(definition, quote(relationship.name))
+  const synthetic: EntityDefinition = { ...definition, fields: definition.effectiveFields }
+  const scopeResolver: QueryScope = {
+    array: name => projection.arrayScope(name),
+    collection: name => projection.collectionScope(name),
+    definition: synthetic,
+    expression: (value, bind) => projection.expression(value, bind),
+    field: name => projection.filterField(name),
+    filterCount: name => projection.filterCount(name),
+    filterField: name => projection.filterField(name),
+    filterKind: name => projection.filterKind(name),
+    orderField: name => projection.orderField(name),
+  }
+  const normalize = (
+    value: Filter | Readonly<Record<string, unknown>> | string,
+  ): Filter | undefined => (
+    typeof value === 'string'
+      ? QueryNormalizer.normalize(
+        synthetic,
+        value,
+        scopeResolver.filterField,
+        scopeResolver.collection,
+        scopeResolver.array,
+      ) ?? undefined
+      : Predicate.normalize(
+        synthetic,
+        value,
+        scopeResolver.filterField,
+        scopeResolver.collection,
+        scopeResolver.array,
+      ) ?? undefined
+  )
+  let where = restriction === undefined ? undefined : normalize(restriction)
+  const normalized = normalize(filter)
+  if (normalized !== undefined) {
+    where = where === undefined
+      ? normalized
+      : { filters: [where, normalized], operator: Operator.Logical.And }
+  }
+  if (scope !== undefined) {
+    const endpoint = relationship.between.find(candidate => (
+      `${candidate.field}.id` === scope.column
+    ))
+    if (endpoint === undefined) {
+      throw new Error(`Relationship "${relationship.name}" has no endpoint column "${scope.column}"`)
+    }
+    const scopeFilter: Filter = {
+      field: endpoint.field,
+      operator: Operator.Comparison.Equal,
+      value: scope.value,
+    }
+    where = where === undefined
+      ? scopeFilter
+      : { filters: [scopeFilter, where], operator: Operator.Logical.And }
+  }
+  const lowered = where === undefined
+    ? undefined
+    : PredicateEligibility.lower(entities, synthetic, where)
+  const predicate = lowered === undefined
+    ? { sql: '', values: [] as unknown[] }
+    : SQL.whereFilter(entities, relationship.name, lowered, scopeResolver)
+  const columns = relationship.between.map(endpoint => `${quote(alias)}.${quote(`${endpoint.field}.id`)}`)
+  const selects = columns.map((column, index) => (
+    `${column} AS ${quote(`${relationship.between[index]?.field ?? ''}.id`)}`
+  ))
+  const relations = projection.relationDefinitions().map(relation => sqlText(relation))
+  const relationSql = relations.length === 0
+    ? undefined
+    : sqlConcat(relations, ', ')
+  const query = sqlConcat([
+    relationSql === undefined ? sqlText('') : sqlConcat([sqlText('WITH '), relationSql], ''),
+    sqlFragment`SELECT ${sqlText(selects.join(', '))} FROM ${sqlText(`${quote(relationship.name)} ${quote(alias)}`)}`,
+    ...projection.joins,
+    predicate.sql === '' ? sqlText('') : sqlFragment`WHERE ${predicate as unknown as SqlFragment}`,
+    sqlText(` ORDER BY ${columns.join(', ')}`),
+  ])
+  return { sql: query.sql, values: query.values }
+}
+
 /**
  * Compile one entity query, including concrete/abstract effective fields,
  * descendant-only nullable fields, and singular reference projections.
@@ -4680,14 +4821,7 @@ function parseCollectionOrder(
  * @returns A synthetic entity view over the relationship row.
  */
 function recordProjectionView(relationship: RelationshipDefinition): EntityDefinition {
-  const fields: EffectiveFieldDefinition[] = [
-    ...relationship.between.map(endpoint => ({
-      name: endpoint.field,
-      owner: relationship.name,
-      type: FieldType.ID as const,
-    })),
-    ...relationship.fields.map(field => ({ ...field, owner: relationship.name })),
-  ]
+  const fields = relationshipRecordFields(relationship).map(field => field.projection)
   return {
     abstract: false,
     collections: [],
@@ -4718,12 +4852,9 @@ function recordColumn(
   if (relationship === undefined || alias === undefined) {
     throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
   }
-  const endpoint = relationship.between.find(candidate => candidate.field === name)
-  if (endpoint !== undefined) return `${quote(alias)}.${quote(`${endpoint.field}.id`)}`
-  if (!relationship.fields.some(field => field.name === name)) {
-    throw new Error(`Unknown collection record field "${name}"`)
-  }
-  return `${quote(alias)}.${quote(name)}`
+  const field = relationshipRecordFields(relationship).find(candidate => candidate.name === name)
+  if (field === undefined) throw new Error(`Unknown collection record field "${name}"`)
+  return `${quote(alias)}.${quote(field.column)}`
 }
 
 /**
@@ -4740,10 +4871,7 @@ function recordFields(
   if (relationship === undefined) {
     throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
   }
-  const available = [
-    ...relationship.between.map(endpoint => endpoint.field),
-    ...relationship.fields.map(field => field.name),
-  ]
+  const available = relationshipRecordFields(relationship).map(field => field.name)
   if (requested.size === 0) return available
   const fields: string[] = []
   for (const name of requested) {
@@ -4782,7 +4910,7 @@ function relationshipProperty(
   path: string,
 ): QueryFieldDefinition | undefined {
   if (collection.kind === 'inverse') return undefined
-  if (collection.kind === 'explicit' && collection.targetEndpoint === undefined) return undefined
+  if (collection.persistence.kind === 'record') return undefined
   const relationship = collection.kind === 'relationship' || collection.kind === 'explicit'
     ? collection.relationship
     : undefined

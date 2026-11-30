@@ -10,6 +10,7 @@ const definitions = EntityDefinitions.load(JSON.stringify({
         { field: 'age', maximum: 20, minimum: 0, nullable: true, type: 'Number' },
         { field: 'species', type: 'String' },
         { field: 'nickname', nullable: true, type: 'String' },
+        { field: 'owner', nullable: true, target: 'User', type: 'Entity' },
       ],
       name: 'Pet',
     },
@@ -27,6 +28,14 @@ const definitions = EntityDefinitions.load(JSON.stringify({
       name: 'Job',
     },
   ],
+  relationships: [{
+    between: [
+      { field: 'pet', target: 'Pet' },
+      { field: 'job', target: 'Job' },
+    ],
+    fields: [{ field: 'note', type: 'String' }],
+    name: 'PetJob',
+  }],
 }))
 
 /** One recorded SQL call. */
@@ -43,6 +52,10 @@ class FakeSQL {
   readonly calls: SQLCall[] = []
   /** Rows returned by SELECT statements. */
   rows: Record<string, unknown>[] = []
+  /** Rows returned by each keyed statement. */
+  readonly keyedRows: { readonly rows: Record<string, unknown>[], readonly sql: string }[] = []
+  /** Rows returned by the most recent keyed write. */
+  lastKeyedRows: Record<string, unknown>[] = []
 
   /**
    * Record and answer one statement.
@@ -53,6 +66,46 @@ class FakeSQL {
   async unsafe(sql: string, values: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
     this.calls.push({ sql, values })
     if (sql.includes('pg_advisory_xact_lock')) return []
+    if (sql.includes('FROM "leaf_deleted"')) {
+      return [...sql.matchAll(/\((\d+), \$(\d+)\)/gu)]
+        .map(match => ({ id: values[Number(match[2]) - 1] }))
+        .reverse()
+    }
+    if (sql.includes('RETURNING "population"."ord"')) {
+      const tail = sql.slice(sql.indexOf('RETURNING "population"."ord"'))
+      const keys = [...tail.matchAll(/"r"\."([^"]+)"/gu)].map(match => match[1] as string)
+      const set = sql.match(/ SET ([\s\S]*?) FROM "population"/u)?.[1] ?? ''
+      const updates = new Map(
+        [...set.matchAll(/"([^"]+)" = \$(\d+)/gu)]
+          .map(match => [match[1] as string, values[Number(match[2]) - 1]] as const),
+      )
+      this.lastKeyedRows = [...sql.matchAll(/\((\d+), ((?:\$\d+)(?:, \$\d+)*)\)/gu)]
+        .map(match => {
+          const row: Record<string, unknown> = { ord: Number(match[1]) }
+          const parameters = [...(match[2] as string).matchAll(/\$(\d+)/gu)]
+          keys.forEach((key, index) => {
+            row[key] = updates.get(key) ?? values[Number(parameters[index]?.[1]) - 1]
+          })
+          return row
+        })
+        .reverse()
+      this.keyedRows.push({ rows: this.lastKeyedRows, sql })
+      return this.lastKeyedRows
+    }
+    if (
+      /^(?:SELECT|WITH)\b/u.test(sql.trimStart())
+      && sql.includes('JOIN "population"')
+      && this.lastKeyedRows.length > 0
+    ) {
+      const projections = [...sql.matchAll(/"r"\."([^"]+)" AS "([^"]+)"/gu)]
+      return this.lastKeyedRows.map(row => {
+        const projected: Record<string, unknown> = { ord: row.ord }
+        for (const match of projections) {
+          projected[match[2] as string] = row[match[1] as string]
+        }
+        return projected
+      })
+    }
     if (/^(?:SELECT|WITH)\b/u.test(sql.trimStart())) return this.rows
     if (sql.includes('RETURNING "id"')) return this.rows
     return []
@@ -89,12 +142,13 @@ describe('Mutation', () => {
     const mutations = runner(sql)
     expect(await mutations.create('Pet', [{ name: 'Toby', species: 'Frog' }]))
       .toEqual({ created: 1 })
-    expect(sql.calls.map(call => call.sql)).toEqual([
+    const writes = sql.calls.filter(call => call.sql.startsWith('INSERT'))
+    expect(writes.map(call => call.sql)).toEqual([
       'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
       'INSERT INTO "Pet" ("id", "species") VALUES ($1, $2)',
     ])
-    expect(sql.calls[0]?.values[1]).toBe('Toby')
-    expect(sql.calls[0]?.values[2]).toBe('Pet')
+    expect(writes[0]?.values[1]).toBe('Toby')
+    expect(writes[0]?.values[2]).toBe('Pet')
   })
 
   test('inserts the complete MTI chain with owned fields only', async () => {
@@ -105,7 +159,7 @@ describe('Mutation', () => {
       email: 'ada@example.com',
       name: 'Ada',
     }])).toEqual({ created: 1 })
-    expect(sql.calls.map(call => call.sql)).toEqual([
+    expect(sql.calls.filter(call => call.sql.startsWith('INSERT')).map(call => call.sql)).toEqual([
       'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
       'INSERT INTO "User" ("id", "email") VALUES ($1, $2)',
       'INSERT INTO "Member" ("id", "department") VALUES ($1, $2)',
@@ -146,6 +200,34 @@ describe('Mutation', () => {
       species: 'Frog',
     }))
     expect(bounds.path).toBe('/values/age')
+    const endpoint = '00000000-0000-4000-8000-000000000001'
+    const missingEndpoint = await failure(() => mutations.create('PetJob', {
+      note: 'member',
+      pet: endpoint,
+    }))
+    expect(missingEndpoint.code).toBe('validation')
+    expect(missingEndpoint.path).toBe('/values/job')
+    const prohibitedId = await failure(() => mutations.create('PetJob', {
+      id: endpoint,
+      job: endpoint,
+      note: 'member',
+      pet: endpoint,
+    }))
+    expect(prohibitedId.code).toBe('validation')
+    expect(prohibitedId.path).toBe('/values/id')
+    expect(prohibitedId.message).toContain('not a relationship field')
+    expect(await mutations.create('Pet', [{
+      name: 'Toby',
+      owner: { entity: 'User', id: endpoint },
+      species: 'Frog',
+    }])).toEqual({ created: 1 })
+    const incompatible = await failure(() => mutations.create('Pet', [{
+      name: 'Toby',
+      owner: { entity: 'Job', id: endpoint },
+      species: 'Frog',
+    }]))
+    expect(incompatible.code).toBe('validation')
+    expect(incompatible.path).toBe('/values/0/owner')
   })
 
   test('materializes finite iterables once and rejects implicit Map pairs', async () => {
@@ -216,6 +298,13 @@ describe('Mutation', () => {
     const error = await failure(() => mutations.edit('Pet', 'missing == 1', { name: 'Toby' }))
     expect(error.code).toBe('filter')
     expect(error.message).toContain('missing')
+    const endpoint = await failure(() => mutations.edit(
+      'PetJob',
+      "pet.missing == '00000000-0000-4000-8000-000000000001'",
+      { note: 'member' },
+    ))
+    expect(endpoint.code).toBe('filter')
+    expect(endpoint.message).toContain('missing')
   })
 
   test('rejects ambiguous upserts before changing values', async () => {
@@ -232,5 +321,97 @@ describe('Mutation', () => {
     ))
     expect(error.code).toBe('cardinality')
     expect(sql.calls.some(call => call.sql.startsWith('INSERT'))).toBe(false)
+  })
+
+  test('bounds keyed statements and preserves correspondence for large populations', async () => {
+    const entitySql = new FakeSQL()
+    entitySql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
+      entity: 'Job',
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(entitySql).edit('Job', {}, { status: 'done' }))
+      .toEqual({ edited: 30_000 })
+    const entityKeyed = entitySql.calls.filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(entityKeyed.length).toBeLessThanOrEqual(5)
+    expect(entityKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
+    const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
+    expect(entityValues).toBeGreaterThanOrEqual(30_000)
+    expect(entityKeyed.every(call => call.values.length < 65_535)).toBe(true)
+
+    const relationshipSql = new FakeSQL()
+    relationshipSql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
+      'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(relationshipSql).edit('PetJob', {}, { note: 'done' }))
+      .toEqual({ edited: 30_000 })
+    const relationshipKeyed = relationshipSql.calls.filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(relationshipKeyed.length).toBeLessThanOrEqual(4)
+    expect(relationshipKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
+    const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
+    expect(relationshipValues).toBeGreaterThanOrEqual(60_000)
+    expect(relationshipKeyed.every(call => call.values.length < 65_535)).toBe(true)
+
+    const oversizedSql = new FakeSQL()
+    const returnedPet = '00000000-0000-4000-8001-999999999999'
+    oversizedSql.rows = Array.from({ length: 40_000 }, (_value, index) => ({
+      'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(oversizedSql).edit('PetJob', {}, { pet: returnedPet }))
+      .toEqual({ edited: 40_000 })
+    const oversizedKeyed = oversizedSql.calls.filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(oversizedKeyed.length).toBeGreaterThan(relationshipKeyed.length)
+    expect(oversizedKeyed.length).toBeLessThanOrEqual(8)
+    expect(oversizedKeyed.every(call => call.values.length < 65_535)).toBe(true)
+
+    let lastApply = -1
+    oversizedSql.keyedRows.forEach((entry, index) => {
+      if (/ SET "pet\.id" = \$/u.test(entry.sql)) lastApply = index
+    })
+    const verification = oversizedSql.keyedRows.slice(lastApply + 1)
+    expect(verification.length).toBeGreaterThan(1)
+    expect(verification.length).toBeLessThanOrEqual(4)
+    for (const statement of verification) {
+      expect(statement.rows.length).toBeGreaterThan(0)
+      expect(statement.rows.every((row, index, rows) => (
+        index === 0 || Number(rows[index - 1]?.ord) > Number(row.ord)
+      ))).toBe(true)
+    }
+    const returnedTuples = verification.flatMap(statement => statement.rows.map(row => (
+      `${String(row['pet.id'])}:${String(row['job.id'])}`
+    )))
+    const expectedTuples = Array.from({ length: 40_000 }, (_value, index) => (
+      `${returnedPet}:00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+    ))
+    expect(new Set(returnedTuples)).toEqual(new Set(expectedTuples))
+    const beforeDelete = oversizedSql.calls.length
+    expect(await runner(oversizedSql).delete('PetJob', {})).toEqual({ deleted: 40_000 })
+    const oversizedDeletes = oversizedSql.calls.slice(beforeDelete).filter(call => (
+      call.sql.includes('RETURNING "population"."ord"')
+    ))
+    expect(oversizedDeletes.length).toBeGreaterThan(1)
+    expect(oversizedDeletes.length).toBeLessThanOrEqual(4)
+    expect(oversizedDeletes.every(call => call.values.length < 65_535)).toBe(true)
+    expect(oversizedSql.calls.every(call => call.values.length < 65_535)).toBe(true)
+
+    const scalarDeleteSql = new FakeSQL()
+    scalarDeleteSql.rows = Array.from({ length: 70_000 }, (_value, index) => ({
+      entity: 'Job',
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    expect(await runner(scalarDeleteSql).delete('Job', {})).toEqual({ deleted: 70_000 })
+    const scalarDeletes = scalarDeleteSql.calls.filter(call => (
+      call.sql.includes('FROM "leaf_deleted"')
+    ))
+    expect(scalarDeletes.length).toBeGreaterThan(1)
+    expect(scalarDeletes.length).toBeLessThanOrEqual(4)
+    expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
   })
 })

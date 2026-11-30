@@ -75,6 +75,8 @@ export type {
 } from './source/Database'
 export { MutationError } from './source/Mutation'
 export type {
+  CollectionMutationResult,
+  CollectionMutationTarget,
   CreateResult,
   DeleteResult,
   EditResult,
@@ -82,6 +84,8 @@ export type {
   MutationErrorCode,
   MutationFilter,
   MutationRecord,
+  MutationTargetRecord,
+  MutationTargets,
   MutationValues,
   UpsertResult,
 } from './source/Mutation'

@@ -248,6 +248,8 @@ export interface InverseDerivedCollectionDefinition {
   readonly kind: 'inverse',
   /** Navigation name exposed on the target entity. */
   readonly name: string,
+  /** Resolved mutation and query persistence metadata. */
+  readonly persistence: CollectionPersistenceDefinition,
   /** The singular forward reference that owns this navigation. */
   readonly reference: EntityReferenceFieldDefinition,
   /** Entity type returned by the navigation. */
@@ -276,6 +278,8 @@ export interface RelationshipDerivedCollectionDefinition {
   readonly kind: 'relationship',
   /** Navigation name exposed on the target entity. */
   readonly name: string,
+  /** Resolved mutation and query persistence metadata. */
+  readonly persistence: CollectionPersistenceDefinition,
   /** The named relationship that owns this navigation. */
   readonly relationship: RelationshipDefinition,
   /** Entity type returned by the navigation. */
@@ -292,6 +296,8 @@ export interface ExplicitCollectionDefinition {
   readonly owner: string,
   /** Endpoint whose value is compared with the owning entity identity. */
   readonly ownerEndpoint: RelationshipEndpointDefinition,
+  /** Resolved mutation and query persistence metadata. */
+  readonly persistence: CollectionPersistenceDefinition,
   /** Relationship table traversed by the navigation. */
   readonly relationship: RelationshipDefinition,
   /** Declared collection target. */
@@ -309,6 +315,51 @@ export interface ExplicitCollectionDefinition {
   /** Default ordering declared inside `via`. */
   readonly viaOrderBy?: OrderBy,
 }
+
+/**
+ * Canonical persistence semantics for one collection navigation.
+ *
+ * Reference collections persist the association on the related entity row.
+ * Relationship collections persist an edge and either project the remote entity
+ * or expose the complete relationship record.
+ */
+export type CollectionPersistenceDefinition =
+  | {
+    /** Association is stored by a forward entity reference. */
+    readonly kind: 'reference',
+    /** Logical field carrying the owning identity on the persisted row. */
+    readonly ownerField: string,
+    /** Persisted entity target. */
+    readonly persistedTarget: string,
+    /** Entity projected by the collection. */
+    readonly projectedTarget: string,
+  }
+  | {
+    /** Association is stored by a named relationship edge. */
+    readonly kind: 'relationship',
+    /** Logical owner endpoint field on the relationship. */
+    readonly ownerField: string,
+    /** Persisted relationship target. */
+    readonly persistedTarget: string,
+    /** Entity projected through the applicable remote endpoint. */
+    readonly projectedTarget: string,
+    /** Remote endpoint supplying the projected identity. */
+    readonly remote: RelationshipEndpointDefinition,
+    /** Authored relationship-record restriction. */
+    readonly restriction?: Filter,
+  }
+  | {
+    /** Association is a named relationship and the collection yields records. */
+    readonly kind: 'record',
+    /** Logical owner endpoint field on the relationship. */
+    readonly ownerField: string,
+    /** Persisted relationship target. */
+    readonly persistedTarget: string,
+    /** Applicable remote endpoint, absent when several remote endpoints exist. */
+    readonly remote?: RelationshipEndpointDefinition,
+    /** Authored relationship-record restriction. */
+    readonly restriction?: Filter,
+  }
 
 /** One collection navigation available in the query model. */
 export type DerivedCollectionDefinition =
@@ -1186,22 +1237,70 @@ function parseEntityDocument(value: unknown): ParsedEntityDocument {
   }
 }
 
+/** One canonical relationship row field, its physical column and flat projection. */
+export interface RelationshipRecordFieldDefinition {
+  /** Physical relationship column. */
+  readonly column: string,
+  /** Canonical reference or owned-field metadata. */
+  readonly field: EffectiveFieldDefinition,
+  /** Logical record field name. */
+  readonly name: string,
+  /** Flat projection metadata used by relationship-record queries. */
+  readonly projection: EffectiveFieldDefinition,
+}
+
+/**
+ * Resolve one relationship's canonical row fields once.
+ *
+ * Endpoint fields retain their entity-reference metadata while the projection
+ * remains a flat identity scalar. Both the constraint view and relationship
+ * record projection consume the same definitions.
+ * @param relationship - Named relationship definition.
+ * @returns Endpoint and relationship-owned fields in authored order.
+ */
+export function relationshipRecordFields(
+  relationship: RelationshipDefinition,
+): readonly RelationshipRecordFieldDefinition[] {
+  return [
+    ...relationship.between.map(endpoint => {
+      const column = `${endpoint.field}.id`
+      return {
+        column,
+        field: {
+          column,
+          name: endpoint.field,
+          owner: relationship.name,
+          target: endpoint.target,
+          type: FieldType.Entity as const,
+        },
+        name: endpoint.field,
+        projection: {
+          name: endpoint.field,
+          owner: relationship.name,
+          type: FieldType.ID as const,
+        },
+      }
+    }),
+    ...relationship.fields.map(field => {
+      const owned = { ...field, owner: relationship.name }
+      return {
+        column: field.name,
+        field: owned,
+        name: field.name,
+        projection: owned,
+      }
+    }),
+  ]
+}
+
 /**
  * Build the row-shaped entity view used to normalize relationship constraints.
  * @param relationship - Named relationship definition.
  * @returns Endpoint and relationship-owned fields as one entity view.
  */
 export function relationshipView(relationship: RelationshipDefinition): EntityDefinition {
-  const fields: EffectiveFieldDefinition[] = [
-    ...relationship.between.map(endpoint => ({
-      column: `${endpoint.field}.id`,
-      name: endpoint.field,
-      owner: relationship.name,
-      target: endpoint.target,
-      type: FieldType.Entity as const,
-    })),
-    ...relationship.fields.map(field => ({ ...field, owner: relationship.name })),
-  ]
+  const fields: EffectiveFieldDefinition[] = relationshipRecordFields(relationship)
+    .map(field => field.field)
   return {
     abstract: false,
     collections: [],
@@ -1996,6 +2095,12 @@ function deriveNavigations(
           association,
           kind: 'inverse',
           name: inverse.name,
+          persistence: {
+            kind: 'reference',
+            ownerField: association.forward.name,
+            persistedTarget: association.forwardOwner,
+            projectedTarget: association.forwardOwner,
+          },
           reference: association.forward,
           target: association.forwardOwner,
         })
@@ -2012,6 +2117,13 @@ function deriveNavigations(
         endpoint: index,
         kind: 'relationship',
         name: endpoint.inverse,
+        persistence: {
+          kind: 'relationship',
+          ownerField: endpoint.field,
+          persistedTarget: relationship.name,
+          projectedTarget: remote.target,
+          remote,
+        },
         relationship,
         target: remote.target,
       })
@@ -2181,11 +2293,36 @@ function deriveNavigations(
         `via result "${target}"`,
       )
     }
+    const remote = targetEndpoint ?? (
+      relationship.between.length === 2
+        ? relationship.between.find(candidate => candidate !== ownerEndpoint)
+        : undefined
+    )
+    let persistence: CollectionPersistenceDefinition
+    if (targetEndpoint === undefined) {
+      persistence = {
+        kind: 'record',
+        ownerField: ownerEndpoint.field,
+        persistedTarget: relationship.name,
+        ...(remote === undefined ? {} : { remote }),
+        ...(viaFilter === undefined ? {} : { restriction: viaFilter }),
+      }
+    } else {
+      persistence = {
+        kind: 'relationship',
+        ownerField: ownerEndpoint.field,
+        persistedTarget: relationship.name,
+        projectedTarget: targetEndpoint.target,
+        remote: targetEndpoint,
+        ...(viaFilter === undefined ? {} : { restriction: viaFilter }),
+      }
+    }
     const resolved: ExplicitCollectionDefinition = {
       kind: 'explicit',
       name: field.name,
       owner,
       ownerEndpoint,
+      persistence,
       relationship,
       ...(targetEndpoint === undefined ? {} : { targetEndpoint }),
       target,

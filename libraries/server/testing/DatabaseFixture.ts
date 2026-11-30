@@ -15,8 +15,8 @@ import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
 import { managedDatabaseIdentity } from '../source/ManagedPostgresService'
-import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationValues, UpsertResult } from '../source/Mutation'
-import { mutationRunner, validateTransactionState } from '../source/Mutation'
+import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationValues, UpsertResult } from '../source/Mutation'
+import { MutationLifecycle, mutationRunner, validateTransactionState } from '../source/Mutation'
 import { installBasis } from '../source/Schema'
 import { ensureSeedImage } from './DatabaseImage'
 import { installSchema } from './Schema'
@@ -621,8 +621,11 @@ class OwnerDatabaseContext implements DatabaseContext {
     throw new Error('Expected owner database operation to fail')
   }
 
-  create(entity: string, values: MutationValues | Iterable<MutationValues>) {
-    return this.#mutations().create(entity, values)
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues | Iterable<MutationValues>,
+  ): Promise<RecordShape | CreateResult> {
+    return this.#mutations().create(target, values as MutationValues) as Promise<RecordShape | CreateResult>
   }
 
   delete(entity: string, filter: MutationFilter) {
@@ -642,9 +645,14 @@ class OwnerDatabaseContext implements DatabaseContext {
       const name = `${OWNER_SAVEPOINT_PREFIX}${this.#savepoint}`
       this.#savepoint += 1
       await this.connection.unsafe(`savepoint ${quoteIdentifier(name)}`).simple()
+      const lifecycle = new MutationLifecycle()
       try {
         const result = await work(
-          transactionWithMutations(this.#entities, this.#transaction as unknown as TransactionSQL),
+          transactionWithMutations(
+            this.#entities,
+            this.#transaction as unknown as TransactionSQL,
+            lifecycle,
+          ),
         )
         await this.connection.unsafe(`release savepoint ${quoteIdentifier(name)}`).simple()
         return result
@@ -652,17 +660,27 @@ class OwnerDatabaseContext implements DatabaseContext {
         await this.connection.unsafe(`rollback to savepoint ${quoteIdentifier(name)}`).simple()
         await this.connection.unsafe(`release savepoint ${quoteIdentifier(name)}`).simple()
         throw error
+      } finally {
+        lifecycle.close()
       }
     }
 
     await this.connection.unsafe('begin').simple()
     this.#transaction = this.connection
+    const lifecycle = new MutationLifecycle()
     try {
       await this.connection.unsafe(
         `set local search_path to ${quoteIdentifier(this.#schema)}, public, basis, pg_temp`,
       ).simple()
-      return await work(transactionWithMutations(this.#entities, this.connection as unknown as TransactionSQL))
+      return await work(
+        transactionWithMutations(
+          this.#entities,
+          this.connection as unknown as TransactionSQL,
+          lifecycle,
+        ),
+      )
     } finally {
+      lifecycle.close()
       this.#transaction = null
       await this.connection.unsafe('rollback').simple()
     }
@@ -794,13 +812,18 @@ class FixtureDatabase implements Database {
   }
 
   /**
-   * Create one entity or a finite batch atomically.
-   * @param entity - Exact concrete entity name.
+   * Create one entity, named relationship, or a finite batch atomically.
+   * @param target - Exact concrete entity or relationship name.
    * @param values - One value object or finite iterable.
-   * @returns The created count.
+   * @returns The hydrated record for one object, or the created count for a batch.
    */
-  create(entity: string, values: MutationValues | Iterable<MutationValues>): Promise<CreateResult> {
-    return this.tx(tx => tx.create(entity, values))
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues | Iterable<MutationValues>,
+  ): Promise<RecordShape | CreateResult> {
+    return this.tx(tx => tx.create(target, values as MutationValues)) as Promise<
+      RecordShape | CreateResult
+    >
   }
 
   /**
@@ -837,10 +860,15 @@ class FixtureDatabase implements Database {
     if (this.#closed) return Promise.reject(new Error('Database fixture is closed'))
     return this.#sql.begin(async tx => {
       const actor = currentActor()
-      await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
-      const result = await callback(transactionWithMutations(this.#entities, tx))
-      await validateTransactionState(this.#entities, tx)
-      return result
+      const lifecycle = new MutationLifecycle()
+      try {
+        await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
+        const result = await callback(transactionWithMutations(this.#entities, tx, lifecycle))
+        await validateTransactionState(this.#entities, tx)
+        return result
+      } finally {
+        lifecycle.close()
+      }
     }).catch((error: unknown) => {
       if (error instanceof RollbackSignal) return error.value as BunSQL.ContextCallbackResult<T>
       throw error
@@ -859,9 +887,14 @@ class FixtureDatabase implements Database {
   ): Promise<T> {
     return this.#sql.begin(async tx => {
       const actor = currentActor()
-      await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
-      const transaction = transactionWithMutations(entities, tx)
-      return transaction.test(work)
+      const lifecycle = new MutationLifecycle()
+      try {
+        await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
+        const transaction = transactionWithMutations(entities, tx, lifecycle)
+        return await transaction.test(work)
+      } finally {
+        lifecycle.close()
+      }
     }).catch((error: unknown) => {
       if (error instanceof RollbackSignal) return error.value as T
       throw error
@@ -1436,9 +1469,19 @@ export async function withDatabase<T>(
             callback: (sql: DatabaseTransaction) => Value | Promise<Value>,
           ) => Promise<Value>
           return savepoint(async savepointSql => {
-            const result = await work(savepointSql)
-            await validateTransactionState(currentEntities, transactionClient(savepointSql))
-            return result
+            const lifecycle = new MutationLifecycle()
+            try {
+              const transaction = transactionWithMutations(
+                currentEntities,
+                transactionClient(savepointSql),
+                lifecycle,
+              )
+              const result = await work(transaction)
+              await validateTransactionState(currentEntities, transactionClient(savepointSql))
+              return result
+            } finally {
+              lifecycle.close()
+            }
           })
         }
         const captureError = async (work: (database: DatabaseContext) => Promise<unknown>) => {
@@ -1491,7 +1534,9 @@ export async function withDatabase<T>(
         return {
           asOwner,
           captureError,
-          create: (entity, values) => tx(savepoint => savepoint.create(entity, values)),
+          create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
+            tx(savepoint => savepoint.create(target, values as MutationValues))
+          )) as Database['create'],
           delete: (entity, filter) => tx(savepoint => savepoint.delete(entity, filter)),
           edit: (entity, filter, changes) => tx(savepoint => savepoint.edit(entity, filter, changes)),
           entities: currentEntities,

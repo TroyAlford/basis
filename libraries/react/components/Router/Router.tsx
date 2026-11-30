@@ -130,6 +130,8 @@ export class Router extends Component<Props> {
 
   #historyIndex = 0
   #lastAcceptedPathSearch = ''
+  /** Whether the router has mounted and may use browser navigation state. */
+  #mounted = false
   /**
    * While set, route matching uses this path+search instead of the real location so the previous
    * route stays mounted during an async popstate guard (dialog).
@@ -177,6 +179,7 @@ export class Router extends Component<Props> {
 
   componentDidMount(): void {
     Router.current = this
+    this.#mounted = true
     this.#lastAcceptedPathSearch = this.props.url ?? Router.windowURL
     this.#historyIndex = Router.#historyIndexFromState() ?? 0
     if (!Router.serverSide) {
@@ -188,9 +191,11 @@ export class Router extends Component<Props> {
     window.addEventListener(NavigateEvent.name, this.#handleNavigateEvent)
     window.addEventListener('popstate', this.#handlePopstate)
     window.addEventListener('beforeunload', this.#handleBeforeUnload)
+    this.forceUpdate()
   }
 
   componentWillUnmount(): void {
+    this.#mounted = false
     if (Router.current === this) Router.current = null
 
     this.#clearPopstateIgnoreFallbackTimeout()
@@ -368,7 +373,7 @@ export class Router extends Component<Props> {
      */
     const currentURL = this.#pendingPopstateRenderPathSearch ??
       this.props.url ??
-      Router.windowURL
+      (this.#mounted ? Router.windowURL : '')
     const route = React.Children.toArray(this.props.children).find(child => {
       if (!React.isValidElement(child) || child.type !== Router.Route) return false
 

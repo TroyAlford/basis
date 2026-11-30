@@ -8,15 +8,14 @@ import { Operator } from './Operator'
 const rows = fixtureRows
 
 /**
- * Require a hydrated identity from one mutation result.
- * @param result - Mutation result.
- * @param result.record - Hydrated record, when returned.
- * @param result.record.id - Hydrated record identity.
+ * Require a hydrated identity from one mutation record.
+ * @param result - Hydrated entity record.
+ * @param result.id - Hydrated record identity.
  * @returns The hydrated identity.
  */
-function identify(result: { readonly record?: { readonly id: string } }): string {
-  if (!result.record) throw new Error('mutation did not return a record')
-  return result.record.id
+function identify(result: { readonly id?: string }): string {
+  if (!result.id) throw new Error('mutation did not return a record')
+  return result.id
 }
 
 describe('Graph validation constraints', () => {

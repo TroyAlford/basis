@@ -307,8 +307,9 @@ describe('Graph mutation authorization', () => {
         title: 'Created',
       }))
       expect(created).toMatchObject({
-        created: 1,
-        record: { entity: 'Article', id: expect.any(String), title: 'Created' },
+        entity: 'Article',
+        id: expect.any(String),
+        title: 'Created',
       })
 
       const upsertCreated = await asActor(worker, () => server.db.upsert(
@@ -435,8 +436,9 @@ describe('Graph mutation authorization', () => {
         score: 5,
         title: 'Readable create',
       }))).toMatchObject({
-        created: 1,
-        record: { entity: 'Draft', rank: 10, title: 'Readable create' },
+        entity: 'Draft',
+        rank: 10,
+        title: 'Readable create',
       })
 
       const readable = await asActor(administrator, () => server.db.query<{ id: string }>('Draft', {
@@ -462,7 +464,7 @@ describe('Graph mutation authorization', () => {
         score: 5,
         title: 'Readable inherited',
       }))
-      const articleId = createdArticle.record?.id
+      const articleId = (createdArticle as { readonly id: string }).id
       if (!articleId) throw new Error('Article was not created')
       const changedInherited = await asActor(worker, () => server.db.edit(
         'Article',
@@ -495,7 +497,7 @@ describe('Graph mutation authorization', () => {
         score: 5,
         title: 'Allowed inherited',
       }))
-      const allowedId = allowedArticle.record?.id
+      const allowedId = (allowedArticle as { readonly id: string }).id
       if (!allowedId) throw new Error('Allowed Article was not created')
       expect(await asActor(worker, () => server.db.edit(
         'Article',
@@ -593,9 +595,9 @@ describe('Graph mutation authorization', () => {
         name: 'Editable',
         title: 'Original',
       }))
-      const id = created.record?.id
+      const id = (created as { readonly id: string }).id
       if (!id) throw new Error('Article was not created')
-      expect(created.record).toMatchObject({ name: 'Editable', title: 'Original' })
+      expect(created).toMatchObject({ name: 'Editable', title: 'Original' })
       expect(await asActor(worker, () => database.query('Article', {
         fields: ['id', 'name', 'title'],
       }))).toEqual([{ id, name: 'Editable', title: 'Original' }])

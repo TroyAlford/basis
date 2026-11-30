@@ -19,6 +19,9 @@ interface Props {
 export class Link extends Component<Props> {
   static displayName = 'Link'
 
+  /** Whether the client has mounted and may derive navigation state. */
+  #mounted = false
+
   get attributes() {
     return {
       ...super.attributes,
@@ -31,11 +34,14 @@ export class Link extends Component<Props> {
   get tag(): keyof React.JSX.IntrinsicElements { return 'a' }
 
   componentDidMount(): void {
+    this.#mounted = true
     window.addEventListener(NavigateEvent.name, this.#handleUpdate)
     window.addEventListener('popstate', this.#handleUpdate)
+    this.forceUpdate()
   }
 
   componentWillUnmount(): void {
+    this.#mounted = false
     window.removeEventListener(NavigateEvent.name, this.#handleUpdate)
     window.removeEventListener('popstate', this.#handleUpdate)
   }
@@ -44,9 +50,8 @@ export class Link extends Component<Props> {
 
   get isActive(): boolean {
     if (this.props.active !== undefined) return this.props.active
-    return typeof window !== 'undefined'
-      ? window.location.pathname === this.props.to
-      : false
+    if (!this.#mounted || typeof window === 'undefined') return false
+    return window.location.pathname === this.props.to
   }
 
   handleClick: React.MouseEventHandler<HTMLAnchorElement> = event => {

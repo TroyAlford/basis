@@ -218,6 +218,24 @@ describe('vendor assets', () => {
     }
   })
 
+  test('builds development React exports for HMR vendor bundles', async () => {
+    const root = tempDirectory('basis-vendor-development-')
+
+    try {
+      await symlink(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir')
+      const build = await buildVendorBundle({
+        nodeEnv: 'development',
+        root,
+        specifiers: ['react/jsx-dev-runtime'],
+      })
+      const source = await Bun.file(artifact(build, 'vendor').file).text()
+      expect(source).toContain('jsxDEV')
+      expect(source).not.toContain('jsxDEV=void 0')
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  }, 120_000)
+
   test('wires the discovered vendor bundle into a Server application automatically', async () => {
     const { application, appRoot } = await isolatedVendorApplication()
 
@@ -226,7 +244,7 @@ describe('vendor assets', () => {
       expect(shell).toContain('<!-- VENDORS -->')
 
       const html = await Bun.fetch(`${application.url}/`).then(response => response.text())
-      expect(html).toMatch(/<script src="http:\/\/127\.0\.0\.1:\d+\/assets\/vendor\/vendor\.js"></)
+      expect(html).toContain('<script src="/assets/vendor/vendor.js"></script>')
       expect(html).not.toContain('document.write')
 
       const source = /<script type="module"[^>]+src="([^"]+)"/.exec(html)?.[1]

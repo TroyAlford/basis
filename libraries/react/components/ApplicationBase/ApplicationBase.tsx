@@ -13,6 +13,8 @@ import { Router } from '../Router/Router'
 interface Props {
   /** The URL to redirect to if no route is matched. */
   defaultRoute?: string,
+  /** Server-rendered URL used to match the initial route before hydration. */
+  url?: string,
 }
 
 /** A definition for a route. */
@@ -199,7 +201,7 @@ export class ApplicationBase<
       <Provider value={this.state.context}>
         <RuntimeProvider value={this.state.runtime}>
           {this.layout(
-            <Router>
+            <Router url={this.props.url}>
               {this.renderRoutes()}
             </Router>,
           )}

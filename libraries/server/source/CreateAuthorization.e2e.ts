@@ -20,11 +20,11 @@ describe('resource-scoped create authorization', () => {
   test('allows Owner and Editor, and denies Viewer or cross-workspace creates', async () => {
     await withDatabase('create-owner', rows.alice, async database => {
       expect(await database.create('Resource', resource(rows.visibleWorkspace, 'Owner resource')))
-        .toMatchObject({ created: 1 })
+        .toMatchObject({ id: expect.any(String) })
     })
     await withDatabase('create-editor', rows.alice, async database => {
       expect(await database.create('Resource', resource(rows.editorWorkspace, 'Editor resource')))
-        .toMatchObject({ created: 1 })
+        .toMatchObject({ id: expect.any(String) })
     })
     await withDatabase('create-viewer', rows.alice, async database => {
       const failure = await database.create('Resource', resource(rows.viewerWorkspace, 'Viewer resource'))
@@ -47,7 +47,7 @@ describe('resource-scoped create authorization', () => {
         FROM "WorkspaceMembership"
       `).toEqual([])
       expect(await database.create('Resource', resource(rows.visibleWorkspace, 'Hidden membership')))
-        .toMatchObject({ created: 1 })
+        .toMatchObject({ id: expect.any(String) })
     })
   })
 
@@ -58,7 +58,7 @@ describe('resource-scoped create authorization', () => {
         title: 'Valid parent chain',
         workspace: rows.visibleWorkspace,
       })
-      const parent = created.record?.id
+      const parent = created.id
       expect(parent).toBeDefined()
       await database.sql`
         SELECT SET_CONFIG('actor.id', ${rows.bob}, TRUE)
@@ -75,7 +75,7 @@ describe('resource-scoped create authorization', () => {
       expect(await database.create('ArrayResource', {
         name: 'Valid array',
         scores: [2, 3],
-      })).toMatchObject({ created: 1 })
+      })).toMatchObject({ id: expect.any(String) })
     })
     await withDatabase('create-array-invalid', rows.alice, async database => {
       const failure = await database.create('ArrayResource', {
@@ -93,7 +93,7 @@ describe('resource-scoped create authorization', () => {
         name: 'Owner MTI',
         title: 'Owner MTI',
         workspace: rows.visibleWorkspace,
-      })).toMatchObject({ created: 1 })
+      })).toMatchObject({ id: expect.any(String) })
     })
     await withDatabase('create-mti-invalid', rows.alice, async database => {
       const failure = await database.create('CreateLeaf', {
