@@ -9,10 +9,10 @@ import type { PathFailure, PhysicalPathVariant } from './PathResolution'
 import { resolveCollectionMember, resolvePredicatePath } from './PathResolution'
 import { postgresScalarType } from './PostgresTypes'
 import type { ArrayFilterScope, CollectionFilterScope, Filter } from './Predicate'
-import { ACTOR_FIELD_NAME, INSERTED_FIELD, INSERTED_FIELD_NAME, Predicate } from './Predicate'
+import { ACTOR_FIELD_NAME, Predicate } from './Predicate'
 import { PredicateEligibility } from './PredicateEligibility'
 import { QueryNormalizer } from './QueryNormalizer'
-import type { PhysicalFunction, PhysicalGrant, PhysicalIndex, PhysicalPolicy, PhysicalSchema, PhysicalTable, PhysicalTrigger } from './Schema'
+import type { PhysicalFunction, PhysicalGrant, PhysicalIndex, PhysicalPolicy, PhysicalSchema, PhysicalTable } from './Schema'
 import type { CollectionScope, QueryScope } from './SQL'
 import type { SqlFragment } from './SQL'
 import { SQL } from './SQL'
@@ -312,7 +312,6 @@ export class Graph {
       ...this.#policyFunctions(),
       ...this.#validationFunctions(),
       ...this.#createHelperFunctions(),
-      ...this.#provenanceFunctions(),
     ]
     return {
       ...base,
@@ -328,137 +327,8 @@ export class Graph {
           name: role.name,
         })),
       schemas: [],
-      tables: [...tables, this.#provenanceTable()],
-      triggers: [...base.triggers, ...this.#provenanceTriggers()],
+      tables,
     }
-  }
-
-  /**
-   * Build the transaction-local provenance table used by policy helpers.
-   * @returns The physical table.
-   */
-  #provenanceTable(): PhysicalTable {
-    return {
-      columns: [
-        { name: 'txid', nullable: false, primaryKey: true, sqlType: 'xid8' },
-        { name: 'entity', nullable: false, primaryKey: true, sqlType: 'text' },
-        { name: 'id', nullable: false, primaryKey: true, sqlType: 'text' },
-        { name: 'kind', nullable: false, primaryKey: true, sqlType: 'text' },
-      ],
-      forceRowSecurity: false,
-      indexes: [],
-      name: 'basis.provenance',
-      primaryKey: ['txid', 'entity', 'id', 'kind'],
-      rowSecurity: false,
-      sql: 'create table basis.provenance (\n"txid" xid8 not null,\n"entity" text not null,\n' +
-        '"id" text not null,\n"kind" text not null,\n' +
-        'primary key ("txid", "entity", "id", "kind")\n)',
-    }
-  }
-
-  /**
-   * Build the trigger functions that record transaction-local provenance.
-   * @returns Physical functions.
-   */
-  #provenanceFunctions(): PhysicalFunction[] {
-    const functions: PhysicalFunction[] = []
-    const insertedBody = `
-BEGIN
-  DELETE FROM basis.provenance WHERE "txid" <> pg_current_xact_id();
-  INSERT INTO basis.provenance ("txid", "entity", "id", "kind")
-  VALUES (pg_current_xact_id(), NEW."entity", NEW."id", 'inserted')
-  ON CONFLICT DO NOTHING;
-  RETURN NULL;
-END
-`.trim()
-    functions.push(this.#triggerFunction('basis.record_inserted_entity', insertedBody))
-    for (const relationship of this.definitions.relationships) {
-      const name = `basis.record_affected_${provenanceHash(relationship.name)}`
-      const inserts = (row: 'NEW' | 'OLD') => relationship.between.map(endpoint => (
-        'EXECUTE format(\'INSERT INTO basis.provenance ("txid", "entity", "id", "kind") ' +
-        'SELECT pg_current_xact_id(), "entity", "id", \'\'affected\'\' FROM %I."Entity" ' +
-        'WHERE "id" = $1 ON CONFLICT DO NOTHING\', TG_TABLE_SCHEMA) ' +
-        `USING ${row}.${quoteIdentifier(`${endpoint.field}.id`)};`
-      )).join('\n  ')
-      const body = `
-BEGIN
-  DELETE FROM basis.provenance WHERE "txid" <> pg_current_xact_id();
-  IF TG_OP = 'DELETE' THEN
-    ${inserts('OLD')}
-  ELSIF TG_OP = 'UPDATE' THEN
-    ${inserts('OLD')}
-    ${inserts('NEW')}
-  ELSE
-    ${inserts('NEW')}
-  END IF;
-  RETURN NULL;
-END
-`.trim()
-      functions.push(this.#triggerFunction(name, body))
-    }
-    return functions
-  }
-
-  /**
-   * Build one security-definer trigger function.
-   * @param name - Qualified function name.
-   * @param body - Complete PL/pgSQL body.
-   * @returns The physical function.
-   */
-  #triggerFunction(name: string, body: string): PhysicalFunction {
-    const delimiter = dollarDelimiter(body)
-    const searchPath = 'pg_catalog, basis, pg_temp'
-    return {
-      body,
-      lifecycle: false,
-      name,
-      required: [name],
-      searchPath,
-      securityDefiner: true,
-      signature: '',
-      sql: `CREATE OR REPLACE FUNCTION ${name}() RETURNS trigger ` +
-        `LANGUAGE plpgsql SECURITY DEFINER SET search_path = ${searchPath} AS ${delimiter}\n` +
-        `  ${body}\n${delimiter};`,
-    }
-  }
-
-  /**
-   * Build the provenance triggers for entity insertion and relationship writes.
-   * @returns Physical triggers.
-   */
-  #provenanceTriggers(): PhysicalTrigger[] {
-    const triggers: PhysicalTrigger[] = [{
-      columns: [],
-      constraint: false,
-      deferrable: false,
-      enabled: 'O',
-      functionName: 'record_inserted_entity',
-      initDeferred: false,
-      name: 'basis_record_inserted_entity',
-      sql: 'CREATE TRIGGER basis_record_inserted_entity AFTER INSERT ON "Entity" ' +
-        'FOR EACH ROW EXECUTE FUNCTION basis.record_inserted_entity()',
-      table: 'Entity',
-      type: 5,
-    }]
-    for (const relationship of this.definitions.relationships) {
-      const hash = provenanceHash(relationship.name)
-      const name = `basis_record_affected_${hash}`
-      triggers.push({
-        columns: [],
-        constraint: false,
-        deferrable: false,
-        enabled: 'O',
-        functionName: `record_affected_${hash}`,
-        initDeferred: false,
-        name,
-        sql: `CREATE TRIGGER ${name} AFTER INSERT OR UPDATE OR DELETE ON ` +
-          `${quoteIdentifier(relationship.name)} FOR EACH ROW ` +
-          `EXECUTE FUNCTION basis.record_affected_${hash}()`,
-        table: relationship.name,
-        type: 29,
-      })
-    }
-    return triggers
   }
 
   /**
@@ -836,10 +706,6 @@ END
    */
   #policyPathField(entity: EntityDefinition, name: string): QueryFieldDefinition {
     if (name === ACTOR_FIELD_NAME) return { name: ACTOR_FIELD_NAME, type: FieldType.ID }
-    if (name === INSERTED_FIELD_NAME || name.endsWith(`.${INSERTED_FIELD_NAME}`)) {
-      this.#assertInsertedPath(entity, name)
-      return { ...INSERTED_FIELD, name }
-    }
     if (name.endsWith('.$total') || name.endsWith('.$matched')) {
       throw new Error(`Graph: collection count path "${name}" is not policy-safe`)
     }
@@ -856,118 +722,6 @@ END
       return { ...resolved.terminal, name: `${name}.id` }
     }
     return resolved.terminal
-  }
-
-  /**
-   * Validate one insertion-provenance policy path.
-   * @param entity - Policy entity where the path starts.
-   * @param name - Logical path ending in `$inserted`.
-   * @throws {Error} When the path prefix is not an entity reference.
-   */
-  #assertInsertedPath(entity: EntityDefinition, name: string): void {
-    const prefix = name === INSERTED_FIELD_NAME
-      ? ''
-      : name.slice(0, -`.${INSERTED_FIELD_NAME}`.length)
-    if (prefix === '') return
-    const resolved = resolvePredicatePath(entity, prefix, { definitions: this.definitions })
-    if ('kind' in resolved) this.#throwPolicyPathFailure(entity, prefix, resolved)
-    const terminal = resolved.variants[0]?.fields.at(-1)
-    if (terminal === undefined || 'kind' in terminal || terminal.type !== FieldType.Entity) {
-      throw new Error(
-        `Graph: insertion provenance path "${entity.name}.${name}" must end at an entity reference`,
-      )
-    }
-  }
-
-  /**
-   * Compile one transaction-local insertion-provenance policy expression.
-   * @param entity - Policy entity where the path starts.
-   * @param path - Logical path ending in `$inserted`.
-   * @param baseAlias - Alias of the table owning local entity fields, when present.
-   * @param rootAlias - Alias of the joined `Entity` root row, when present.
-   * @param parentId - Identity expression for a row reached through a reference hop.
-   * @returns The boolean expression and synthetic field.
-   */
-  #insertedPolicyExpression(
-    entity: EntityDefinition,
-    path: string,
-    baseAlias: string | undefined,
-    rootAlias: string | undefined,
-    parentId: string | undefined,
-  ): { readonly expression: string, readonly field: QueryFieldDefinition } {
-    const prefix = path === INSERTED_FIELD_NAME
-      ? ''
-      : path.slice(0, -`.${INSERTED_FIELD_NAME}`.length)
-    let targetName = entity.name
-    let identity: string | undefined
-    if (prefix === '') {
-      identity = rootAlias !== undefined
-        ? `${rootAlias}.${quoteIdentifier('id')}`
-        : baseAlias !== undefined
-          ? `${baseAlias}.${quoteIdentifier('id')}`
-          : parentId
-    } else {
-      const resolved = resolvePredicatePath(entity, prefix, { definitions: this.definitions })
-      if ('kind' in resolved) this.#throwPolicyPathFailure(entity, prefix, resolved)
-      const variant = resolved.variants[0]
-      const terminal = variant?.fields.at(-1)
-      if (!variant || terminal === undefined || 'kind' in terminal || terminal.type !== FieldType.Entity) {
-        throw new Error(`Graph: insertion provenance path "${entity.name}.${path}" is not a reference`)
-      }
-      targetName = terminal.target
-      const rootIdentity = rootAlias !== undefined
-        ? `${rootAlias}.${quoteIdentifier('id')}`
-        : baseAlias !== undefined
-          ? `${baseAlias}.${quoteIdentifier('id')}`
-          : parentId
-      const traversal = this.#canonicalPolicyTraversal(
-        entity,
-        prefix,
-        variant,
-        baseAlias,
-        rootAlias,
-        parentId,
-        rootIdentity,
-        true,
-        this.#nextPolicyFieldAlias(),
-      )
-      identity = this.#policyFieldExpression(
-        terminal,
-        traversal.currentEntity,
-        traversal.currentBase,
-        traversal.currentRoot,
-        traversal.parentId,
-        true,
-        this.#nextPolicyFieldAlias(),
-      )
-    }
-    if (identity === undefined) {
-      throw new Error(`Graph: insertion provenance path "${entity.name}.${path}" has no identity`)
-    }
-    const target = this.#policyEntity(targetName)
-    const entityFilter = target?.abstract === true
-      ? ''
-      : ` AND ${quoteIdentifier('__inserted')}.${quoteIdentifier('entity')} = ${literal(targetName)}`
-    return {
-      expression: `EXISTS (SELECT 1 FROM basis.provenance AS ${quoteIdentifier('__inserted')} ` +
-        `WHERE ${quoteIdentifier('__inserted')}.${quoteIdentifier('txid')} = pg_current_xact_id() ` +
-        `AND ${quoteIdentifier('__inserted')}.${quoteIdentifier('kind')} = 'inserted' ` +
-        `AND ${quoteIdentifier('__inserted')}.${quoteIdentifier('id')} = ${identity}${entityFilter})`,
-      field: { ...INSERTED_FIELD, name: path },
-    }
-  }
-
-  /**
-   * Allocate one collision-free policy-field alias.
-   * @returns The next alias.
-   */
-  #nextPolicyFieldAlias(): () => string {
-    let index = 0
-    return () => {
-      const name = index === 0 ? '__policy_inserted' : `__policy_inserted_${index}`
-      index += 1
-      return name
-    }
   }
 
   /**
@@ -1207,9 +961,6 @@ END
     nextAlias: () => string,
     parentId: string | undefined,
   ): { readonly expression: string, readonly field: QueryFieldDefinition } {
-    if (path === INSERTED_FIELD_NAME || path.endsWith(`.${INSERTED_FIELD_NAME}`)) {
-      return this.#insertedPolicyExpression(entity, path, baseAlias, rootAlias, parentId)
-    }
     if (path.endsWith('.$total') || path.endsWith('.$matched')) {
       throw new Error(`Graph: collection count path "${path}" is not policy-safe`)
     }
@@ -2128,31 +1879,19 @@ END
           ))
           .join(' AND ')
       }
-      const provenanceEntity = entity?.abstract === true
-        ? ''
-        : ` AND "__provenance".${quoteIdentifier('entity')} = ${literal(constraint.owner)}`
       const provenance = relationship
         ? `(
             "__row".xmin = pg_current_xact_id()::xid
             OR pg_xact_status("__row".xmin::text::xid8) = 'in progress'
           )`
-        : `(
-            EXISTS (
-              SELECT 1
-              FROM "Entity" AS "__written"
-              WHERE "__written".${quoteIdentifier('id')} = "__row".${quoteIdentifier('id')}
-                AND (
-                  "__written".xmin = pg_current_xact_id()::xid
-                  OR pg_xact_status("__written".xmin::text::xid8) = 'in progress'
-                )
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM basis.provenance AS "__provenance"
-              WHERE "__provenance".${quoteIdentifier('txid')} = pg_current_xact_id()
-                AND "__provenance".${quoteIdentifier('id')} = "__row".${quoteIdentifier('id')}
-                AND "__provenance".${quoteIdentifier('kind')} IN ('inserted', 'affected')${provenanceEntity}
-            )
+        : `EXISTS (
+            SELECT 1
+            FROM "Entity" AS "__written"
+            WHERE "__written".${quoteIdentifier('id')} = "__row".${quoteIdentifier('id')}
+              AND (
+                "__written".xmin = pg_current_xact_id()::xid
+                OR pg_xact_status("__written".xmin::text::xid8) = 'in progress'
+              )
           )`
       const body = `
         SELECT EXISTS (
@@ -2697,20 +2436,6 @@ function literal(value: unknown): string {
  * Collect root field names used by one canonical predicate.
  * @param filter - Canonical predicate.
  * @returns Root field names in traversal order.
- */
-/**
- * Build one deterministic relationship provenance suffix.
- * @param name - Relationship name.
- * @returns A short stable hash.
- */
-function provenanceHash(name: string): string {
-  return createHash('sha256').update(name).digest('hex').slice(0, 16)
-}
-
-/**
- * Collect every field name referenced by one filter tree.
- * @param filter - Filter to walk.
- * @returns Referenced field names.
  */
 function filterFieldNames(filter: Filter): string[] {
   if ('filters' in filter) {

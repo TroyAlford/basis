@@ -113,8 +113,6 @@ export interface EntityReferenceFieldDefinition {
   readonly name: string,
   /** Whether the reference accepts NULL; omitted preserves optional-reference behavior. */
   readonly nullable?: boolean,
-  /** PostgreSQL foreign-key deletion action; omitted preserves restrictive default behavior. */
-  readonly onDelete?: ForeignKeyDeleteAction,
   /** Referenced entity name. */
   readonly target: string,
   /** Field-kind discriminator. */
@@ -122,9 +120,6 @@ export interface EntityReferenceFieldDefinition {
   /** Whether this reference requires a unique index. */
   readonly unique?: true,
 }
-
-/** Supported declarative PostgreSQL foreign-key deletion actions. */
-export type ForeignKeyDeleteAction = 'Cascade' | 'Restrict'
 
 /** Supported reciprocal navigation cardinalities. */
 export type InverseCardinality = 'Many' | 'One'
@@ -208,8 +203,6 @@ export interface RelationshipEndpointDefinition {
   readonly field: string,
   /** Optional legacy navigation name exposed on the target entity. */
   readonly inverse?: string,
-  /** PostgreSQL foreign-key deletion action; omitted preserves restrictive default behavior. */
-  readonly onDelete?: ForeignKeyDeleteAction,
   /** Referenced entity or supported ancestor. */
   readonly target: string,
 }
@@ -1806,7 +1799,7 @@ function parseRelationshipEndpoint(
   if (!isRecord(value)) {
     throw invalid(`relationship "${relationshipName}" endpoint must be an object`)
   }
-  assertKnownKeys(value, ['field', 'inverse', 'onDelete', 'target'], 'relationship endpoint')
+  assertKnownKeys(value, ['field', 'inverse', 'target'], 'relationship endpoint')
   if (typeof value.field !== 'string' || !/^[a-z][A-Za-z0-9]*$/.test(value.field)) {
     throw invalid(`relationship "${relationshipName}" endpoint field must be a camelCase identifier`)
   }
@@ -1828,15 +1821,9 @@ function parseRelationshipEndpoint(
   validatePhysicalIdentifier(`${value.field}.id`, `relationship "${relationshipName}" endpoint column`)
   validatePhysicalIdentifier(`${relationshipName}_${value.field}_fkey`, `relationship "${relationshipName}" constraint`)
   validatePhysicalIdentifier(`${relationshipName}_${value.field}_idx`, `relationship "${relationshipName}" index`)
-  const onDelete = parseForeignKeyDeleteAction(
-    `relationship "${relationshipName}"`,
-    value.field,
-    value,
-  )
   return {
     field: value.field,
     ...(value.inverse === undefined ? {} : { inverse: value.inverse as string }),
-    ...(onDelete === undefined ? {} : { onDelete }),
     target: value.target,
   }
 }
@@ -2779,25 +2766,6 @@ function parseNullable(
   return value.nullable
 }
 
-/**
- * Validate one declarative foreign-key deletion action.
- * @param owner - Owning entity or relationship name.
- * @param fieldName - Reference or endpoint field name.
- * @param value - Field or endpoint candidate.
- * @returns The authored action, or undefined for the restrictive default.
- */
-function parseForeignKeyDeleteAction(
-  owner: string,
-  fieldName: string,
-  value: Readonly<Record<string, unknown>>,
-): ForeignKeyDeleteAction | undefined {
-  if (value.onDelete === undefined) return undefined
-  if (value.onDelete !== 'Cascade' && value.onDelete !== 'Restrict') {
-    throw invalid(`"${owner}.${fieldName}" onDelete must be Cascade or Restrict`)
-  }
-  return value.onDelete
-}
-
 /** Canonical scalar bounds. */
 interface FieldBounds {
   /** Maximum string length. */
@@ -3090,16 +3058,7 @@ function parseField(
   }
 
   if (value.type === FieldType.Entity) {
-    assertKnownKeys(value, [
-      'default',
-      'field',
-      'inverse',
-      'nullable',
-      'onDelete',
-      'target',
-      'type',
-      'unique',
-    ], 'field')
+    assertKnownKeys(value, ['default', 'field', 'inverse', 'nullable', 'target', 'type', 'unique'], 'field')
     if (ROOT_FIELD_NAMES.has(value.field) || value.field === 'id') {
       throw invalid(`field "${entityName}.${value.field}" is reserved for the universal identity root`)
     }
@@ -3116,7 +3075,6 @@ function parseField(
     const nullable = parseNullable(entityName, value.field, value)
     const defaultValue = parseDefault(entityName, value.field, FieldType.Entity, value)
     const unique = parseUnique(entityName, value.field, value)
-    const onDelete = parseForeignKeyDeleteAction(entityName, value.field, value)
     return {
       field: {
         column: `${value.field}.id`,
@@ -3124,7 +3082,6 @@ function parseField(
         ...(defaultValue === undefined ? {} : { default: defaultValue as string }),
         name: value.field,
         ...(nullable === undefined ? {} : { nullable }),
-        ...(onDelete === undefined ? {} : { onDelete }),
         target: value.target,
         ...(unique === undefined ? {} : { unique }),
         type: FieldType.Entity,
@@ -3775,14 +3732,13 @@ function relationshipForeignKey(
 ): RelationshipForeignKeyDefinition {
   const column = `${endpoint.field}.id`
   const name = `${relationship.name}_${endpoint.field}_fkey`
-  const deletion = foreignKeyDeletion(endpoint.onDelete)
   return {
     column,
     name,
     statement: `alter table ${quoteIdentifier(relationship.name)} ` +
       `add constraint ${quoteIdentifier(name)} ` +
       `foreign key (${quoteIdentifier(column)}) ` +
-      `references ${quoteIdentifier(endpoint.target)} ("id")${deletion} deferrable initially immediate`,
+      `references ${quoteIdentifier(endpoint.target)} ("id") deferrable initially immediate`,
     target: endpoint.target,
   }
 }
@@ -3875,19 +3831,7 @@ function addConstraint(entity: EntityDefinition, field: EntityReferenceFieldDefi
   return `alter table ${quoteIdentifier(entity.name)} ` +
     `add constraint ${quoteIdentifier(constraintName(entity, field))} ` +
     `foreign key (${quoteIdentifier(field.column)}) ` +
-    `references ${quoteIdentifier(field.target)} ("id")${foreignKeyDeletion(field.onDelete)} ` +
-    'deferrable initially immediate'
-}
-
-/**
- * Render one declarative foreign-key deletion action.
- * @param action - Authored action, when present.
- * @returns The SQL suffix, empty for the restrictive default.
- */
-function foreignKeyDeletion(action: ForeignKeyDeleteAction | undefined): string {
-  if (action === 'Cascade') return ' on delete cascade'
-  if (action === 'Restrict') return ' on delete restrict'
-  return ''
+    `references ${quoteIdentifier(field.target)} ("id") deferrable initially immediate`
 }
 
 /**

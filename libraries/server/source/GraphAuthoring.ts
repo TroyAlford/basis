@@ -1,4 +1,4 @@
-import type { ForeignKeyDeleteAction, IdentityFormat, ScalarFieldType } from './EntityDefinitions'
+import type { IdentityFormat, ScalarFieldType } from './EntityDefinitions'
 import type { FieldType } from './EntityDefinitions'
 import type { Constraint } from './EntityDefinitions'
 import type { Action, Security } from './Graph'
@@ -117,8 +117,6 @@ export interface AuthoredReferenceField {
   readonly inverse?: string,
   /** Whether the reference accepts NULL; omitted preserves optional-reference behavior. */
   readonly nullable?: boolean,
-  /** PostgreSQL foreign-key deletion action; omitted preserves restrictive default behavior. */
-  readonly onDelete?: ForeignKeyDeleteAction,
   /** Referenced entity name. */
   readonly target: string,
   /** Entity reference field type. */
@@ -227,8 +225,6 @@ export interface AuthoredRelationshipEndpoint {
   readonly field: string,
   /** Optional legacy inverse navigation name on the target. */
   readonly inverse?: string,
-  /** PostgreSQL foreign-key deletion action; omitted preserves restrictive default behavior. */
-  readonly onDelete?: ForeignKeyDeleteAction,
   /** Referenced entity name. */
   readonly target: string,
 }

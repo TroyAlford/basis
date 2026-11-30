@@ -1177,9 +1177,8 @@ describe('Graph', () => {
     for (const fn of generated) {
       expect(fn.sql).not.toMatch(/\bAS \$\$/u)
       expect(fn.sql).toMatch(/AS \$basis(?:_\d+)?\$/u)
+      expect(fn.body).toContain('$$')
     }
-    const payloadHelpers = generated.filter(fn => fn.body.includes('$$'))
-    expect(payloadHelpers.length).toBeGreaterThanOrEqual(2)
   })
 
 })
