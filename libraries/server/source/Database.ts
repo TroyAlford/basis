@@ -4,7 +4,7 @@ import { SQL } from 'bun'
 import { currentActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
 import { ManagedPostgresService } from './ManagedPostgresService'
-import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
+import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
 import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 import type { Filter } from './Predicate'
@@ -235,7 +235,11 @@ export interface Database extends MutationDatabase {
    * @param filter - Existing filter form.
    * @returns The deleted count.
    */
-  delete(entity: string, filter: MutationFilter): Promise<DeleteResult>,
+  delete(
+    entity: string,
+    filter: MutationFilter,
+    options?: DeleteOptions,
+  ): Promise<DeleteResult>,
   /**
    * Patches every actor-authorized match.
    * @param target - Entity, abstract ancestor, or relationship name.
@@ -352,10 +356,15 @@ class PostgresDatabase implements OwnerDatabase {
    * Delete every actor-authorized match.
    * @param entity - Entity or abstract ancestor name.
    * @param filter - Existing filter form.
+   * @param options - Identity deletion mode.
    * @returns The deleted count.
    */
-  delete(entity: string, filter: MutationFilter): Promise<DeleteResult> {
-    return this.#mutate(transaction => transaction.delete(entity, filter))
+  delete(
+    entity: string,
+    filter: MutationFilter,
+    options?: DeleteOptions,
+  ): Promise<DeleteResult> {
+    return this.#mutate(transaction => transaction.delete(entity, filter, options))
   }
 
   /**
@@ -609,11 +618,17 @@ export class NullDatabase implements Database {
    * Rejects because no database is configured.
    * @param entity - Entity name; unused without a database.
    * @param filter - Mutation filter; unused without a database.
+   * @param options - Identity deletion mode; unused without a database.
    * @returns A rejected promise naming the missing configuration.
    */
-  delete(entity: string, filter: MutationFilter): Promise<DeleteResult> {
+  delete(
+    entity: string,
+    filter: MutationFilter,
+    options?: DeleteOptions,
+  ): Promise<DeleteResult> {
     void entity
     void filter
+    void options
     return Promise.reject(new Error('No database is configured for this server'))
   }
 
@@ -737,11 +752,43 @@ class ManagedDatabase implements Database {
    * Delete every actor-authorized match.
    * @param entity - Entity or abstract ancestor name.
    * @param filter - Existing filter form.
+   * @param options - Identity deletion mode.
    * @returns The deleted count.
    */
-  delete(entity: string, filter: MutationFilter): Promise<DeleteResult> {
+  delete(
+    entity: string,
+    filter: MutationFilter,
+    options?: DeleteOptions,
+  ): Promise<DeleteResult> {
     if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.delete(entity, filter)
+    if (this.#entities?.isA(entity, 'User')) {
+      return this.#deleteUser(entity, filter, options)
+    }
+    return this.#database.delete(entity, filter, options)
+  }
+
+  /**
+   * Delete a User through the existing owner transaction boundary.
+   * @param entity - User entity or concrete subtype.
+   * @param filter - Existing filter form.
+   * @param options - Identity deletion mode.
+   * @returns The deleted count.
+   */
+  async #deleteUser(
+    entity: string,
+    filter: MutationFilter,
+    options?: DeleteOptions,
+  ): Promise<DeleteResult> {
+    if (!this.#database) throw new Error('Managed database is not connected')
+    const [scope] = await this.#database.sql<{ schema: string }[]>`
+      SELECT current_schema() AS "schema"
+    `
+    if (!scope) throw new Error('Managed database schema is unavailable')
+    const schema = `"${scope.schema.replaceAll('"', '""')}"`
+    return this.asOwner(owner => owner.tx(async tx => {
+      await tx`SELECT set_config('search_path', ${`${schema}, public, basis, pg_temp`}, true)`
+      return tx.delete(entity, filter, options)
+    }))
   }
 
   /**

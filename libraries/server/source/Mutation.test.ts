@@ -435,14 +435,6 @@ describe('Mutation', () => {
     expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
   })
 
-  test('rejects generic User deletion before selecting rows', async () => {
-    const sql = new FakeSQL()
-    const error = await failure(() => runner(sql).delete('Member', {}))
-    expect(error.code).toBe('operation')
-    expect(error.message).toContain('Authorization.deleteUser')
-    expect(sql.calls).toEqual([])
-  })
-
   test('compiles changed keyed writes with exact SQL', async () => {
     const job = new FakeSQL()
     job.rows = [{ entity: 'Job', id: '00000000-0000-4000-8000-000000000001' }]

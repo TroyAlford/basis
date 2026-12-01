@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { currentActor, runAsActor } from './ActorContext'
-import { Action, Graph, Security } from './Graph'
+import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 
 const actorA = '00000000-0000-4000-8000-000000000201'
 const actorB = '00000000-0000-4000-8000-000000000202'
@@ -103,6 +104,19 @@ function withAuditDatabase<T>(
           (${actorA}, 'Actor A'),
           (${actorB}, 'Actor B'),
           (${actorC}, 'Actor C')
+      `
+      await database.sql`
+        INSERT INTO "UserRole" ("user.id", "role.id")
+        VALUES (${actorC}, ${ADMIN_ROLE_ID})
+      `
+      const identity = randomUUID()
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES (${identity}, 'test:actor-a', 'ExternalIdentity')
+      `
+      await database.sql`
+        INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
+        VALUES (${identity}, 'test', 'actor-a', FALSE, ${actorA})
       `
     },
   })
@@ -367,6 +381,68 @@ describe('Automatic entity audit metadata', () => {
       }
 
       expect(await auditRow(database, created.id)).toEqual(before)
+    })
+  })
+
+  test('enforces the User identity lifecycle inside the transaction', async () => {
+    await withAuditDatabase('audit-user-lifecycle', actorA, async database => {
+      const item = await database.create('Item', { name: 'Lifecycle', title: 'Lifecycle' })
+      await Bun.sleep(5)
+      await asActor(database, actorB, () => database.edit(
+        'Item',
+        { field: 'id', operator: '$eq', value: item.id },
+        { title: 'Edited' },
+      ))
+      const attributed = await auditRow(database, item.id)
+
+      await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
+        tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
+      )))).rejects.toThrow('Only the User or an administrator can delete a User')
+
+      expect(await asActor(database, actorA, () => database.asOwner(owner => owner.tx(
+        tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
+      )))).toMatchObject({ deleted: 1 })
+      const [deleted] = await database.sql<{ deletedAt: string | null }[]>`
+        SELECT "deletedAt"::TEXT AS "deletedAt"
+        FROM "User"
+        WHERE "id" = ${actorA}
+      `
+      expect(await auditRow(database, item.id)).toEqual(attributed)
+
+      expect(await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+        tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
+      )))).toMatchObject({ deleted: 1 })
+      expect(await database.sql<{ deletedAt: string | null }[]>`
+        SELECT "deletedAt"::TEXT AS "deletedAt"
+        FROM "User"
+        WHERE "id" = ${actorA}
+      `).toEqual([{ deletedAt: deleted?.deletedAt ?? null }])
+      expect(await database.sql<{ id: string | null }[]>`
+        SELECT basis.resolve_identity(${database.schema}, ${actorA}) AS "id"
+      `).toEqual([{ id: null }])
+
+      const hard = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+        tx => tx.create('User', { label: 'Hard delete', name: 'Hard delete' }),
+      )))
+      await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
+        tx => tx.delete(
+          'User',
+          { field: 'id', operator: '$eq', value: hard.id },
+          { hard: true },
+        ),
+      )))).rejects.toThrow('Administrator required to hard-delete a User')
+      expect(await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+        tx => tx.delete(
+          'User',
+          { field: 'id', operator: '$eq', value: hard.id },
+          { hard: true },
+        ),
+      )))).toMatchObject({ deleted: 1 })
+      expect(await database.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS "count"
+        FROM "User"
+        WHERE "id" = ${hard.id}
+      `).toEqual([{ count: 0 }])
     })
   })
 

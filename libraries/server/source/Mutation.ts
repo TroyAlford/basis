@@ -2,6 +2,7 @@ import type { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
+import { ADMIN_ROLE_ID } from './Graph'
 import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
@@ -234,6 +235,12 @@ export interface DeleteResult {
   readonly deleted: number,
 }
 
+/** Options for one delete operation. */
+export interface DeleteOptions {
+  /** Whether to hard-delete an identity instead of soft-deleting it. */
+  readonly hard?: boolean,
+}
+
 /** Result of an upsert operation. */
 export interface UpsertResult<RecordShape extends MutationRecord = MutationRecord> {
   /** `1` when the create branch ran, otherwise `0`. */
@@ -265,11 +272,13 @@ export interface MutationDatabase {
    * Delete every actor-authorized entity or relationship selected by the filter.
    * @param target - Exact entity, abstract ancestor, or relationship name.
    * @param filter - Existing string, structured, or shorthand filter.
+   * @param options - Identity deletion mode.
    * @returns The deleted count.
    */
   delete(
     target: string,
     filter: MutationFilter,
+    options?: DeleteOptions,
   ): Promise<DeleteResult>,
   /**
    * Patch every actor-authorized entity or relationship selected by the filter.
@@ -462,7 +471,7 @@ export function mutationRunner(
     create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
       create(options, target, values)
     )) as MutationDatabase['create'],
-    delete: (target, filter) => remove(options, target, filter),
+    delete: (target, filter, deleteOptions) => remove(options, target, filter, deleteOptions),
     edit: (target, filter, changes) => edit(options, target, filter, changes),
     upsert: (target, filter, values) => upsert(options, target, filter, values),
   }
@@ -664,14 +673,24 @@ async function editTarget(
  * @param options - Canonical definitions and transaction client.
  * @param target - Entity, abstract ancestor, or relationship name.
  * @param filter - Existing filter form.
+ * @param deleteOptions - Identity deletion mode.
  * @returns The deleted count.
  */
 async function remove(
   options: MutationOptions,
   target: string,
   filter: MutationFilter,
+  deleteOptions?: DeleteOptions,
 ): Promise<DeleteResult> {
-  return removeTarget(options, resolveTarget(options.entities, target), filter)
+  return removeTarget(
+    options,
+    resolveTarget(options.entities, target),
+    filter,
+    undefined,
+    false,
+    undefined,
+    deleteOptions,
+  )
 }
 
 /**
@@ -682,6 +701,7 @@ async function remove(
  * @param scope - Optional owning-collection constraint.
  * @param collect - Whether to snapshot every deleted record.
  * @param restriction - Optional authored collection predicate.
+ * @param deleteOptions - Identity deletion mode.
  * @returns The deleted count and records.
  */
 async function removeTarget(
@@ -691,20 +711,13 @@ async function removeTarget(
   scope?: ScopeCondition,
   collect = false,
   restriction?: MutationFilter,
+  deleteOptions?: DeleteOptions,
 ): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
-  if (target.kind === 'entity' && (
-    options.entities.isA(target.name, 'User') || options.entities.isA('User', target.name)
-  )) {
-    throw new MutationError(
-      'operation',
-      'User deletion requires Authorization.deleteUser',
-    )
-  }
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
   const outcome = await withMutationSavepoint(options.sql, async () => {
     const snapshots = collect ? await snapshotTarget(options, matches) : []
-    const deleted = await deleteTarget(options, target, matches)
+    const deleted = await deleteTarget(options, target, matches, deleteOptions)
     return { deleted, snapshots }
   })
   for (const transition of outcome.deleted) {
@@ -1233,70 +1246,23 @@ async function applyTarget(
 }
 
 /**
- * Deactivate one User identity through the canonical intrinsic-field write.
- * @param entities - Canonical definitions.
- * @param sql - Owner-scoped transaction client.
- * @param id - User id.
- */
-export async function deactivateUserIdentity(
-  entities: EntityDefinitions,
-  sql: BunSQL,
-  id: string,
-): Promise<void> {
-  const user = requireEntity(entities, 'User')
-  const target: EntityPersistedTarget = {
-    definition: user,
-    keyColumns: ['id'],
-    keys: ['id'],
-    kind: 'entity',
-    name: 'User',
-    table: 'User',
-  }
-  const identity = { keys: [id], target: 'User' }
-  const options: MutationOptions = { entities, lifecycle: new MutationLifecycle(), sql }
-  const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
-  const applied = await applyTarget(options, target, [identity], new Map(), [{
-    column: 'deletedAt',
-    compare: true,
-    expression: deletedAt,
-  }])
-  await verifyTarget(options, target, [identity])
-  if (applied.transitions.length !== 1) {
-    throw new MutationError('infrastructure', 'The User identity was not deactivated')
-  }
-}
-
-/**
- * Hard-delete one unreferenced User identity through the canonical MTI delete chain.
- * @param entities - Canonical definitions.
- * @param sql - Owner-scoped transaction client.
- * @param id - User id.
- */
-export async function hardDeleteUserIdentity(
-  entities: EntityDefinitions,
-  sql: BunSQL,
-  id: string,
-): Promise<void> {
-  requireEntity(entities, 'User')
-  const deleted = await deleteChain(sql, 'User', [], [id])
-  if (deleted.length !== 1) {
-    throw new MutationError('infrastructure', 'The User identity was not hard-deleted')
-  }
-}
-
-/**
  * Delete one target's selected identities.
  * @param options - Canonical definitions and transaction client.
  * @param target - Persisted target.
  * @param matches - Selected identities.
+ * @param deleteOptions - Identity deletion mode.
  * @returns Identities PostgreSQL allowed to delete.
  */
 async function deleteTarget(
   options: MutationOptions,
   target: PersistedTarget,
   matches: readonly RecordIdentity[],
+  deleteOptions?: DeleteOptions,
 ): Promise<readonly IdentityTransition[]> {
   if (matches.length === 0) return []
+  if (deleteOptions?.hard === true && !options.entities.isA(target.name, 'User')) {
+    throw new MutationError('operation', 'Hard deletion is only valid for User identities')
+  }
   if (target.kind === 'relationship') {
     return deleteKeyedIdentities(options.sql, {
       keyColumns: target.keyColumns,
@@ -1306,6 +1272,10 @@ async function deleteTarget(
   }
   const deleted: IdentityTransition[] = []
   for (const [leaf, identities] of groupByIdentity(matches)) {
+    if (options.entities.isA(leaf, 'User')) {
+      deleted.push(...await deleteUsers(options, leaf, identities, deleteOptions?.hard === true))
+      continue
+    }
     const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
     const deletedIds = await deleteChain(
       options.sql,
@@ -1319,6 +1289,71 @@ async function deleteTarget(
     }
   }
   return deleted
+}
+
+/**
+ * Soft- or hard-delete one group of User identities.
+ * @param options - Canonical definitions and transaction client.
+ * @param leaf - Concrete User subtype.
+ * @param identities - Selected identities.
+ * @param hard - Whether to physically remove the identities.
+ * @returns Deleted identity transitions.
+ */
+async function deleteUsers(
+  options: MutationOptions,
+  leaf: string,
+  identities: readonly RecordIdentity[],
+  hard: boolean,
+): Promise<readonly IdentityTransition[]> {
+  const [authorization] = await options.sql<{ actor: string | null, admin: boolean }[]>`
+    SELECT
+      nullif(current_setting('actor.id', true), '') AS "actor",
+      basis.has_role(current_schema(), ${ADMIN_ROLE_ID}) AS "admin"
+  `
+  const actor = authorization?.actor ?? null
+  const admin = authorization?.admin === true
+  if (hard && !admin) {
+    throw new MutationError('authorization', 'Administrator required to hard-delete a User')
+  }
+  const allowed = identities.every(identity => admin || (
+    actor !== null && identity.keys[0] === actor
+  ))
+  if (!allowed) {
+    throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
+  }
+  if (hard) {
+    const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
+    const deletedIds = await deleteChain(
+      options.sql,
+      leaf,
+      ancestry,
+      identities.map(identity => identity.keys[0] as string),
+    )
+    if (deletedIds.length !== identities.length) {
+      throw new MutationError('authorization', 'The User row is not authorized for deletion')
+    }
+    return deletedIds.map(id => {
+      const identity = { keys: [id], target: leaf }
+      return { after: identity, before: identity, changed: true }
+    })
+  }
+  const user = requireEntity(options.entities, 'User')
+  const target: EntityPersistedTarget = {
+    definition: user,
+    keyColumns: ['id'],
+    keys: ['id'],
+    kind: 'entity',
+    name: 'User',
+    table: 'User',
+  }
+  const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
+  const applied = await applyTarget(options, target, identities, new Map(), [{
+    column: 'deletedAt',
+    compare: true,
+    expression: deletedAt,
+  }])
+  await verifyTarget(options, target, identities)
+  return applied.transitions
 }
 
 /**

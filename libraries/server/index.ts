@@ -79,6 +79,7 @@ export type {
   CollectionMutationResult,
   CollectionMutationTarget,
   CreateResult,
+  DeleteOptions,
   DeleteResult,
   EditResult,
   MutationDatabase,
