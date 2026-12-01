@@ -583,6 +583,135 @@ describe('Authorization RLS', () => {
     }
   }, 30_000)
 
+  test('soft-deletes Users through the trusted identity boundary', async () => {
+    const install = tempDirectory('basis-authorization-user-delete-')
+    const userGraph = new Graph({
+      entities: [{
+        fields: [{ field: 'email', type: 'String' }],
+        name: 'User',
+        security: {
+          [Action.Read]: [
+            { role: 'admin' },
+            { where: 'id = $me' },
+          ],
+        },
+      }],
+      security: {
+        UserRole: { [Action.Manage]: { role: 'admin' } },
+      },
+    })
+    const server = await start(install, userGraph)
+    try {
+      const authorization = server.auth
+      if (!authorization) throw new Error('authorization did not initialize')
+      const admin = await authorization.bootstrap({
+        displayName: 'Admin',
+        email: 'admin@example.com',
+        provider: 'test',
+        subject: 'admin',
+      })
+      const member = await authorization.enrollIdentity('test', 'member', {
+        email: 'member@example.com',
+      })
+      const other = await authorization.enrollIdentity('test', 'other', {
+        email: 'other@example.com',
+      })
+      if (!admin.userId || !member || !other) throw new Error('identity mapping failed')
+      await runAsActor({ id: admin.userId }, () => authorization.assignRole(member, ADMIN_ROLE_ID))
+
+      expect(await runAsActor({ id: member }, () => authorization.can('manage', 'UserRole')))
+        .toBe(true)
+      await expect(runAsActor({ id: member }, () => server.db.tx(async sql => sql.delete(
+        'User',
+        { field: 'id', operator: '$eq', value: member },
+      )))).rejects.toThrow('not authorized')
+      expect(await runAsActor({ id: member }, () => server.db.delete(
+        'User',
+        { field: 'id', operator: '$eq', value: member },
+      ))).toMatchObject({ deleted: 1 })
+
+      const retained = await server.db.asOwner(async owner => {
+        const [row] = await owner.sql<{
+          createdBy: string | null,
+          deletedAt: string | null,
+          lastUpdatedBy: string | null,
+        }[]>`
+          SELECT
+            u."deletedAt"::TEXT AS "deletedAt",
+            e."createdBy.id" AS "createdBy",
+            e."lastUpdatedBy.id" AS "lastUpdatedBy"
+          FROM "User" u
+          JOIN "Entity" e ON e."id" = u."id"
+          WHERE u."id" = ${member}
+        `
+        return row
+      })
+      expect({
+        deleted: retained?.deletedAt != null,
+        lastUpdatedBy: retained?.lastUpdatedBy,
+      }).toEqual({ deleted: true, lastUpdatedBy: member })
+
+      expect(await authorization.enrollIdentity('test', 'member')).toBeNull()
+      expect(await authorization.resolve(member)).toBeNull()
+      expect(await runAsActor({ id: member }, () => authorization.can('manage', 'UserRole')))
+        .toBe(false)
+
+      server.identity({ get: () => member } as unknown as Identity)
+      server.api([HttpVerb.Get], 'deleted-session', async (_params, context) => (
+        Response.json(context.identity)
+      ))
+      expect(await (await server.handle(new Request('http://localhost/api/deleted-session')))?.json())
+        .toBeNull()
+
+      await expect(runAsActor({ id: other }, () => server.db.delete(
+        'User',
+        { field: 'id', operator: '$eq', value: member },
+      ))).rejects.toThrow('Only the User or an administrator can delete a User')
+      expect(await runAsActor({ id: admin.userId }, () => server.db.delete(
+        'User',
+        { field: 'id', operator: '$eq', value: other },
+      ))).toMatchObject({ deleted: 1 })
+
+      const hard = randomUUID()
+      await server.db.asOwner(owner => owner.tx(async sql => {
+        await sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${hard}, 'Hard delete', 'User')
+        `
+        await sql`
+          INSERT INTO "User" ("id", "email")
+          VALUES (${hard}, 'hard@example.com')
+        `
+      }))
+      await runAsActor({ id: other }, () => server.db.tx(async sql => {
+        await sql`
+          DELETE FROM "User"
+          WHERE "id" = ${hard}
+        `
+      }))
+      expect(await server.db.asOwner(owner => owner.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS "count" FROM "User" WHERE "id" = ${hard}
+      `)).toEqual([{ count: 1 }])
+
+      await server.db.asOwner(owner => owner.tx(async sql => {
+        await sql`
+          DELETE FROM "User"
+          WHERE "id" = ${hard}
+        `
+        await sql`
+          DELETE FROM "Entity"
+          WHERE "id" = ${hard}
+        `
+      }))
+      expect(await server.db.asOwner(owner => owner.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS "count" FROM "User" WHERE "id" = ${hard}
+      `)).toEqual([{ count: 0 }])
+    } finally {
+      await server.shutdown()
+      removeService(install)
+    }
+  })
+
   test('passes the verified OAuth profile through the Server owner', async () => {
     const install = tempDirectory('basis-authorization-oauth-profile-')
     const oauthGraph = new Graph({

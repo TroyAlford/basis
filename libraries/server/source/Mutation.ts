@@ -636,7 +636,7 @@ async function editTarget(
     const applied = await applyTarget(options, target, mutable, normalized)
     const transitions = applied.transitions
     const written = transitions.map(transition => transition.after)
-    await verifyTarget(options, target, written, applied.changed)
+    await verifyTarget(options, target, written)
     if (collect) {
       return {
         mutable,
@@ -771,7 +771,7 @@ async function upsertTarget(
     const applied = await applyTarget(options, target, mutable, changes)
     const transitions = applied.transitions
     const written = transitions.map(transition => transition.after)
-    await verifyTarget(options, target, written, applied.changed)
+    await verifyTarget(options, target, written)
     const [match] = written
     if (match === undefined) {
       throw new MutationError('infrastructure', 'Upsert edit lost its mutable row')
@@ -1111,18 +1111,15 @@ async function authorizeTarget(
 }
 
 /**
- * Verify that written identities remain authorized for update and maintain
- * last-update metadata for identities whose values actually changed.
+ * Verify that written identities remain authorized for update.
  * @param options - Canonical definitions and transaction client.
  * @param target - Persisted target.
  * @param matches - Written identities.
- * @param changed - Identities whose persisted values actually changed.
  */
 async function verifyTarget(
   options: MutationOptions,
   target: PersistedTarget,
   matches: readonly RecordIdentity[],
-  changed: readonly RecordIdentity[] = matches,
 ): Promise<void> {
   const allowed = await authorizeTarget(options, target, matches)
   if (allowed.length !== matches.length) {
@@ -1133,27 +1130,6 @@ async function verifyTarget(
         : 'The resulting entity state is not authorized for update',
     )
   }
-  if (changed.length === 0) return
-
-  const audit = [
-    ['lastUpdatedAt', auditTimestamp()],
-    ['lastUpdatedBy.id', auditActor()],
-  ] as const
-  if (target.kind === 'relationship') {
-    await writeAuditIdentities(options.sql, {
-      definition: target.definition,
-      keyColumns: target.keyColumns,
-      table: target.relationship.name,
-      target: target.relationship.name,
-    }, changed, audit)
-    return
-  }
-  await writeAuditIdentities(options.sql, {
-    definition: target.definition,
-    keyColumns: ['id'],
-    table: 'Entity',
-    target: 'Entity',
-  }, changed, audit)
 }
 
 /**
@@ -1172,7 +1148,7 @@ async function applyTarget(
 ): Promise<AppliedTarget> {
   if (matches.length === 0) return { changed: [], transitions: [] }
   if (target.kind === 'relationship') {
-    const transitions = await writeTargetIdentities(options, target, matches, changes)
+    const transitions = await writeTargetIdentities(options, target, matches, changes, true, true)
     return {
       changed: transitions.filter(transition => transition.changed).map(transition => transition.after),
       transitions,
@@ -1193,15 +1169,36 @@ async function applyTarget(
   }
   let transitions: readonly IdentityTransition[] = []
   const changed = new Map<string, RecordIdentity>()
+  const audited = new Set<string>()
   for (const [owner, ownerChanges] of byOwner) {
     transitions = await writeTargetIdentities(
       options,
       { ...target, table: owner },
       matches,
       ownerChanges,
+      true,
+      owner === 'Entity',
     )
     for (const transition of transitions) {
-      if (transition.changed) changed.set(identityKey(transition.after), transition.after)
+      if (!transition.changed) continue
+      const key = identityKey(transition.after)
+      changed.set(key, transition.after)
+      if (owner === 'Entity') audited.add(key)
+    }
+  }
+  const pending = [...changed].filter(([key]) => !audited.has(key)).map(([, identity]) => identity)
+  if (pending.length > 0) {
+    const rootAudit = await writeKeyedIdentities(options.sql, {
+      definition: target.definition,
+      keyColumns: ['id'],
+      table: 'Entity',
+      target: 'Entity',
+    }, pending, auditWrites())
+    if (rootAudit.some(transition => !transition.changed)) {
+      throw new MutationError(
+        'authorization',
+        'The resulting entity state is not authorized for update',
+      )
     }
   }
   return { changed: [...changed.values()], transitions }
@@ -1233,38 +1230,35 @@ async function softDeleteUsers(
     throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
   }
 
-  for (const identity of allowed) {
-    const id = identity.keys[0] as string
-    const [result] = await options.sql<{ before: string | null, updated: boolean }[]>`
-      WITH before AS (
-        SELECT "deletedAt" AS "value" FROM "User" WHERE "id" = ${id}
-      ),
-      updated AS (
-        UPDATE "User"
-        SET "deletedAt" = COALESCE("deletedAt", statement_timestamp())
-        WHERE "id" = ${id}
-        RETURNING "id"
-      )
-      SELECT before."value" AS "before", EXISTS(SELECT 1 FROM updated) AS "updated"
-      FROM before
-    `
-    if (!result) {
-      throw new MutationError('authorization', 'The User row is not visible for deletion')
-    }
-    if (result.before === null) {
-      if (!result.updated) {
-        throw new MutationError('authorization', 'The User row is not authorized for deletion')
-      }
-      await options.sql`
-        UPDATE "Entity"
-        SET
-          "lastUpdatedAt" = statement_timestamp(),
-          "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
-        WHERE "id" = ${id}
-      `
+  const failure = 'The User row is not authorized for deletion'
+  const target: EntityPersistedTarget = {
+    definition: user,
+    keyColumns: ['id'],
+    keys: ['id'],
+    kind: 'entity',
+    name: 'User',
+  }
+  const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
+  const transitions = await writeKeyedIdentities(options.sql, {
+    definition: user,
+    keyColumns: ['id'],
+    table: 'User',
+    target: 'User',
+  }, allowed, [{ column: 'deletedAt', compare: true, expression: deletedAt }])
+  const changed = transitions.filter(transition => transition.changed)
+  if (changed.length > 0) {
+    const audited = await writeKeyedIdentities(options.sql, {
+      definition: user,
+      keyColumns: ['id'],
+      table: 'Entity',
+      target: 'Entity',
+    }, changed.map(transition => transition.after), auditWrites())
+    if (audited.some(transition => !transition.changed)) {
+      throw new MutationError('authorization', failure)
     }
   }
-  return allowed.map(identity => ({ after: identity, before: identity, changed: true }))
+  await verifyTarget(options, target, allowed)
+  return transitions
 }
 
 /**
@@ -1309,12 +1303,45 @@ async function deleteTarget(
 }
 
 /**
+ * Build physical assignments for normalized logical changes.
+ * @param definition - Entity definition owning the fields.
+ * @param changes - Normalized logical field changes.
+ * @returns Assignments participating in actual-change detection.
+ */
+function fieldWrites(
+  definition: EntityDefinition,
+  changes: ReadonlyMap<string, unknown>,
+): WriteColumn[] {
+  return [...changes].map(([name, value]) => {
+    const field = findField(definition, name)
+    return {
+      column: fieldColumn(field),
+      compare: true,
+      field,
+      value,
+    }
+  })
+}
+
+/**
+ * Build the intrinsic last-update assignments shared by entities and edges.
+ * @returns Audit assignments excluded from actual-change detection.
+ */
+function auditWrites(): WriteColumn[] {
+  return [
+    { column: 'lastUpdatedAt', compare: false, expression: auditTimestamp() },
+    { column: 'lastUpdatedBy.id', compare: false, expression: auditActor() },
+  ]
+}
+
+/**
  * Probe or update rows by one target's canonical key tuple.
  * @param options - Canonical definitions and transaction client.
  * @param target - Persisted target.
  * @param matches - Identities to write.
  * @param changes - Normalized field changes.
  * @param requireComplete - Whether every selected identity must be written.
+ * @param audit - Whether to include last-update assignments in the write.
  * @returns Written identities in selected order.
  */
 async function writeTargetIdentities(
@@ -1323,27 +1350,32 @@ async function writeTargetIdentities(
   matches: readonly RecordIdentity[],
   changes: ReadonlyMap<string, unknown>,
   requireComplete = true,
+  audit = false,
 ): Promise<readonly IdentityTransition[]> {
   if (matches.length === 0) return []
   if (target.kind === 'entity') {
     const written: IdentityTransition[] = []
     for (const [leaf, identities] of groupByIdentity(matches)) {
+      const columns = fieldWrites(target.definition, changes)
+      if (audit && columns.length > 0) columns.push(...auditWrites())
       written.push(...await writeKeyedIdentities(options.sql, {
         definition: target.definition,
         keyColumns: ['id'],
         table: target.table ?? leaf,
         target: leaf,
-      }, identities, changes, requireComplete))
+      }, identities, columns, requireComplete))
     }
     return written
   }
   const relationship = target.relationship
+  const columns = fieldWrites(target.definition, changes)
+  if (audit && columns.length > 0) columns.push(...auditWrites())
   return writeKeyedIdentities(options.sql, {
     definition: target.definition,
     keyColumns: target.keyColumns,
     table: relationship.name,
     target: relationship.name,
-  }, matches, changes, requireComplete)
+  }, matches, columns, requireComplete)
 }
 
 /**
@@ -1628,6 +1660,8 @@ function requiredField(field: EffectiveFieldDefinition): boolean {
 interface WriteColumn {
   /** Physical column name. */
   readonly column: string,
+  /** Whether this assignment participates in keyed-update change detection. */
+  readonly compare?: boolean,
   /** Explicit SQL expression, used for intrinsic audit columns. */
   readonly expression?: SqlFragment,
   /** Canonical field metadata, absent for root special columns. */
@@ -1863,7 +1897,7 @@ function fragmentStatement(fragment: SqlFragment): WriteStatement {
  * @param sql - Transaction-scoped SQL client.
  * @param target - Physical table and key metadata.
  * @param identities - Frozen identities.
- * @param changes - Logical field changes.
+ * @param columns - Bound values and intrinsic expressions to assign.
  * @param requireComplete - Whether every selected identity must be written.
  * @returns Written identity transitions in selected order.
  */
@@ -1871,36 +1905,54 @@ async function writeKeyedIdentities(
   sql: BunSQL,
   target: KeyedWriteTarget,
   identities: readonly RecordIdentity[],
-  changes: ReadonlyMap<string, unknown>,
+  columns: readonly WriteColumn[],
   requireComplete = true,
 ): Promise<readonly IdentityTransition[]> {
   if (identities.length === 0) return []
-  if (changes.size === 0) {
-    return writeKeyedAuthorizationProbe(sql, target, identities, requireComplete)
+  const probe = columns.length === 0
+  let writes: readonly WriteColumn[] = columns
+  if (probe) {
+    const column = target.keyColumns[0] as string
+    writes = [{
+      column,
+      compare: false,
+      expression: sqlText(quote(column)),
+    }]
   }
-  const writes = [...changes].map(([name, value]) => {
-    const field = findField(target.definition, name)
-    const column = fieldColumn(field)
-    return {
-      assignment: sqlFragment`${sqlText(quote(column))} = ${valueFragment(value, field)}`,
-      comparison: sqlFragment`${sqlText(`${quote('r')}.${quote(column)}`)} IS DISTINCT FROM ${
-        valueFragment(value, field)}`,
-    }
-  })
-  const assignmentValues = writes.reduce((total, write) => (
-    total + write.assignment.values.length
-  ), 0)
-  const comparisonValues = writes.reduce((total, write) => (
-    total + write.comparison.values.length
-  ), 0)
-  const changedKeys = target.keyColumns.map((column, index) => (
-    `CASE WHEN ${quote('updated')}.${quote('ord')} IS NULL THEN ${
-      quote('population')}.${quote(`k${index}`)} ELSE ${
-      quote('updated')}.${quote(column)} END AS ${quote(column)}`
+  const assignments = writes.map(write => ({
+    value: write.expression ?? valueFragment(write.value, write.field),
+    write,
+  }))
+  const sets = assignments.map(({ value, write }) => (
+    sqlFragment`${sqlText(quote(write.column))} = ${value}`
   ))
+  const comparisons = assignments
+    .filter(({ write }) => write.compare !== false)
+    .map(({ value, write }) => (
+      sqlFragment`${sqlText(`${quote('r')}.${quote(write.column)}`)} IS DISTINCT FROM ${value}`
+    ))
+  const assignmentValues = assignments.reduce((total, assignment) => (
+    total + assignment.value.values.length
+  ), 0)
+  const comparisonValues = comparisons.reduce((total, comparison) => (
+    total + comparison.values.length
+  ), 0)
+  const changedKeys = target.keyColumns.map((column, index) => {
+    const original = `${quote('population')}.${quote(`k${index}`)}`
+    const updated = `${quote('updated')}.${quote(column)}`
+    return `CASE WHEN ${quote('updated')}.${quote('ord')} IS NULL THEN ${original} ` +
+      `ELSE ${updated} END AS ${quote(column)}`
+  })
   const updatedKeys = target.keyColumns.map(column => (
     `${quote('r')}.${quote(column)} AS ${quote(column)}`
   ))
+  const changed = comparisons.length === 0
+    ? sqlFragment``
+    : sqlFragment` AND (${sqlConcat(comparisons, ' OR ')})`
+  const join = probe ? sqlFragment`JOIN` : sqlFragment`LEFT JOIN`
+  const filter = probe
+    ? sqlFragment` WHERE ${sqlText(quote('updated'))}.${sqlText(quote('ord'))} IS NOT NULL`
+    : sqlFragment``
   const transitions: IdentityTransition[] = []
   for (const population of keyedPopulations(
     target.keyColumns,
@@ -1909,9 +1961,8 @@ async function writeKeyedIdentities(
   )) {
     const statement = sqlFragment`WITH ${population.cte}, ${
       sqlText(quote('updated'))} AS (UPDATE ${sqlText(quote(target.table))} AS ${
-      sqlText(quote('r'))} SET ${sqlConcat(writes.map(write => write.assignment), ', ')} FROM ${
-      sqlText(quote('population'))} WHERE ${sqlText(population.join)} AND (${
-      sqlConcat(writes.map(write => write.comparison), ' OR ')}) RETURNING ${
+      sqlText(quote('r'))} SET ${sqlConcat(sets, ', ')} FROM ${
+      sqlText(quote('population'))} WHERE ${sqlText(population.join)}${changed} RETURNING ${
       sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}, ${
       sqlText(updatedKeys.join(', '))})
       SELECT ${sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))},
@@ -1919,82 +1970,8 @@ async function writeKeyedIdentities(
         (${sqlText(quote('updated'))}.${sqlText(quote('ord'))} IS NOT NULL) AS ${
           sqlText(quote('changed'))}
       FROM ${sqlText(quote('population'))}
-      LEFT JOIN ${sqlText(quote('updated'))} ON ${sqlText(quote('updated'))}.${
-        sqlText(quote('ord'))} = ${sqlText(quote('population'))}.${sqlText(quote('ord'))}`
-    const rows = await execute(sql, fragmentStatement(statement))
-    transitions.push(...keyedTransitions(
-      population,
-      rows,
-      target.target,
-      `The resulting ${target.target} state is not authorized for update`,
-      false,
-    ))
-  }
-  return transitions
-}
-
-/**
- * Write intrinsic audit expressions through the shared keyed population path.
- * @param sql - Transaction-scoped SQL client.
- * @param target - Physical table and key metadata.
- * @param identities - Identities to update.
- * @param assignments - Physical column names and SQL expressions.
- * @returns Updated identity transitions in selected order.
- */
-async function writeAuditIdentities(
-  sql: BunSQL,
-  target: KeyedWriteTarget,
-  identities: readonly RecordIdentity[],
-  assignments: readonly (readonly [string, SqlFragment])[],
-): Promise<readonly IdentityTransition[]> {
-  if (identities.length === 0) return []
-  const sets = assignments.map(([column, expression]) => (
-    sqlFragment`${sqlText(quote(column))} = ${expression}`
-  ))
-  const returning = target.keyColumns.map(column => `${quote('r')}.${quote(column)}`)
-  const transitions: IdentityTransition[] = []
-  for (const population of keyedPopulations(target.keyColumns, identities)) {
-    const statement = sqlFragment`WITH ${population.cte} UPDATE ${
-      sqlText(quote(target.table))} AS ${sqlText(quote('r'))} SET ${
-      sqlConcat(sets, ', ')} FROM ${sqlText(quote('population'))} WHERE ${
-      sqlText(population.join)} RETURNING ${sqlText(quote('population'))}.${
-      sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}, ${sqlText(returning.join(', '))}`
-    const rows = await execute(sql, fragmentStatement(statement))
-    transitions.push(...keyedTransitions(
-      population,
-      rows,
-      target.target,
-      `The resulting ${target.target} state is not authorized for update`,
-      true,
-    ))
-  }
-  return transitions
-}
-
-/**
- * Probe update authorization without changing persisted values.
- * @param sql - Transaction-scoped SQL client.
- * @param target - Physical table and key metadata.
- * @param identities - Frozen identities.
- * @param requireComplete - Whether every selected identity must be writable.
- * @returns Authorized identity transitions.
- */
-async function writeKeyedAuthorizationProbe(
-  sql: BunSQL,
-  target: KeyedWriteTarget,
-  identities: readonly RecordIdentity[],
-  requireComplete: boolean,
-): Promise<readonly IdentityTransition[]> {
-  const column = target.keyColumns[0] as string
-  const assignment = sqlText(`${quote(column)} = ${quote(column)}`)
-  const returning = target.keyColumns.map(key => `${quote('r')}.${quote(key)}`)
-  const transitions: IdentityTransition[] = []
-  for (const population of keyedPopulations(target.keyColumns, identities)) {
-    const statement = sqlFragment`WITH ${population.cte} UPDATE ${
-      sqlText(quote(target.table))} AS ${sqlText(quote('r'))} SET ${assignment} FROM ${
-      sqlText(quote('population'))} WHERE ${sqlText(population.join)} RETURNING ${
-      sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}, ${
-      sqlText(returning.join(', '))}`
+      ${join} ${sqlText(quote('updated'))} ON ${sqlText(quote('updated'))}.${
+        sqlText(quote('ord'))} = ${sqlText(quote('population'))}.${sqlText(quote('ord'))}${filter}`
     const rows = await execute(sql, fragmentStatement(statement))
     transitions.push(...keyedTransitions(
       population,
