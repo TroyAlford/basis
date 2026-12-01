@@ -1,14 +1,29 @@
+import type { ILogger } from '../../utilities'
 import { HttpVerb } from '../../utilities'
 import type { RouteContext } from '../types/RouteContext'
+import type { Database } from './Database'
 
-/** A controller's response-producing HTTP method implementation. */
+/** A controller method implementation bound to its request-scoped instance. */
 type ControllerHandler<
   AppContext extends object,
   Params extends object,
 > = (
-  params: Params,
-  context: RouteContext<AppContext>,
+  this: Controller<AppContext, Params>,
 ) => Response | Promise<Response>
+
+/**
+ * A concrete controller constructor the server mounts.
+ *
+ * Basis owns construction so it can supply the resolved request context and
+ * route parameters and create a fresh instance for every request.
+ */
+export type ControllerClass<
+  AppContext extends object = Record<string, never>,
+  Params extends object = object,
+> = new (
+  context: RouteContext<AppContext>,
+  params: Params,
+) => Controller<AppContext, Params>
 
 /**
  * The optional HTTP methods a {@link Controller} may implement.
@@ -22,22 +37,22 @@ export interface Controller<
   Params extends object = object,
 > {
   /** Handles `DELETE` requests for the mounted resource. */
-  delete?(params: Params, context: RouteContext<AppContext>): Response | Promise<Response>,
+  delete?(this: Controller<AppContext, Params>): Response | Promise<Response>,
 
   /** Handles `GET` requests for the mounted resource. */
-  get?(params: Params, context: RouteContext<AppContext>): Response | Promise<Response>,
+  get?(this: Controller<AppContext, Params>): Response | Promise<Response>,
 
   /** Handles `OPTIONS` requests for the mounted resource. */
-  options?(params: Params, context: RouteContext<AppContext>): Response | Promise<Response>,
+  options?(this: Controller<AppContext, Params>): Response | Promise<Response>,
 
   /** Handles `PATCH` requests for the mounted resource. */
-  patch?(params: Params, context: RouteContext<AppContext>): Response | Promise<Response>,
+  patch?(this: Controller<AppContext, Params>): Response | Promise<Response>,
 
   /** Handles `POST` requests for the mounted resource. */
-  post?(params: Params, context: RouteContext<AppContext>): Response | Promise<Response>,
+  post?(this: Controller<AppContext, Params>): Response | Promise<Response>,
 
   /** Handles `PUT` requests for the mounted resource. */
-  put?(params: Params, context: RouteContext<AppContext>): Response | Promise<Response>,
+  put?(this: Controller<AppContext, Params>): Response | Promise<Response>,
 }
 
 /** The method names a controller may implement for an HTTP verb. */
@@ -55,31 +70,71 @@ const HTTP_METHODS = new Map<HttpVerb, ControllerMethod>([
 
 /*
  * The interface supplies optional verb signatures with no runtime methods; the
- * class supplies dispatch. Every interface member is optional, so merged
- * instances are valid whether or not a controller implements a verb.
+ * class supplies construction and dispatch. Every interface member is
+ * optional, so merged instances are valid whether or not a controller
+ * implements a verb.
  */
 /* eslint-disable @typescript-eslint/no-unsafe-declaration-merging -- deliberate optional-verb interface merge */
 /**
- * A mounted API controller.
+ * A request-scoped API controller.
  *
  * A controller owns its supported HTTP verbs: implement any of `get`, `post`,
- * `put`, `patch`, `delete`, or `options`, and the implemented methods become
- * the route's verbs when registered with {@link Server.controller}. Inherited
- * implementations count, so application base classes can own shared resource
- * resolution, validation, authorization, or domain behavior.
+ * `put`, `patch`, `delete`, or `options` as prototype methods, and the
+ * implemented methods become the route's verbs when registered with
+ * {@link Server.controller}. Inherited implementations count, so application
+ * base classes can own shared resource resolution, validation, authorization,
+ * or domain behavior.
+ *
+ * Basis constructs a fresh instance for each request with the resolved
+ * {@link RouteContext} and matched route parameters. Methods and inherited
+ * helpers read that request through the protected fields below, so
+ * request-specific state cannot leak between concurrent requests.
  */
 export abstract class Controller<
   AppContext extends object = Record<string, never>,
   Params extends object = object,
 > {
+  /** The application context resolved for this request. */
+  protected readonly context: AppContext
+  /** The request-scoped database capability. */
+  protected readonly db: Database | undefined
+  /** The verified canonical user id, or null for an anonymous request. */
+  protected readonly identity: string | null | undefined
+  /** The server's lifecycle logger. */
+  protected readonly logger: ILogger
+  /** The matched route parameters. */
+  protected readonly params: Params
+  /** The incoming request. */
+  protected readonly request: Request
+
   /**
-   * The HTTP verbs this controller implements, including inherited methods.
+   * Create a request-scoped controller.
+   * @param context - The resolved request context.
+   * @param params - The matched route parameters.
+   */
+  constructor(context: RouteContext<AppContext>, params: Params) {
+    this.context = context.context
+    this.db = context.db
+    this.identity = context.identity
+    this.logger = context.logger
+    this.params = params
+    this.request = context.request
+  }
+
+  /**
+   * The HTTP verbs a controller class implements, including inherited methods.
+   *
+   * Discovery reads the class prototype, so implementations must be methods
+   * rather than instance fields.
+   * @param controller - The concrete controller class to inspect.
    * @returns The supported verbs in canonical registration order.
    */
-  get verbs(): HttpVerb[] {
+  static verbs<AppContext extends object, Params extends object>(
+    controller: ControllerClass<AppContext, Params>,
+  ): HttpVerb[] {
     const verbs: HttpVerb[] = []
     for (const [verb, method] of HTTP_METHODS) {
-      if (this.#handler(method)) verbs.push(verb)
+      if (typeof controller.prototype[method] === 'function') verbs.push(verb)
     }
     return verbs
   }
@@ -87,21 +142,15 @@ export abstract class Controller<
   /**
    * Dispatch a request to the controller method for an HTTP verb.
    * @param verb - The matched request method.
-   * @param params - The matched route parameters.
-   * @param context - The request context.
    * @returns The controller method's response.
    */
-  async dispatch(
-    verb: HttpVerb,
-    params: Params,
-    context: RouteContext<AppContext>,
-  ): Promise<Response> {
+  async dispatch(verb: HttpVerb): Promise<Response> {
     const method = HTTP_METHODS.get(verb)
     const handler = method ? this.#handler(method) : undefined
     if (!handler) {
       throw new Error(`Basis: controller does not implement ${verb}`)
     }
-    return handler.call(this, params, context)
+    return handler.call(this)
   }
 
   /**

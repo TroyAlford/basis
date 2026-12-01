@@ -10,6 +10,19 @@ interface DeckParams { deckId: string }
 const silent = new Logger({ colors: false, silent: true })
 
 /**
+ * Build a request context for direct controller construction.
+ * @param context - The application context value.
+ * @param request - The request the controller should observe.
+ * @returns A complete route context with a silent logger.
+ */
+function routeContext<AppContext extends object>(
+  context: AppContext,
+  request = new Request('http://localhost/api/test'),
+): RouteContext<AppContext> {
+  return { context, logger: silent, request }
+}
+
+/**
  * Call an API route through the server's matcher and context lifecycle.
  * @param server - The server whose route table should be used.
  * @param path - The request path.
@@ -26,14 +39,14 @@ async function call<AppContext extends object>(
 }
 
 describe('Controller verbs', () => {
-  test('derives implemented methods in canonical order', () => {
+  test('derives implemented prototype methods in canonical order', () => {
     class DecksController extends Controller<EmptyContext> {
       async delete() { return new Response(null, { status: 204 }) }
       async get() { return new Response('decks') }
       async post() { return new Response('created', { status: 201 }) }
     }
 
-    expect(new DecksController().verbs).toEqual([
+    expect(Controller.verbs(DecksController)).toEqual([
       HttpVerb.Get,
       HttpVerb.Post,
       HttpVerb.Delete,
@@ -55,7 +68,7 @@ describe('Controller verbs', () => {
       }
     }
 
-    expect(new DeckController().verbs).toEqual([HttpVerb.Get, HttpVerb.Put])
+    expect(Controller.verbs(DeckController)).toEqual([HttpVerb.Get, HttpVerb.Put])
   })
 
   test('uses an override in place of the inherited implementation', async () => {
@@ -67,12 +80,7 @@ describe('Controller verbs', () => {
       async get() { return new Response('override') }
     }
 
-    const controller = new OverrideController()
-    const response = await controller.dispatch(HttpVerb.Get, {}, {
-      context: {},
-      logger: silent,
-      request: new Request('http://localhost/api/override'),
-    })
+    const response = await new OverrideController(routeContext({}), {}).dispatch(HttpVerb.Get)
 
     expect(await response.text()).toBe('override')
   })
@@ -82,22 +90,19 @@ describe('Controller verbs', () => {
       async get() { return new Response('read') }
     }
 
-    await expect(new ReadOnlyController().dispatch(HttpVerb.Post, {}, {
-      context: {},
-      logger: silent,
-      request: new Request('http://localhost/api/read', { method: 'POST' }),
-    })).rejects.toThrow('Basis: controller does not implement POST')
+    await expect(new ReadOnlyController(routeContext({}), {}).dispatch(HttpVerb.Post))
+      .rejects.toThrow('Basis: controller does not implement POST')
   })
 })
 
 describe('Server.controller', () => {
-  test('dispatches each implemented method', async () => {
+  test('constructs a controller per request and dispatches each implemented method', async () => {
     class DecksController extends Controller<EmptyContext> {
       async get() { return Response.json({ verb: 'GET' }) }
       async post() { return Response.json({ verb: 'POST' }) }
     }
 
-    const server = new Server().controller('decks', new DecksController())
+    const server = new Server().controller('decks', DecksController)
 
     expect(await (await call(server, '/api/decks'))?.json()).toEqual({ verb: 'GET' })
     expect(await (await call(server, '/api/decks', 'POST'))?.json()).toEqual({ verb: 'POST' })
@@ -105,17 +110,64 @@ describe('Server.controller', () => {
 
   test('passes matched params to inherited and concrete implementations', async () => {
     abstract class ReadController<Params extends object> extends Controller<EmptyContext, Params> {
-      async get(params: Params) { return Response.json(params) }
+      async get() { return Response.json(this.params) }
     }
 
     class DeckController extends ReadController<DeckParams> {
-      async delete({ deckId }: DeckParams) { return new Response(deckId) }
+      async delete() { return new Response(this.params.deckId) }
     }
 
-    const server = new Server().controller('decks/:deckId', new DeckController())
+    const server = new Server().controller('decks/:deckId', DeckController)
 
     expect(await (await call(server, '/api/decks/deck-1'))?.json()).toEqual({ deckId: 'deck-1' })
     expect(await (await call(server, '/api/decks/deck-1', 'DELETE'))?.text()).toBe('deck-1')
+  })
+
+  test('constructs a fresh controller for every request', async () => {
+    class CounterController extends Controller<EmptyContext> {
+      #count = 0
+
+      async get() {
+        this.#count += 1
+        return Response.json({ count: this.#count })
+      }
+    }
+
+    const server = new Server().controller('counter', CounterController)
+
+    expect(await (await call(server, '/api/counter'))?.json()).toEqual({ count: 1 })
+    expect(await (await call(server, '/api/counter'))?.json()).toEqual({ count: 1 })
+  })
+
+  test('exposes the resolved request context and route params', async () => {
+    interface Context { greeting: string }
+
+    const server = new Server<Context>()
+      .context(async () => ({ context: { greeting: 'hello' } }))
+
+    class ContextController extends Controller<Context, DeckParams> {
+      async get() {
+        return Response.json({
+          db: this.db === server.db,
+          deckId: this.params.deckId,
+          greeting: this.context.greeting,
+          identity: this.identity,
+          logger: this.logger === server.logger,
+          path: new URL(this.request.url).pathname,
+        })
+      }
+    }
+
+    server.controller('context/:deckId', ContextController)
+
+    expect(await (await call(server, '/api/context/deck-9'))?.json()).toEqual({
+      db: true,
+      deckId: 'deck-9',
+      greeting: 'hello',
+      identity: null,
+      logger: true,
+      path: '/api/context/deck-9',
+    })
   })
 
   test('does not match a method the controller does not implement', async () => {
@@ -123,34 +175,12 @@ describe('Server.controller', () => {
       async get() { return new Response('read') }
     }
 
-    const server = new Server().controller('decks', new ReadOnlyController())
+    const server = new Server().controller('decks', ReadOnlyController)
 
     expect(await call(server, '/api/decks', 'POST')).toBeNull()
 
     const boundary = await server.handle(new Request('http://localhost/api/decks', { method: 'POST' }))
     expect(boundary?.status).toBe(400)
-  })
-
-  test('runs in the same context lifecycle as a function api route', async () => {
-    interface Context { greeting: string }
-
-    class ContextController extends Controller<Context> {
-      async get(_params: object, { context, request }: RouteContext<Context>) {
-        return Response.json({
-          greeting: context.greeting,
-          path: new URL(request.url).pathname,
-        })
-      }
-    }
-
-    const server = new Server<Context>()
-      .context(async () => ({ context: { greeting: 'hello' } }))
-      .controller('context', new ContextController())
-
-    expect(await (await call(server, '/api/context'))?.json()).toEqual({
-      greeting: 'hello',
-      path: '/api/context',
-    })
   })
 
   test('coexists with function-based api routes', async () => {
@@ -160,7 +190,7 @@ describe('Server.controller', () => {
 
     const server = new Server()
       .api([HttpVerb.Get], 'ping', () => new Response('api'))
-      .controller('decks', new DecksController())
+      .controller('decks', DecksController)
 
     expect(await (await call(server, '/api/ping'))?.text()).toBe('api')
     expect(await (await call(server, '/api/decks'))?.text()).toBe('controller')
@@ -169,7 +199,7 @@ describe('Server.controller', () => {
   test('rejects a controller that implements no HTTP methods', () => {
     class EmptyController extends Controller<EmptyContext> {}
 
-    expect(() => new Server().controller('empty', new EmptyController()))
+    expect(() => new Server().controller('empty', EmptyController))
       .toThrow('Basis: controller for "empty" implements no HTTP methods')
   })
 })

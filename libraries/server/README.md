@@ -39,7 +39,7 @@ The server delegates to Bun's dev server for compilation, watching, HMR, and Rea
 ## Other server facilities
 
 - `api(verbs, template, handler)` registers an API route under `/api`.
-- `controller(template, controller)` mounts a controller class whose implemented HTTP methods define its verbs.
+- `controller(template, ControllerClass)` mounts a controller class; Basis constructs a fresh instance per request with the resolved context and params, and the implemented prototype methods define its verbs.
 - A standard `assets` directory is served automatically; `mount(prefix, folder, { allow })` and `assets(folder)` provide explicit mounts with traversal and `.basis` protection.
 - Basis Server discovers client vendor imports from the application graph at startup, builds a server-owned startup snapshot under `dist/vendor`, and serves the standard `/assets/vendor` path with immutable caching and ETag revalidation; linked source maps are served under the same contract. `buildVendor({ entries })` remains available for explicit chunk layouts.
 - `sse(route, handler)` registers a GET event stream.

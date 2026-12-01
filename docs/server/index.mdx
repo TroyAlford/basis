@@ -67,40 +67,59 @@ Basis resolves the verified identity first, then runs the loader and the SSR ren
 
 ## Controllers
 
-`controller(template, controller)` mounts a class that owns its supported HTTP methods. A controller extends `Controller<AppContext, Params>` and implements any of `get`, `post`, `put`, `patch`, `delete`, or `options`. The methods it implements, including inherited implementations, become the route's supported verbs.
+`controller(template, ControllerClass)` mounts a controller class that owns its supported HTTP methods. A controller extends `Controller<AppContext, Params>` and implements any of `get`, `post`, `put`, `patch`, `delete`, or `options` as prototype methods. The implemented methods, including inherited implementations, become the route's supported verbs. Implement verbs as methods rather than instance fields: Basis reads the class prototype at registration, before any instance exists.
+
+Basis constructs a fresh controller for each request with the resolved request context and matched route params, then invokes the matching method. The base class exposes that request through `this.context`, `this.db`, `this.identity`, `this.logger`, `this.request`, and `this.params`, so methods and inherited helpers share one request-scoped instance.
 
 ```ts
-import { Controller, type RouteContext, Server } from 'basis/server'
+import { Controller, Server } from 'basis/server'
 
 type DeckParams = { deckId: string }
 
 class DecksController extends Controller<AppContext> {
-  async get(_params: object, _context: RouteContext<AppContext>) {
-    return Response.json(await listDecks())
+  async get() {
+    return Response.json(await listDecks(this.db))
   }
 
-  async post(_params: object, context: RouteContext<AppContext>) {
-    return Response.json(await createDeck(await context.request.json()), { status: 201 })
+  async post() {
+    return Response.json(await createDeck(this.db, await this.request.json()), { status: 201 })
   }
 }
 
 class DeckController extends Controller<AppContext, DeckParams> {
-  async get({ deckId }: DeckParams) {
-    return Response.json(await loadDeck(deckId))
+  async get() {
+    return Response.json(await loadDeck(this.db, this.params.deckId))
   }
 
-  async delete({ deckId }: DeckParams) {
-    await removeDeck(deckId)
+  async delete() {
+    await removeDeck(this.db, this.params.deckId, this.identity)
     return new Response(null, { status: 204 })
   }
 }
 
 new Server<AppContext>()
-  .controller('decks', new DecksController())
-  .controller('decks/:deckId', new DeckController())
+  .controller('decks', DecksController)
+  .controller('decks/:deckId', DeckController)
 ```
 
-Controllers use the same `/api` mounting, route matching, request context, authorization, response metadata, and lifecycle as `api()`. Registration does not declare verbs: the controller's implemented methods are the contract. Application base classes can add shared resolution, validation, authorization, or domain behavior, and subclass controllers inherit those method implementations.
+Application inheritance composes with the same request-scoped instance:
+
+```ts
+abstract class AuthenticatedController<Params extends object> extends Controller<AppContext, Params> {
+  protected get account() {
+    if (!this.identity) throw new Error('Authentication required')
+    return loadAccount(this.db, this.identity)
+  }
+}
+
+class DeckController extends AuthenticatedController<DeckParams> {
+  async get() {
+    return Response.json(await loadDeck(this.db, this.params.deckId, await this.account))
+  }
+}
+```
+
+Controllers use the same `/api` mounting, route matching, request context, authorization, response metadata, and lifecycle as `api()`. Registration does not declare verbs: the controller's implemented prototype methods are the contract. Basis owns construction, so a future dependency-injection layer can be added without changing application registration.
 
 Use `api()` for lightweight function endpoints and `controller()` when a resource benefits from a class boundary.
 

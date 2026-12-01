@@ -24,7 +24,8 @@ import type { Socket, SocketHandlers } from '../types/Socket'
 import type { SseHandler } from '../types/SseChannel'
 import { runAsActor } from './ActorContext'
 import { Authorization } from './Authorization'
-import type { Controller } from './Controller'
+import type { ControllerClass } from './Controller'
+import { Controller } from './Controller'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
 import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
@@ -1282,29 +1283,29 @@ export class Server<
   }
 
   /**
-   * Mounts a controller as an API route.
+   * Mounts a controller class as an API route.
    *
-   * The controller's implemented HTTP methods become the route's supported
-   * verbs; requests dispatch to the matching method. The route uses the same
-   * `/api` mounting, matching, request context, authorization, and lifecycle as
-   * {@link Server.api}.
+   * The class's implemented HTTP methods become the route's supported verbs.
+   * Basis constructs a fresh controller for each request with the resolved
+   * request context and matched params, then dispatches to the matching
+   * method. The route uses the same `/api` mounting, matching, request context,
+   * authorization, and lifecycle as {@link Server.api}.
    * @param template - The template URI to handle.
-   * @param controller - The controller instance to mount.
+   * @param controller - The controller class to mount.
    * @returns The server.
    */
   controller<Params extends object = object>(
     template: string,
-    controller: Controller<AppContext, Params>,
+    controller: ControllerClass<AppContext, Params>,
   ): this {
-    const verbs = controller.verbs
+    const verbs = Controller.verbs(controller)
     if (verbs.length === 0) {
       throw new Error(`Basis: controller for "${template}" implements no HTTP methods`)
     }
-    return this.api<Params>(
-      verbs,
-      template,
-      (params, context) => controller.dispatch(context.request.method as HttpVerb, params, context),
-    )
+    return this.api<Params>(verbs, template, (params, context) => {
+      const instance = new controller(context, params)
+      return instance.dispatch(context.request.method as HttpVerb)
+    })
   }
 
   /**
