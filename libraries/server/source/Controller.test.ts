@@ -140,6 +140,45 @@ class WorkspacesController extends Controller<EmptyContext, WorkspaceParams> {
   }
 }
 
+/**
+ * Compile-only controller handler return contracts.
+ */
+function controllerReturnTypes(): void {
+  class ValidController extends Controller<EmptyContext, { id: string }> {
+    @Get('sync')
+    sync(): Response {
+      return new Response('sync')
+    }
+
+    @Get(':id')
+    async read(): Promise<Response> {
+      return new Response(this.params.id)
+    }
+  }
+
+  class InvalidSyncController extends Controller<EmptyContext> {
+    // @ts-expect-error controller handlers must return a Response
+    @Get()
+    invalid(): number {
+      return 1
+    }
+  }
+
+  class InvalidAsyncController extends Controller<EmptyContext> {
+    // @ts-expect-error controller handlers must return a Response
+    @Get()
+    async invalid(): Promise<string> {
+      return 'not a response'
+    }
+  }
+
+  void ValidController
+  void InvalidSyncController
+  void InvalidAsyncController
+}
+
+void controllerReturnTypes
+
 describe('Server.controller resource operations', () => {
   const server = new Server().controller('decks', DecksController)
 

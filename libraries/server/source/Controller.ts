@@ -5,8 +5,11 @@ import type { RouteRegistrar } from '../types/RouteRegistrar'
 import { addControllerRoute } from './ControllerMetadata'
 import type { Database } from './Database'
 
+/** A synchronous or asynchronous controller response. */
+type ControllerResponse = Response | Promise<Response>
+
 /** A method decorator that declares a relative controller route. */
-type MethodRouteDecorator = <This, Return>(
+type MethodRouteDecorator = <This, Return extends ControllerResponse>(
   value: (this: This) => Return,
   context: ClassMethodDecoratorContext<This, (this: This) => Return>,
 ) => void
@@ -135,7 +138,7 @@ export function Put(template = ''): MethodRouteDecorator {
  * @returns The method decorator.
  */
 function route(verb: HttpVerb, template: string): MethodRouteDecorator {
-  return <This, Return>(
+  return <This, Return extends ControllerResponse>(
     value: (this: This) => Return,
     context: ClassMethodDecoratorContext<This, (this: This) => Return>,
   ): void => {
