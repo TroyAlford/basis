@@ -2000,10 +2000,14 @@ export async function installBasis(sql: BunSQL, appRole = 'basis_app'): Promise<
       present boolean;
     BEGIN
       EXECUTE format(
-        'SELECT EXISTS (SELECT 1 FROM %I.%I ur WHERE ur."role.id" = $1 ' ||
-          'AND ur."user.id" = nullif(current_setting(''actor.id'', true), ''''))',
+        'SELECT EXISTS (SELECT 1 FROM %I.%I ur ' ||
+          'JOIN %I.%I u ON u."id" = ur."user.id" WHERE ur."role.id" = $1 ' ||
+          'AND ur."user.id" = nullif(current_setting(''actor.id'', true), '''') ' ||
+          'AND u."deletedAt" IS NULL)',
         target_schema,
-        'UserRole'
+        'UserRole',
+        target_schema,
+        'User'
       ) INTO present USING role_id;
       RETURN present;
     END $$;
@@ -2018,7 +2022,7 @@ export async function installBasis(sql: BunSQL, appRole = 'basis_app'): Promise<
     BEGIN
       EXECUTE format(
         'SELECT u."id" FROM %I.%I u ' ||
-          'WHERE u."id" = $1 AND EXISTS (' ||
+          'WHERE u."id" = $1 AND u."deletedAt" IS NULL AND EXISTS (' ||
             'SELECT 1 FROM %I.%I e ' ||
             'WHERE e."user.id" = u."id" AND e."revoked" = false' ||
           ') LIMIT 1',

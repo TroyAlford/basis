@@ -864,6 +864,10 @@ describe('Server database lifecycle', () => {
       { columnName: 'campaign.id', dataType: 'text', isNullable: 'NO' },
       { columnName: 'role', dataType: 'text', isNullable: 'NO' },
       { columnName: 'favorites', dataType: 'text', isNullable: 'NO' },
+      { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+      { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
+      { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+      { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
     ])
     expect(await database.sql<{ definition: string }[]>`
       SELECT PG_GET_CONSTRAINTDEF(oid) AS definition
@@ -877,6 +881,8 @@ describe('Server database lifecycle', () => {
       ORDER BY conname
     `).toEqual([
       { definition: 'FOREIGN KEY ("campaign.id") REFERENCES "Campaign"(id) DEFERRABLE' },
+      { definition: 'FOREIGN KEY ("createdBy.id") REFERENCES "User"(id) DEFERRABLE' },
+      { definition: 'FOREIGN KEY ("lastUpdatedBy.id") REFERENCES "User"(id) DEFERRABLE' },
       { definition: 'FOREIGN KEY ("user.id") REFERENCES "User"(id) DEFERRABLE' },
     ])
     expect((await database.sql<{ indexName: string }[]>`

@@ -38,6 +38,12 @@ const definitions = EntityDefinitions.load(JSON.stringify({
   }],
 }))
 
+/** Canonical created Entity root insert with intrinsic audit metadata. */
+const AUDIT_ENTITY_INSERT = 'INSERT INTO "Entity" ("id", "name", "entity", "createdAt", "createdBy.id", ' +
+  '"lastUpdatedAt", "lastUpdatedBy.id") VALUES ($1, $2, $3, ' +
+  "statement_timestamp(), nullif(current_setting('actor.id', true), ''), " +
+  "statement_timestamp(), nullif(current_setting('actor.id', true), ''))"
+
 /** One recorded SQL call. */
 interface SQLCall {
   /** SQL text. */
@@ -73,7 +79,8 @@ class FakeSQL {
     }
     if (sql.includes('RETURNING "population"."ord"')) {
       const tail = sql.slice(sql.indexOf('RETURNING "population"."ord"'))
-      const keys = [...tail.matchAll(/"r"\."([^"]+)"/gu)].map(match => match[1] as string)
+      const keys = [...tail.matchAll(/(?:"r"\."([^"]+)")|(?:"population"\."k\d+" AS "([^"]+)")/gu)]
+        .map(match => (match[1] ?? match[2]) as string)
       const set = sql.match(/ SET ([\s\S]*?) FROM "population"/u)?.[1] ?? ''
       const updates = new Map(
         [...set.matchAll(/"([^"]+)" = \$(\d+)/gu)]
@@ -144,7 +151,7 @@ describe('Mutation', () => {
       .toEqual({ created: 1 })
     const writes = sql.calls.filter(call => call.sql.startsWith('INSERT'))
     expect(writes.map(call => call.sql)).toEqual([
-      'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
+      AUDIT_ENTITY_INSERT,
       'INSERT INTO "Pet" ("id", "species") VALUES ($1, $2)',
     ])
     expect(writes[0]?.values[1]).toBe('Toby')
@@ -160,7 +167,7 @@ describe('Mutation', () => {
       name: 'Ada',
     }])).toEqual({ created: 1 })
     expect(sql.calls.filter(call => call.sql.startsWith('INSERT')).map(call => call.sql)).toEqual([
-      'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
+      AUDIT_ENTITY_INSERT,
       'INSERT INTO "User" ("id", "email") VALUES ($1, $2)',
       'INSERT INTO "Member" ("id", "department") VALUES ($1, $2)',
     ])
@@ -188,7 +195,7 @@ describe('Mutation', () => {
       species: 'Frog',
     }))
     expect(readonly.path).toBe('/values/entity')
-    for (const field of ['createdAt', 'createdBy', 'lastUpdatedAt', 'lastUpdatedBy'] as const) {
+    for (const field of ['createdAt', 'createdBy', 'deletedAt', 'lastUpdatedAt', 'lastUpdatedBy'] as const) {
       const audit = await failure(() => mutations.create('Pet', {
         [field]: null,
         name: 'Toby',
@@ -295,7 +302,7 @@ describe('Mutation', () => {
     expect(readonly.path).toBe('/changes/id')
     const entity = await failure(() => mutations.edit('Pet', 'id == 1', { entity: 'User' }))
     expect(entity.path).toBe('/changes/entity')
-    for (const field of ['createdAt', 'createdBy', 'lastUpdatedAt', 'lastUpdatedBy'] as const) {
+    for (const field of ['createdAt', 'createdBy', 'deletedAt', 'lastUpdatedAt', 'lastUpdatedBy'] as const) {
       const audit = await failure(() => mutations.edit('Pet', 'id == 1', { [field]: null }))
       expect(audit.path).toBe(`/changes/${field}`)
     }
@@ -345,7 +352,7 @@ describe('Mutation', () => {
       call.sql.includes('RETURNING "population"."ord"')
     ))
     expect(entityKeyed.length).toBeLessThanOrEqual(5)
-    expect(entityKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
+    expect(entityKeyed.every(call => call.sql.includes('UPDATE'))).toBe(true)
     const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
     expect(entityValues).toBeGreaterThanOrEqual(30_000)
     expect(entityKeyed.every(call => call.values.length < 65_535)).toBe(true)
@@ -361,7 +368,7 @@ describe('Mutation', () => {
       call.sql.includes('RETURNING "population"."ord"')
     ))
     expect(relationshipKeyed.length).toBeLessThanOrEqual(4)
-    expect(relationshipKeyed.every(call => call.sql.includes(' UPDATE '))).toBe(true)
+    expect(relationshipKeyed.every(call => call.sql.includes('UPDATE'))).toBe(true)
     const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
     expect(relationshipValues).toBeGreaterThanOrEqual(60_000)
     expect(relationshipKeyed.every(call => call.values.length < 65_535)).toBe(true)

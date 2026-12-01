@@ -74,10 +74,9 @@ function rootDdl(leaves: readonly string[]): readonly string[] {
 /**
  * Build expected lifecycle DDL.
  * @param leaves - Concrete leaf names.
- * @param entities - All entity table names.
  * @returns Lifecycle statements.
  */
-function lifecycleDdl(leaves: readonly string[], entities: readonly string[] = leaves): readonly string[] {
+function lifecycleDdl(leaves: readonly string[]): readonly string[] {
   const leafChecks = leaves.map(name => `when '${name}' then
         if not exists (select 1 from ${quote(name)} where "id" = root_id) then
           raise exception 'incomplete root row % for entity %', root_id, root_entity;
@@ -142,40 +141,10 @@ begin
   return new;
 end
 `
-  const auditBody = `
-declare
-  actor text;
-  stamp timestamptz;
-begin
-  actor := nullif(current_setting('actor.id', true), '');
-  stamp := clock_timestamp();
-  if tg_op = 'INSERT' then
-    new."createdAt" := stamp;
-    new."createdBy.id" := actor;
-  else
-    new."createdAt" := old."createdAt";
-    new."createdBy.id" := old."createdBy.id";
-  end if;
-  new."lastUpdatedAt" := stamp;
-  new."lastUpdatedBy.id" := actor;
-  return new;
-end
-`
-  const touchBody = `
-begin
-  update "Entity"
-    set "lastUpdatedAt" = clock_timestamp(),
-        "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
-    where "id" = new."id";
-  return null;
-end
-`
   return [
     `create or replace function "Entity_validate_leaf"() returns trigger language plpgsql as $$${rootBody}$$`,
     `create or replace function "Entity_validate_leaf_row"() returns trigger language plpgsql as $$${leafBody}$$`,
     `create or replace function "Entity_leaf_immutable"() returns trigger language plpgsql as $$${immutableBody}$$`,
-    `create or replace function "Entity_audit"() returns trigger language plpgsql as $$${auditBody}$$`,
-    `create or replace function "Entity_touch_audit"() returns trigger language plpgsql as $$${touchBody}$$`,
     'create constraint trigger "Entity_leaf_check" after insert or update on "Entity" ' +
       'deferrable initially deferred for each row execute function "Entity_validate_leaf"()',
     ...leaves.map(name => (
@@ -185,12 +154,6 @@ end
     )),
     'create trigger "Entity_leaf_immutable" before update of "entity" on "Entity" ' +
       'for each row execute function "Entity_leaf_immutable"()',
-    'create trigger "Entity_audit" before insert or update on "Entity" ' +
-      'for each row execute function "Entity_audit"()',
-    ...entities.map(name => (
-      `create trigger ${quote(`${name}_audit_touch`)} after update on ${quote(name)} ` +
-      'for each row execute function "Entity_touch_audit"()'
-    )),
   ]
 }
 
@@ -1381,6 +1344,7 @@ describe('EntityDefinitions', () => {
         target: 'SystemUser',
         type: FieldType.Inverse,
       },
+      { name: 'deletedAt', nullable: true, type: FieldType.Timestamp },
     ])
     expect(systemUser?.effectiveFields).toEqual([
       { format: 'UUID', name: 'id', owner: 'Entity', type: FieldType.ID },
@@ -1405,6 +1369,7 @@ describe('EntityDefinitions', () => {
         type: FieldType.Entity,
       },
       { name: 'email', owner: 'User', type: FieldType.String },
+      { name: 'deletedAt', nullable: true, owner: 'User', type: FieldType.Timestamp },
       { name: 'permissions', owner: 'SystemUser', type: FieldType.String },
       {
         column: 'manager.id',
@@ -1546,6 +1511,7 @@ describe('EntityDefinitions', () => {
       `create table "User" (
         "id" text primary key,
         "email" text not null,
+        "deletedAt" timestamptz,
         constraint "User_id_format_check" check (${identityExpression('id', 'UUID')})
       )`,
       `create table "SystemUser" (
@@ -1578,7 +1544,7 @@ describe('EntityDefinitions', () => {
       `alter table "SystemUser" add constraint "SystemUser_manager_fkey"
         foreign key ("manager.id") references "User" ("id")
         deferrable initially immediate`,
-      ...lifecycleDdl(['SystemUser', 'Client'], ['User', 'SystemUser', 'Client']),
+      ...lifecycleDdl(['SystemUser', 'Client']),
     ])
   })
 

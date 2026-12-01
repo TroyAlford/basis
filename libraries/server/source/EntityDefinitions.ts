@@ -537,6 +537,7 @@ const SNOWFLAKE_MAX_TEXT = '9223372036854775807'
 const ROOT_FIELD_NAMES = new Set<string>([
   'createdAt',
   'createdBy',
+  'deletedAt',
   'entity',
   'lastUpdatedAt',
   'lastUpdatedBy',
@@ -918,7 +919,8 @@ export class EntityDefinitions {
       rowSecurity: false,
       sql: createTable(table),
     }))
-    const auditOwnerConstraints = this.entities.some(entity => entity.name === 'User')
+    const hasUser = this.entities.some(entity => entity.name === 'User')
+    const auditOwnerConstraints = hasUser
       ? [{
         column: 'createdBy.id',
         definition: constraintDefinition(
@@ -967,16 +969,18 @@ export class EntityDefinitions {
           target: field.target,
           targetColumn: 'id',
         }))),
-      ...this.relationships.flatMap(relationship => relationshipForeignKeyDefinitions(relationship)
-        .map(definition => ({
-          column: definition.column,
-          definition: constraintDefinition(definition.statement),
-          name: definition.name,
-          sql: definition.statement,
-          table: relationship.name,
-          target: definition.target,
-          targetColumn: 'id',
-        }))),
+      ...this.relationships.flatMap(relationship => [
+        ...relationshipForeignKeyDefinitions(relationship),
+        ...(hasUser ? relationshipAuditForeignKeyDefinitions(relationship) : []),
+      ].map(definition => ({
+        column: definition.column,
+        definition: constraintDefinition(definition.statement),
+        name: definition.name,
+        sql: definition.statement,
+        table: relationship.name,
+        target: definition.target,
+        targetColumn: 'id',
+      }))),
     ]
     const lifecycle = lifecycleDefinitions(this.entities)
     return {
@@ -1204,7 +1208,16 @@ function parseEntityDocument(value: unknown): ParsedEntityDocument {
   }
 
   const enums = parseEnums(value.enums)
-  const seeds = value.entities.map(candidate => parseEntity(candidate, enums))
+  const seeds = value.entities.map(candidate => parseEntity(candidate, enums)).map(seed => {
+    if (seed.name !== 'User' || seed.fields.some(field => field.name === 'deletedAt')) return seed
+    return {
+      ...seed,
+      fields: [
+        ...seed.fields,
+        { name: 'deletedAt', nullable: true, type: FieldType.Timestamp as const },
+      ],
+    }
+  })
   const byName = new Map<string, EntitySeed>()
   for (const seed of seeds) {
     if (byName.has(seed.name)) throw invalid(`duplicate entity "${seed.name}"`)
@@ -1317,6 +1330,41 @@ export function relationshipRecordFields(
         projection: owned,
       }
     }),
+    ...relationshipAuditFields(relationship.name).map(field => ({
+      column: fieldColumn(field),
+      field,
+      name: field.name,
+      projection: field,
+    })),
+  ]
+}
+
+/**
+ * Build the intrinsic audit fields for one independently persisted
+ * relationship record.
+ * @param owner - Relationship table name.
+ * @returns Audit field metadata in canonical order.
+ */
+function relationshipAuditFields(owner: string): readonly EffectiveFieldDefinition[] {
+  return [
+    { name: 'createdAt', nullable: true, owner, type: FieldType.Timestamp },
+    {
+      column: 'createdBy.id',
+      name: 'createdBy',
+      nullable: true,
+      owner,
+      target: 'User',
+      type: FieldType.Entity,
+    },
+    { name: 'lastUpdatedAt', nullable: true, owner, type: FieldType.Timestamp },
+    {
+      column: 'lastUpdatedBy.id',
+      name: 'lastUpdatedBy',
+      nullable: true,
+      owner,
+      target: 'User',
+      type: FieldType.Entity,
+    },
   ]
 }
 
@@ -3727,7 +3775,11 @@ function relationshipTable(
       ...boundChecks(relationship.name, relationship.fields),
       ...enumChecks(relationship.name, relationship.fields, enums),
     ],
-    columns: [...endpointColumns, ...relationship.fields.map(fieldTableColumn)],
+    columns: [
+      ...endpointColumns,
+      ...relationship.fields.map(fieldTableColumn),
+      ...relationshipAuditFields(relationship.name).map(fieldTableColumn),
+    ],
     indexes: validatedIndexes(relationship.name, indexes),
     name: relationship.name,
     primaryKey: endpointColumns.map(column => column.name),
@@ -3745,6 +3797,28 @@ function relationshipForeignKeyDefinitions(
   return relationship.between.map(endpoint => (
     relationshipForeignKey(relationship, endpoint)
   ))
+}
+
+/**
+ * Build audit-actor foreign-key metadata for one relationship table.
+ * @param relationship - Named relationship definition.
+ * @returns Audit reference foreign-key definitions.
+ */
+function relationshipAuditForeignKeyDefinitions(
+  relationship: RelationshipDefinition,
+): readonly RelationshipForeignKeyDefinition[] {
+  return ['createdBy', 'lastUpdatedBy'].map(name => {
+    const column = `${name}.id`
+    const constraint = `${relationship.name}_${name}_fkey`
+    return {
+      column,
+      name: constraint,
+      statement: `alter table ${quoteIdentifier(relationship.name)} ` +
+        `add constraint ${quoteIdentifier(constraint)} foreign key (${quoteIdentifier(column)}) ` +
+        'references "User" ("id") deferrable initially immediate',
+      target: 'User',
+    }
+  })
 }
 
 /**
@@ -3954,40 +4028,10 @@ begin
   return new;
 end
 `
-  const auditBody = `
-declare
-  actor text;
-  stamp timestamptz;
-begin
-  actor := nullif(current_setting('actor.id', true), '');
-  stamp := clock_timestamp();
-  if tg_op = 'INSERT' then
-    new."createdAt" := stamp;
-    new."createdBy.id" := actor;
-  else
-    new."createdAt" := old."createdAt";
-    new."createdBy.id" := old."createdBy.id";
-  end if;
-  new."lastUpdatedAt" := stamp;
-  new."lastUpdatedBy.id" := actor;
-  return new;
-end
-`
-  const touchBody = `
-begin
-  update "Entity"
-    set "lastUpdatedAt" = clock_timestamp(),
-        "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
-    where "id" = new."id";
-  return null;
-end
-`
   const functions: LifecycleFunction[] = [
     lifecycleFunction('Entity_validate_leaf', rootBody),
     lifecycleFunction('Entity_validate_leaf_row', leafBody),
     lifecycleFunction('Entity_leaf_immutable', immutableBody),
-    lifecycleFunction('Entity_audit', auditBody),
-    lifecycleFunction('Entity_touch_audit', touchBody),
   ]
   const triggers: LifecycleTrigger[] = [
     {
@@ -4025,29 +4069,6 @@ end
       table: 'Entity',
       type: 19,
     },
-    {
-      constraint: false,
-      deferrable: false,
-      function: 'Entity_audit',
-      initDeferred: false,
-      name: 'Entity_audit',
-      statement: 'create trigger "Entity_audit" before insert or update on "Entity" ' +
-        'for each row execute function "Entity_audit"()',
-      table: 'Entity',
-      type: 23,
-    },
-    ...entities.map(entity => ({
-      constraint: false,
-      deferrable: false,
-      function: 'Entity_touch_audit',
-      initDeferred: false,
-      name: `${entity.name}_audit_touch`,
-      statement: `create trigger ${quoteIdentifier(`${entity.name}_audit_touch`)} ` +
-        `after update on ${quoteIdentifier(entity.name)} ` +
-        'for each row execute function "Entity_touch_audit"()',
-      table: entity.name,
-      type: 17,
-    })),
   ]
   return { functions, triggers }
 }

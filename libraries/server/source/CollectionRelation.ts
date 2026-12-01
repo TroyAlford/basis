@@ -1,5 +1,5 @@
 import type { DerivedCollectionDefinition, EntityDefinition, EntityReferenceFieldDefinition, RelationshipDefinition, RelationshipEndpointDefinition } from './EntityDefinitions'
-import { FieldType, identityDefinition, relationshipRecordFields, relationshipView } from './EntityDefinitions'
+import { identityDefinition, relationshipView } from './EntityDefinitions'
 import type { Filter } from './Predicate'
 
 /** Physical adapter that retrieves a collection's source rows. */
@@ -145,9 +145,8 @@ export function resolveCollectionRelation(
   if (persistence.kind === 'reference') {
     throw new Error(`Explicit collection "${collection.name}" resolved as a reference`)
   }
-  const recordColumns = relationshipRecordFields(collection.relationship)
-    .filter(field => field.field.type === FieldType.Entity)
-    .map(field => field.column)
+  const recordColumns = collection.relationship.between
+    .map(endpoint => `${endpoint.field}.id`)
   const recordView = relationshipView(collection.relationship)
   const identity: CollectionResultIdentity = persistence.kind === 'record'
     ? { columns: recordColumns, kind: 'record' }

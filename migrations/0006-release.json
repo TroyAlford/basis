@@ -1,6 +1,6 @@
 {
   "appRole": "basis_app",
-  "checksum": "264e045231c05caf2729da8c78098f2a06c1a7fbeda8b7d867600171724939ea",
+  "checksum": "b46ce11899bffb873c6a0e08ecae3aabbd67de772a9fcaaa560a1d633f8bda59",
   "expected": {
     "constraints": [
       {
@@ -83,6 +83,24 @@
         "table": "UserRole",
         "target": "Role",
         "targetColumn": "id"
+      },
+      {
+        "column": "createdBy.id",
+        "definition": "foreign key (\"createdBy.id\") references \"User\" (\"id\") deferrable initially immediate",
+        "name": "UserRole_createdBy_fkey",
+        "sql": "alter table \"UserRole\" add constraint \"UserRole_createdBy_fkey\" foreign key (\"createdBy.id\") references \"User\" (\"id\") deferrable initially immediate",
+        "table": "UserRole",
+        "target": "User",
+        "targetColumn": "id"
+      },
+      {
+        "column": "lastUpdatedBy.id",
+        "definition": "foreign key (\"lastUpdatedBy.id\") references \"User\" (\"id\") deferrable initially immediate",
+        "name": "UserRole_lastUpdatedBy_fkey",
+        "sql": "alter table \"UserRole\" add constraint \"UserRole_lastUpdatedBy_fkey\" foreign key (\"lastUpdatedBy.id\") references \"User\" (\"id\") deferrable initially immediate",
+        "table": "UserRole",
+        "target": "User",
+        "targetColumn": "id"
       }
     ],
     "extensions": [
@@ -118,26 +136,6 @@
         ],
         "securityDefiner": false,
         "sql": "create or replace function \"Entity_leaf_immutable\"() returns trigger language plpgsql as $$\nbegin\n  if new.\"entity\" is distinct from old.\"entity\" then\n    raise exception 'leaf discriminator for root row % is immutable', old.\"id\";\n  end if;\n  return new;\nend\n$$"
-      },
-      {
-        "body": "\ndeclare\n  actor text;\n  stamp timestamptz;\nbegin\n  actor := nullif(current_setting('actor.id', true), '');\n  stamp := clock_timestamp();\n  if tg_op = 'INSERT' then\n    new.\"createdAt\" := stamp;\n    new.\"createdBy.id\" := actor;\n  else\n    new.\"createdAt\" := old.\"createdAt\";\n    new.\"createdBy.id\" := old.\"createdBy.id\";\n  end if;\n  new.\"lastUpdatedAt\" := stamp;\n  new.\"lastUpdatedBy.id\" := actor;\n  return new;\nend\n",
-        "lifecycle": true,
-        "name": "Entity_audit",
-        "required": [
-          "Entity_audit"
-        ],
-        "securityDefiner": false,
-        "sql": "create or replace function \"Entity_audit\"() returns trigger language plpgsql as $$\ndeclare\n  actor text;\n  stamp timestamptz;\nbegin\n  actor := nullif(current_setting('actor.id', true), '');\n  stamp := clock_timestamp();\n  if tg_op = 'INSERT' then\n    new.\"createdAt\" := stamp;\n    new.\"createdBy.id\" := actor;\n  else\n    new.\"createdAt\" := old.\"createdAt\";\n    new.\"createdBy.id\" := old.\"createdBy.id\";\n  end if;\n  new.\"lastUpdatedAt\" := stamp;\n  new.\"lastUpdatedBy.id\" := actor;\n  return new;\nend\n$$"
-      },
-      {
-        "body": "\nbegin\n  update \"Entity\"\n    set \"lastUpdatedAt\" = clock_timestamp(),\n        \"lastUpdatedBy.id\" = nullif(current_setting('actor.id', true), '')\n    where \"id\" = new.\"id\";\n  return null;\nend\n",
-        "lifecycle": true,
-        "name": "Entity_touch_audit",
-        "required": [
-          "Entity_touch_audit"
-        ],
-        "securityDefiner": false,
-        "sql": "create or replace function \"Entity_touch_audit\"() returns trigger language plpgsql as $$\nbegin\n  update \"Entity\"\n    set \"lastUpdatedAt\" = clock_timestamp(),\n        \"lastUpdatedBy.id\" = nullif(current_setting('actor.id', true), '')\n    where \"id\" = new.\"id\";\n  return null;\nend\n$$"
       }
     ],
     "policies": [
@@ -501,6 +499,12 @@
             "nullable": false,
             "primaryKey": true,
             "sqlType": "text"
+          },
+          {
+            "name": "deletedAt",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "timestamptz"
           }
         ],
         "forceRowSecurity": true,
@@ -510,7 +514,7 @@
           "id"
         ],
         "rowSecurity": true,
-        "sql": "create table \"User\" (\n\"id\" text primary key,\nconstraint \"User_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))\n)"
+        "sql": "create table \"User\" (\n\"id\" text primary key,\n\"deletedAt\" timestamptz,\nconstraint \"User_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))\n)"
       },
       {
         "checks": [
@@ -646,6 +650,30 @@
             "nullable": false,
             "primaryKey": false,
             "sqlType": "text"
+          },
+          {
+            "name": "createdAt",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "timestamptz"
+          },
+          {
+            "name": "createdBy.id",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "text"
+          },
+          {
+            "name": "lastUpdatedAt",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "timestamptz"
+          },
+          {
+            "name": "lastUpdatedBy.id",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "text"
           }
         ],
         "forceRowSecurity": true,
@@ -681,7 +709,7 @@
           "role.id"
         ],
         "rowSecurity": true,
-        "sql": "create table \"UserRole\" (\n\"user.id\" text not null,\n\"role.id\" text not null,\nprimary key (\"user.id\", \"role.id\")\n)"
+        "sql": "create table \"UserRole\" (\n\"user.id\" text not null,\n\"role.id\" text not null,\n\"createdAt\" timestamptz,\n\"createdBy.id\" text,\n\"lastUpdatedAt\" timestamptz,\n\"lastUpdatedBy.id\" text,\nprimary key (\"user.id\", \"role.id\")\n)"
       }
     ],
     "triggers": [
@@ -747,56 +775,6 @@
         "sql": "create trigger \"Entity_leaf_immutable\" before update of \"entity\" on \"Entity\" for each row execute function \"Entity_leaf_immutable\"()",
         "table": "Entity",
         "type": 19
-      },
-      {
-        "constraint": false,
-        "deferrable": false,
-        "functionName": "Entity_audit",
-        "initDeferred": false,
-        "name": "Entity_audit",
-        "sql": "create trigger \"Entity_audit\" before insert or update on \"Entity\" for each row execute function \"Entity_audit\"()",
-        "table": "Entity",
-        "type": 23
-      },
-      {
-        "constraint": false,
-        "deferrable": false,
-        "functionName": "Entity_touch_audit",
-        "initDeferred": false,
-        "name": "User_audit_touch",
-        "sql": "create trigger \"User_audit_touch\" after update on \"User\" for each row execute function \"Entity_touch_audit\"()",
-        "table": "User",
-        "type": 17
-      },
-      {
-        "constraint": false,
-        "deferrable": false,
-        "functionName": "Entity_touch_audit",
-        "initDeferred": false,
-        "name": "Role_audit_touch",
-        "sql": "create trigger \"Role_audit_touch\" after update on \"Role\" for each row execute function \"Entity_touch_audit\"()",
-        "table": "Role",
-        "type": 17
-      },
-      {
-        "constraint": false,
-        "deferrable": false,
-        "functionName": "Entity_touch_audit",
-        "initDeferred": false,
-        "name": "ExternalIdentity_audit_touch",
-        "sql": "create trigger \"ExternalIdentity_audit_touch\" after update on \"ExternalIdentity\" for each row execute function \"Entity_touch_audit\"()",
-        "table": "ExternalIdentity",
-        "type": 17
-      },
-      {
-        "constraint": false,
-        "deferrable": false,
-        "functionName": "Entity_touch_audit",
-        "initDeferred": false,
-        "name": "Note_audit_touch",
-        "sql": "create trigger \"Note_audit_touch\" after update on \"Note\" for each row execute function \"Entity_touch_audit\"()",
-        "table": "Note",
-        "type": 17
       }
     ],
     "grants": [
@@ -1134,6 +1112,61 @@
     },
     {
       "dependsOn": [],
+      "id": "column:User:deletedAt",
+      "kind": "add-column",
+      "risk": "safe",
+      "sql": "ALTER TABLE \"User\" ADD COLUMN \"deletedAt\" timestamptz",
+      "target": "User.deletedAt",
+      "preconditions": [
+        "schema is writable"
+      ]
+    },
+    {
+      "dependsOn": [],
+      "id": "column:UserRole:createdAt",
+      "kind": "add-column",
+      "risk": "safe",
+      "sql": "ALTER TABLE \"UserRole\" ADD COLUMN \"createdAt\" timestamptz",
+      "target": "UserRole.createdAt",
+      "preconditions": [
+        "schema is writable"
+      ]
+    },
+    {
+      "dependsOn": [],
+      "id": "column:UserRole:createdBy.id",
+      "kind": "add-column",
+      "risk": "safe",
+      "sql": "ALTER TABLE \"UserRole\" ADD COLUMN \"createdBy.id\" text",
+      "target": "UserRole.createdBy.id",
+      "preconditions": [
+        "schema is writable"
+      ]
+    },
+    {
+      "dependsOn": [],
+      "id": "column:UserRole:lastUpdatedAt",
+      "kind": "add-column",
+      "risk": "safe",
+      "sql": "ALTER TABLE \"UserRole\" ADD COLUMN \"lastUpdatedAt\" timestamptz",
+      "target": "UserRole.lastUpdatedAt",
+      "preconditions": [
+        "schema is writable"
+      ]
+    },
+    {
+      "dependsOn": [],
+      "id": "column:UserRole:lastUpdatedBy.id",
+      "kind": "add-column",
+      "risk": "safe",
+      "sql": "ALTER TABLE \"UserRole\" ADD COLUMN \"lastUpdatedBy.id\" text",
+      "target": "UserRole.lastUpdatedBy.id",
+      "preconditions": [
+        "schema is writable"
+      ]
+    },
+    {
+      "dependsOn": [],
       "id": "constraint:Entity_createdBy_fkey",
       "kind": "constraint",
       "risk": "safe",
@@ -1145,96 +1178,31 @@
     },
     {
       "dependsOn": [],
-      "id": "function:Entity_audit",
-      "kind": "function",
-      "risk": "review",
-      "sql": "create or replace function \"Entity_audit\"() returns trigger language plpgsql as $$\ndeclare\n  actor text;\n  stamp timestamptz;\nbegin\n  actor := nullif(current_setting('actor.id', true), '');\n  stamp := clock_timestamp();\n  if tg_op = 'INSERT' then\n    new.\"createdAt\" := stamp;\n    new.\"createdBy.id\" := actor;\n  else\n    new.\"createdAt\" := old.\"createdAt\";\n    new.\"createdBy.id\" := old.\"createdBy.id\";\n  end if;\n  new.\"lastUpdatedAt\" := stamp;\n  new.\"lastUpdatedBy.id\" := actor;\n  return new;\nend\n$$",
-      "target": "Entity_audit",
+      "id": "constraint:UserRole_createdBy_fkey",
+      "kind": "constraint",
+      "risk": "safe",
+      "sql": "alter table \"UserRole\" add constraint \"UserRole_createdBy_fkey\" foreign key (\"createdBy.id\") references \"User\" (\"id\") deferrable initially immediate",
+      "target": "UserRole_createdBy_fkey",
       "preconditions": [
         "schema is writable"
       ]
     },
     {
       "dependsOn": [],
-      "id": "function:Entity_touch_audit",
-      "kind": "function",
-      "risk": "review",
-      "sql": "create or replace function \"Entity_touch_audit\"() returns trigger language plpgsql as $$\nbegin\n  update \"Entity\"\n    set \"lastUpdatedAt\" = clock_timestamp(),\n        \"lastUpdatedBy.id\" = nullif(current_setting('actor.id', true), '')\n    where \"id\" = new.\"id\";\n  return null;\nend\n$$",
-      "target": "Entity_touch_audit",
+      "id": "constraint:UserRole_lastUpdatedBy_fkey",
+      "kind": "constraint",
+      "risk": "safe",
+      "sql": "alter table \"UserRole\" add constraint \"UserRole_lastUpdatedBy_fkey\" foreign key (\"lastUpdatedBy.id\") references \"User\" (\"id\") deferrable initially immediate",
+      "target": "UserRole_lastUpdatedBy_fkey",
       "preconditions": [
         "schema is writable"
       ]
-    },
-    {
-      "dependsOn": [
-        "function:Entity_audit"
-      ],
-      "id": "trigger:Entity_audit",
-      "kind": "trigger",
-      "risk": "review",
-      "sql": "create trigger \"Entity_audit\" before insert or update on \"Entity\" for each row execute function \"Entity_audit\"()",
-      "target": "Entity_audit",
-      "preconditions": [
-        "completed:function:Entity_audit"
-      ]
-    },
-    {
-      "dependsOn": [
-        "function:Entity_touch_audit"
-      ],
-      "id": "trigger:ExternalIdentity_audit_touch",
-      "kind": "trigger",
-      "risk": "review",
-      "sql": "create trigger \"ExternalIdentity_audit_touch\" after update on \"ExternalIdentity\" for each row execute function \"Entity_touch_audit\"()",
-      "target": "ExternalIdentity_audit_touch",
-      "preconditions": [
-        "completed:function:Entity_touch_audit"
-      ]
-    },
-    {
-      "dependsOn": [
-        "function:Entity_touch_audit"
-      ],
-      "id": "trigger:Note_audit_touch",
-      "kind": "trigger",
-      "risk": "review",
-      "sql": "create trigger \"Note_audit_touch\" after update on \"Note\" for each row execute function \"Entity_touch_audit\"()",
-      "target": "Note_audit_touch",
-      "preconditions": [
-        "completed:function:Entity_touch_audit"
-      ]
-    },
-    {
-      "dependsOn": [
-        "function:Entity_touch_audit"
-      ],
-      "id": "trigger:Role_audit_touch",
-      "kind": "trigger",
-      "risk": "review",
-      "sql": "create trigger \"Role_audit_touch\" after update on \"Role\" for each row execute function \"Entity_touch_audit\"()",
-      "target": "Role_audit_touch",
-      "preconditions": [
-        "completed:function:Entity_touch_audit"
-      ]
-    },
-    {
-      "dependsOn": [
-        "function:Entity_touch_audit"
-      ],
-      "id": "trigger:User_audit_touch",
-      "kind": "trigger",
-      "risk": "review",
-      "sql": "create trigger \"User_audit_touch\" after update on \"User\" for each row execute function \"Entity_touch_audit\"()",
-      "target": "User_audit_touch",
-      "preconditions": [
-        "completed:function:Entity_touch_audit"
-      ]
     }
   ],
-  "planHash": "ec308b1b1baf517bae8e44eb3459635e71169a150a32ea72181e556f73e4b659",
+  "planHash": "b1fbdfe9d55aad6500892f5d4b64c5c52645f06d79bf5f551c3ac4083f27764e",
   "schema": "public",
   "sourceHash": "0fc9021d4d7e8f8f55a0253d37fc757a1c24f7f1f3b626ac8c2822a4ad9f049e",
   "superuser": true,
-  "targetHash": "d2dc489e0b2cd75cfd26d90fec38143ea105d88308bba573c46ecca21f38323f",
+  "targetHash": "d39daf73eda79b32c522c260a80a9a211d4636cebc5d4c41742985225f0e882b",
   "version": "0006-release"
 }

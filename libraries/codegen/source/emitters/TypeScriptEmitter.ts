@@ -182,6 +182,10 @@ function relationshipBlock(relationship: RelationshipDefinition): string {
       line: `readonly ${field.name}: ${fieldType(field)},`,
       name: field.name,
     })),
+    { line: 'readonly createdAt: string | null,', name: 'createdAt' },
+    { line: 'readonly createdBy: Reference | null,', name: 'createdBy' },
+    { line: 'readonly lastUpdatedAt: string | null,', name: 'lastUpdatedAt' },
+    { line: 'readonly lastUpdatedBy: Reference | null,', name: 'lastUpdatedBy' },
   ].sort((left, right) => left.name.localeCompare(right.name))
   return `export interface ${relationshipRecordName(relationship)} extends $BasisMutationRecord {
 ${members.map(member => member.line).join('\n')}
