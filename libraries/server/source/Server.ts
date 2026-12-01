@@ -20,10 +20,14 @@ import { health } from '../apis/health'
 import { ping } from '../apis/ping'
 import type { APIRoute } from '../types/APIRoute'
 import type { RouteContext } from '../types/RouteContext'
+import type { RouteRegistrar } from '../types/RouteRegistrar'
 import type { Socket, SocketHandlers } from '../types/Socket'
 import type { SseHandler } from '../types/SseChannel'
 import { runAsActor } from './ActorContext'
 import { Authorization } from './Authorization'
+import type { ControllerClass } from './Controller'
+import type { ComposedRoute } from './ControllerRoutes'
+import { mountController, sortComposedRoutes } from './ControllerRoutes'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
 import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
@@ -153,7 +157,7 @@ export interface ServerOptions {
 export class Server<
   AppContext extends object = Record<string, never>,
   CookieSchema extends Record<string, string> = Record<string, string>,
-> {
+> implements RouteRegistrar<AppContext> {
   static BadRequest: Response = new Response(null, { status: 400, statusText: 'Bad Request' })
   static NotFound: Response = new Response(null, { status: 404, statusText: 'Not Found' })
 
@@ -1278,6 +1282,39 @@ export class Server<
     handler: (params: Params, context: RouteContext<AppContext>) => Response | Promise<Response>,
   ): this {
     return this.#api(verbs, template, handler)
+  }
+
+  /**
+   * Mounts a controller class and its declared resource subtree.
+   *
+   * The class's decorated relative methods and its static `routes` hook compose
+   * into the same `/api` route table as {@link Server.api}. Basis registers one
+   * route per fully qualified template, constructs a fresh controller for each
+   * request with the resolved request context and all matched params, and
+   * dispatches to the declared method.
+   * @param template - The template URI to mount.
+   * @param controller - The controller class to mount.
+   * @returns The server.
+   */
+  controller<Params extends object = object>(
+    template: string,
+    controller: ControllerClass<AppContext, Params>,
+  ): this {
+    const routes = new Map<string, ComposedRoute<AppContext>>()
+
+    mountController({
+      decoratedTemplates: new Set(),
+      explicitTemplates: new Set(),
+      path: '',
+      routes,
+      stack: [],
+    }, template, controller)
+
+    for (const [route, { handler, verbs }] of sortComposedRoutes(routes)) {
+      this.#api(verbs, route, handler)
+    }
+
+    return this
   }
 
   /**

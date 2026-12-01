@@ -65,6 +65,95 @@ The loader receives the request, verified identity, database, logger, and parsed
 
 Basis resolves the verified identity first, then runs the loader and the SSR render inside the same actor scope used by API handlers, so RLS applies consistently. Keep server-only capabilities such as `db`, `identity`, and the logger on the standard `RouteContext`; the application context is the shape embedded into the SSR bootstrap and hydrated in the browser.
 
+## Controllers
+
+`controller(template, ControllerClass)` mounts a controller class and the resource subtree it declares. A controller extends `Controller<AppContext, Params>` and decorates relative operations with `@Get()`, `@Post()`, `@Put(':deckId')`, `@Patch(':deckId')`, `@Delete(':deckId')`, or `@Options()`. The decorators declare the HTTP verb and relative template; no separate verb list is passed to the mount.
+
+Basis reads the class prototype at registration, so declare operations as methods rather than instance fields. Inherited operations are included. An undecorated override keeps the inherited route and dispatches to the concrete override; a decorated override replaces the inherited declarations for that method. A same verb and template declared by a different method in a subclass replaces the inherited declaration. Duplicate declarations within one controller, duplicate templates across a composed tree, and containment cycles fail at registration.
+
+```ts
+import { Controller, Delete, Get, Patch, Post, Put, Server } from 'basis/server'
+
+type DeckParams = { deckId: string }
+
+class DecksController extends Controller<AppContext, DeckParams> {
+  @Get()
+  async list() {
+    return Response.json(await listDecks(this.db))
+  }
+
+  @Post()
+  async create() {
+    return Response.json(await createDeck(this.db, await this.request.json()), { status: 201 })
+  }
+
+  @Get('special')
+  async special() {
+    return Response.json(await loadSpecialDeck(this.db))
+  }
+
+  @Get(':deckId')
+  async read() {
+    return Response.json(await loadDeck(this.db, this.params.deckId))
+  }
+
+  @Put(':deckId')
+  async update() {
+    return Response.json(await updateDeck(this.db, this.params.deckId, await this.request.json()))
+  }
+
+  @Patch(':deckId')
+  async patch() {
+    return Response.json(await patchDeck(this.db, this.params.deckId, await this.request.json()))
+  }
+
+  @Delete(':deckId')
+  async remove() {
+    await removeDeck(this.db, this.params.deckId, this.identity)
+    return new Response(null, { status: 204 })
+  }
+}
+
+new Server<AppContext>().controller('decks', DecksController)
+```
+
+A controller can mount children in its static `routes` hook. The hook receives the same `RouteRegistrar<AppContext>` contract as the server, scoped to the mount, so it can declare ordinary function routes and recursively mount more controllers:
+
+```ts
+import { Controller, Get, HttpVerb, type RouteRegistrar, Server } from 'basis/server'
+
+type WorkspaceParams = { workspaceId: string }
+type CardParams = { workspaceId: string, cardId: string }
+
+class CardsController extends Controller<AppContext, CardParams> {
+  @Get(':cardId')
+  async read() {
+    return Response.json(await loadCard(this.db, this.params.cardId))
+  }
+}
+
+class WorkspacesController extends Controller<AppContext, WorkspaceParams> {
+  @Get()
+  async list() {
+    return Response.json(await listWorkspaces(this.db))
+  }
+
+  static routes(registrar: RouteRegistrar<AppContext>) {
+    registrar
+      .controller(':workspaceId/cards', CardsController)
+      .api([HttpVerb.Get], ':workspaceId/summary', (params: WorkspaceParams) => Response.json(summary(params.workspaceId)))
+  }
+}
+
+new Server<AppContext>().controller('workspaces', WorkspacesController)
+```
+
+Basis constructs a fresh controller for each request with the resolved request context and all matched params, then invokes the declared method. The selected class is the endpoint owner: a child controller request constructs the child, not its parent. Methods and inherited helpers read the request through `this.context`, `this.db`, `this.identity`, `this.logger`, `this.request`, and `this.params`.
+
+Controllers use the same `/api` route table, matcher, request context, authorization, response metadata, and lifecycle as `api()`. Within a controller composition, literal path segments are registered before parameter segments so a literal action wins over a parameter sibling; otherwise declaration order is preserved. `api()` remains available for lightweight function endpoints, and its ordinary replacement semantics are unchanged.
+
+Use `api()` for lightweight function endpoints and `controller()` when a resource benefits from a class boundary.
+
 ## Static files
 
 A standard `<root>/assets` directory is served automatically. `assets(folder)` overrides that root, and `mount(prefix, folder, { allow })` serves an allow-listed directory under a URL prefix. All three reject missing files, traversal, and the served root's own Basis-owned `.basis` state, including symlink aliases, so internal credentials cannot be served as static content. A `.basis` directory above the served root is just a parent; an application installed under a `.basis` temp tree remains servable.
