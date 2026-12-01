@@ -22,7 +22,7 @@ Do not introduce a parallel database installation, bootstrap, or migration mecha
 
 ## Generated definitions
 
-Entity and field definitions are canonical in `libraries/server/source/EntityDefinitions.ts`, together with `CanonicalData.ts`, `FieldType.ts`, and the physical model in `Schema.ts`. Generated SQL, projections, and intrinsic fields derive from those definitions. Do not maintain a parallel hard-coded field or column inventory.
+Entity and field definitions are canonical in `libraries/server/source/EntityDefinitions.ts`, together with `FieldType.ts` and the physical model in `Schema.ts`. Generated SQL, projections, and intrinsic fields derive from those definitions. Do not maintain a parallel hard-coded field or column inventory.
 
 ## Test idioms
 

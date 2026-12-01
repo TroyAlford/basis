@@ -12,7 +12,7 @@ Inspect `libraries/server/source/Schema.test.ts`, `Schema.e2e.ts`, and `Database
 
 ## Migration behavior
 
-Inspect `libraries/server/source/Migration.e2e.ts` and `DatabaseFixture.lifecycle.e2e.ts`.
+Inspect `libraries/server/source/Migration.e2e.ts`.
 
 ## Authorization and identity
 
