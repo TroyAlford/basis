@@ -132,6 +132,7 @@ export type {
 export { OAuth } from './source/OAuth'
 export type { OAuthIdentity, OAuthOptions } from './source/OAuth'
 export type { FavIconInput, IconOptions, IconRegistry } from './source/FavIcon'
+export type { LifecycleContext, LifecycleDefinition, LifecycleHandler } from './types/Lifecycle'
 export type { RouteContext } from './types/RouteContext'
 export type { ApiHandler, RouteRegistrar } from './types/RouteRegistrar'
 export { sseResponse } from './source/Sse'

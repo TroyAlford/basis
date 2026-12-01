@@ -19,6 +19,7 @@ import type { HealthStatus } from '../apis/health'
 import { health } from '../apis/health'
 import { ping } from '../apis/ping'
 import type { APIRoute } from '../types/APIRoute'
+import type { LifecycleContext, LifecycleDefinition, LifecycleHandler } from '../types/Lifecycle'
 import type { RouteContext } from '../types/RouteContext'
 import type { RouteRegistrar } from '../types/RouteRegistrar'
 import type { Socket, SocketHandlers } from '../types/Socket'
@@ -168,6 +169,11 @@ export class Server<
   #closing: Promise<void> | null = null
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
+  #lifecycleShutdown: LifecycleHandler[] = []
+  #lifecycleShutdownRun: Promise<void> | null = null
+  #lifecycleStartup: LifecycleHandler[] = []
+  #lifecycleStartupRun: Promise<void> | null = null
+  #stopping = false
   #contextCache = new WeakMap<Request, Promise<ResolvedContext<AppContext>>>()
   #contextLoader: ContextLoader<AppContext, CookieSchema> | null = null
   #mainComponent: React.ComponentType<AppContext> | null = null
@@ -290,6 +296,29 @@ export class Server<
     const typed = this as unknown as Server<C, S>
     typed.#contextLoader = loader
     return typed
+  }
+
+  /**
+   * Registers ordered, awaited startup and shutdown contributions.
+   *
+   * Each boundary accepts one callback or an array of callbacks, and multiple
+   * calls compose in registration order. Startup handlers run after the
+   * database, build, watcher, SSR, and vendor infrastructure is ready and
+   * before readiness resolves; a startup failure rejects {@link ready}. Do not
+   * await {@link ready} from inside a startup handler. Shutdown handlers run
+   * before {@link shutdown} disposes the server-owned database; a shutdown
+   * failure is logged and later handlers still run. Register contributions
+   * before {@link start}.
+   * @param definition - The lifecycle contributions to add.
+   * @returns The server.
+   */
+  lifecycle(definition: LifecycleDefinition): this {
+    if (this.#server) {
+      throw new Error('Basis: register lifecycle handlers before starting the server')
+    }
+    this.#lifecycleStartup.push(...lifecycleHandlers(definition.startup))
+    this.#lifecycleShutdown.push(...lifecycleHandlers(definition.shutdown))
+    return this
   }
 
   /**
@@ -972,6 +1001,9 @@ export class Server<
     version = Bun.env.VERSION ?? 'development',
   }: ServerOptions = {}): this => {
     assertBasisServerCompatible()
+    this.#lifecycleStartupRun = null
+    this.#lifecycleShutdownRun = null
+    this.#stopping = false
     if (logger) this.#logger = logger
     this.#publicOrigin = publicOrigin ?? null
     this.#version = version
@@ -1079,13 +1111,17 @@ export class Server<
   }
 
   /**
-   * Stops the server, its build watcher, and its database pool.
+   * Stops accepting new work, runs registered shutdown contributions, and
+   * disposes the server-owned database pool.
    *
-   * Pool teardown is asynchronous; {@link shutdown} waits for it. This method
-   * keeps its synchronous contract for existing callers.
+   * The HTTP server and watcher stop synchronously so new requests are not
+   * accepted. Lifecycle shutdown handlers then run before the database pool is
+   * closed. Pool teardown is asynchronous; {@link shutdown} waits for the whole
+   * sequence. This method keeps its synchronous contract for existing callers.
    * @returns The server.
    */
   stop = (): this => {
+    this.#stopping = true
     process.off('SIGINT', this.#handleSignal)
     process.off('SIGTERM', this.#handleSignal)
 
@@ -1101,7 +1137,11 @@ export class Server<
     this.#vendorRoot = null
 
     if (!this.#closing) {
-      const closing = this.#database.close()
+      const closing = (async () => {
+        await this.#lifecycleStartupRun?.catch(() => undefined)
+        await this.#runLifecycleShutdown()
+        await this.#database.close()
+      })()
       void closing.catch((error: unknown) => {
         const failure = error instanceof Error ? error : new Error(String(error))
         this.#logger.error(`database close failed: ${failure.message}`)
@@ -1113,8 +1153,8 @@ export class Server<
   }
 
   /**
-   * Stops the server and waits for asynchronous teardown, including the
-   * server-owned database pool.
+   * Stops the server and waits for asynchronous teardown, including lifecycle
+   * shutdown contributions and the server-owned database pool.
    * @returns A promise that settles when teardown finishes.
    */
   async shutdown(): Promise<void> {
@@ -1487,9 +1527,53 @@ export class Server<
       )
     })
     const ssrReady = this.#mainPath ? this.#loadMain().then(() => undefined) : Promise.resolve()
-    this.#ready = this.#trackReady(
-      Promise.all([buildReady, databaseReady, watcherReady, ssrReady, vendorReady]).then(() => undefined),
-    )
+    const infrastructureReady = Promise.all([
+      buildReady,
+      databaseReady,
+      watcherReady,
+      ssrReady,
+      vendorReady,
+    ]).then(() => undefined)
+    const startupReady = infrastructureReady.then(() => {
+      if (this.#stopping) return Promise.resolve()
+      const startup = this.#runLifecycleStartup()
+      this.#lifecycleStartupRun = startup
+      return startup
+    })
+    this.#ready = this.#trackReady(startupReady)
+  }
+
+  /**
+   * Run ordered startup contributions after infrastructure is ready.
+   * @returns A promise that settles after every startup handler completes.
+   */
+  async #runLifecycleStartup(): Promise<void> {
+    const context: LifecycleContext = { db: this.#database, logger: this.#logger }
+    for (const handler of this.#lifecycleStartup) {
+      if (this.#stopping) return
+      await handler(context)
+    }
+  }
+
+  /**
+   * Run ordered shutdown contributions before the database is disposed.
+   * @returns A promise that settles after every shutdown handler completes.
+   */
+  #runLifecycleShutdown(): Promise<void> {
+    if (!this.#lifecycleShutdownRun) {
+      this.#lifecycleShutdownRun = (async () => {
+        const context: LifecycleContext = { db: this.#database, logger: this.#logger }
+        for (const handler of this.#lifecycleShutdown) {
+          try {
+            await handler(context)
+          } catch (error) {
+            const failure = error instanceof Error ? error : new Error(String(error))
+            this.#logger.error(`shutdown handler failed: ${failure.message}`)
+          }
+        }
+      })()
+    }
+    return this.#lifecycleShutdownRun
   }
 
   /**
@@ -1731,4 +1815,16 @@ function nonEmpty(value: string | undefined): string | null {
   if (value === undefined) return null
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : null
+}
+
+/**
+ * Normalize one lifecycle boundary's callback or callback list.
+ * @param handlers - The registered callback or callbacks.
+ * @returns The ordered handlers.
+ */
+function lifecycleHandlers(
+  handlers: LifecycleHandler | readonly LifecycleHandler[] | undefined,
+): LifecycleHandler[] {
+  if (handlers === undefined) return []
+  return typeof handlers === 'function' ? [handlers] : [...handlers]
 }

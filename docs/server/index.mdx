@@ -28,6 +28,30 @@ Bun's server owns the module graph and file watching. Development uses React Fas
 
 `/api/health` is the readiness API. It stays `503 starting` until the browser shell, the configured SSR application module, and any configured database pool are ready, reports `503 error` on failure, and returns `200` only when the application is ready. `server.ready()` exposes the same promise.
 
+## Application lifecycle
+
+`lifecycle({ startup, shutdown })` registers ordered, awaited application contributions. Each boundary accepts one callback or an array, and multiple `lifecycle()` calls compose in registration order. Handlers receive the server's `db` and `logger`.
+
+Startup handlers run after the database, build, watcher, SSR, and vendor infrastructure is ready and before readiness resolves. A startup failure rejects `ready()`, reports `503 error`, and skips later startup handlers; do not await `ready()` from inside one. Shutdown handlers run in registration order before `shutdown()` closes the database. A shutdown failure is logged and later handlers still run. `stop()` stops accepting new work synchronously and still runs shutdown handlers before disposing the database.
+
+```ts
+new Server<AppContext>()
+  .lifecycle({
+    startup: [
+      async ({ db, logger }) => {
+        await seedTagCatalog(db)
+        logger.info('tag catalog ready')
+      },
+      async ({ db }) => enrichment.start(db),
+    ],
+    shutdown: async () => {
+      await enrichment.stop()
+    },
+  })
+```
+
+Use `lifecycle()` for application-owned startup and teardown; it is intentionally limited to these two boundaries rather than a generalized event system.
+
 ## API routes
 
 ```ts
