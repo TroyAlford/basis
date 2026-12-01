@@ -1,3 +1,4 @@
+import { AGENT_GUIDANCE, AGENT_GUIDANCE_MANIFEST } from 'basis/ai'
 import { generateJSONSchemas, generateTypes, JsonSchemaEmitter, TypeScriptEmitter } from 'basis/codegen'
 import * as serverSurface from 'basis/server'
 import { Action, Graph, Security } from 'basis/server'
@@ -47,6 +48,26 @@ test('consumer codegen emitters resolve and write independent outputs', async ()
     expect(schemas.$defs.ConsumerNote).toBeDefined()
   } finally {
     await rm(directory, { force: true, recursive: true })
+  }
+})
+
+test('consumer AI guidance payload matches the manifest', () => {
+  expect(AGENT_GUIDANCE.map(document => document.id)).toEqual([
+    'basis-server-architecture',
+    'basis-review-idioms',
+  ])
+
+  for (const entry of AGENT_GUIDANCE_MANIFEST) {
+    const document = AGENT_GUIDANCE.find(candidate => candidate.id === entry.id)
+    if (!document) throw new Error(`Missing AI guidance: ${entry.id}`)
+    const { content, ...metadata } = document
+    expect(metadata).toEqual({
+      description: entry.description,
+      id: entry.id,
+      repositories: entry.repositories,
+      title: entry.title,
+    })
+    expect(content.trim().length).toBeGreaterThan(0)
   }
 })
 

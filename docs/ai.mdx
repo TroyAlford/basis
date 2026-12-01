@@ -17,11 +17,11 @@ for (const document of AGENT_GUIDANCE) {
 }
 ```
 
-`AGENT_GUIDANCE_MANIFEST` carries the metadata without loading file content. `AGENT_GUIDANCE` adds the checked-in Markdown content.
+Importing `basis/ai` eagerly reads both checked-in Markdown documents at module evaluation. `AGENT_GUIDANCE_MANIFEST` exposes the metadata without the `content` property, but it does not defer that filesystem read. Use `AGENT_GUIDANCE` when the full payload is needed.
 
 ## Documents
 
-- `basis-server-architecture` — canonical mutation, identity, schema, generated-definition, and test-idiom ownership for server changes.
+- `basis-server-architecture` — canonical mutation, identity, schema, and generated-definition ownership for server changes.
 - `basis-review-idioms` — the nearest current tests and fixtures for mutation, schema, migration, authorization, and transaction work.
 
 The durable Basis documentation remains authoritative. These documents route an agent to the implementation owners and current test idioms; they do not replace the architecture or review policy.
