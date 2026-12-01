@@ -65,6 +65,45 @@ The loader receives the request, verified identity, database, logger, and parsed
 
 Basis resolves the verified identity first, then runs the loader and the SSR render inside the same actor scope used by API handlers, so RLS applies consistently. Keep server-only capabilities such as `db`, `identity`, and the logger on the standard `RouteContext`; the application context is the shape embedded into the SSR bootstrap and hydrated in the browser.
 
+## Controllers
+
+`controller(template, controller)` mounts a class that owns its supported HTTP methods. A controller extends `Controller<AppContext, Params>` and implements any of `get`, `post`, `put`, `patch`, `delete`, or `options`. The methods it implements, including inherited implementations, become the route's supported verbs.
+
+```ts
+import { Controller, type RouteContext, Server } from 'basis/server'
+
+type DeckParams = { deckId: string }
+
+class DecksController extends Controller<AppContext> {
+  async get(_params: object, _context: RouteContext<AppContext>) {
+    return Response.json(await listDecks())
+  }
+
+  async post(_params: object, context: RouteContext<AppContext>) {
+    return Response.json(await createDeck(await context.request.json()), { status: 201 })
+  }
+}
+
+class DeckController extends Controller<AppContext, DeckParams> {
+  async get({ deckId }: DeckParams) {
+    return Response.json(await loadDeck(deckId))
+  }
+
+  async delete({ deckId }: DeckParams) {
+    await removeDeck(deckId)
+    return new Response(null, { status: 204 })
+  }
+}
+
+new Server<AppContext>()
+  .controller('decks', new DecksController())
+  .controller('decks/:deckId', new DeckController())
+```
+
+Controllers use the same `/api` mounting, route matching, request context, authorization, response metadata, and lifecycle as `api()`. Registration does not declare verbs: the controller's implemented methods are the contract. Application base classes can add shared resolution, validation, authorization, or domain behavior, and subclass controllers inherit those method implementations.
+
+Use `api()` for lightweight function endpoints and `controller()` when a resource benefits from a class boundary.
+
 ## Static files
 
 A standard `<root>/assets` directory is served automatically. `assets(folder)` overrides that root, and `mount(prefix, folder, { allow })` serves an allow-listed directory under a URL prefix. All three reject missing files, traversal, and the served root's own Basis-owned `.basis` state, including symlink aliases, so internal credentials cannot be served as static content. A `.basis` directory above the served root is just a parent; an application installed under a `.basis` temp tree remains servable.
