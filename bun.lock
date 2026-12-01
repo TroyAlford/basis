@@ -67,6 +67,9 @@
         "svg-path-commander": "^2.3.3",
       },
     },
+    "libraries/agent-guidance": {
+      "name": "@basis/agent-guidance",
+    },
     "libraries/bun-plugins": {
       "name": "@basis/bun-plugins",
       "dependencies": {
@@ -331,6 +334,8 @@
     "@basis-fixtures/e2e": ["@basis-fixtures/e2e@workspace:testing/e2e"],
 
     "@basis-fixtures/server": ["@basis-fixtures/server@workspace:testing/server"],
+
+    "@basis/agent-guidance": ["@basis/agent-guidance@workspace:libraries/agent-guidance"],
 
     "@basis/bun-plugins": ["@basis/bun-plugins@workspace:libraries/bun-plugins"],
 
