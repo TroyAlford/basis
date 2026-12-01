@@ -32,7 +32,7 @@ Bun's server owns the module graph and file watching. Development uses React Fas
 
 `lifecycle({ startup, shutdown })` registers ordered, awaited application contributions. Each boundary accepts one callback or an array, and multiple `lifecycle()` calls compose in registration order. Handlers receive the server's `db` and `logger`.
 
-Startup handlers run after the database, build, watcher, SSR, and vendor infrastructure is ready and before readiness resolves. A startup failure rejects `ready()`, reports `503 error`, and skips later startup handlers; do not await `ready()` from inside one. Shutdown handlers run in registration order before `shutdown()` closes the database. A shutdown failure is logged and later handlers still run. `stop()` stops accepting new work synchronously and still runs shutdown handlers before disposing the database.
+Startup handlers run after the database, build, watcher, SSR, and vendor infrastructure is ready and before readiness resolves. A startup failure rejects `ready()`, reports `503 error`, and skips later startup handlers; do not await `ready()` from inside one. Stopping before startup completes rejects the pending readiness promise rather than reporting the server healthy, and shutdown then runs its own contributions before disposal. Shutdown handlers run in registration order before `shutdown()` closes the database. A shutdown failure is logged and later handlers still run. `stop()` stops accepting new work synchronously and still runs shutdown handlers before disposing the database.
 
 ```ts
 new Server<AppContext>()

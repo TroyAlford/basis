@@ -1489,11 +1489,14 @@ export class Server<
   #trackReady(readiness: Promise<void>): Promise<void> {
     const tracked = readiness
       .then(() => {
+        if (this.#stopping) throw new Error('Basis: startup interrupted by shutdown')
         this.#readyError = null
         this.#status = 'ok'
       })
       .catch((error: unknown) => {
-        const failure = error instanceof Error ? error : new Error(String(error))
+        const failure = this.#stopping
+          ? new Error('Basis: startup interrupted by shutdown')
+          : error instanceof Error ? error : new Error(String(error))
         this.#readyError = failure
         this.#status = 'error'
         this.#logger.error(`startup failed: ${failure.message}`)
@@ -1535,7 +1538,6 @@ export class Server<
       vendorReady,
     ]).then(() => undefined)
     const startupReady = infrastructureReady.then(() => {
-      if (this.#stopping) return Promise.resolve()
       const startup = this.#runLifecycleStartup()
       this.#lifecycleStartupRun = startup
       return startup
@@ -1548,10 +1550,11 @@ export class Server<
    * @returns A promise that settles after every startup handler completes.
    */
   async #runLifecycleStartup(): Promise<void> {
+    if (this.#stopping) throw new Error('Basis: startup interrupted by shutdown')
     const context: LifecycleContext = { db: this.#database, logger: this.#logger }
     for (const handler of this.#lifecycleStartup) {
-      if (this.#stopping) return
       await handler(context)
+      if (this.#stopping) throw new Error('Basis: startup interrupted by shutdown')
     }
   }
 

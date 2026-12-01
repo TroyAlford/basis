@@ -26,6 +26,18 @@ function recordingLogger(): { logger: ILogger, messages: string[] } {
   return { logger, messages }
 }
 
+/**
+ * Create a promise with an external resolver.
+ * @returns The pending promise and its resolver.
+ */
+function deferred(): { promise: Promise<void>, resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 describe('Server lifecycle startup', () => {
   test('runs callback and array contributions in registration order before readiness', async () => {
     const events: string[] = []
@@ -88,11 +100,130 @@ describe('Server lifecycle startup', () => {
     try {
       await expect(server.ready()).rejects.toThrow('seed failed')
       expect(events).toEqual(['first', 'fail'])
+
+      const health = await server.handle(new Request('http://localhost/api/health'))
+      expect(health?.status).toBe(503)
+      expect(await health?.json()).toMatchObject({ error: 'seed failed', status: 'error' })
     } finally {
       await server.shutdown()
     }
 
     expect(events).toEqual(['first', 'fail', 'shutdown'])
+  })
+
+  test('rejects readiness when stopped during the first startup handler', async () => {
+    const events: string[] = []
+    const entered = deferred()
+    const release = deferred()
+    let shutdowns = 0
+
+    const server = new Server()
+      .lifecycle({
+        shutdown: () => {
+          shutdowns += 1
+          events.push('shutdown')
+        },
+        startup: [
+          async () => {
+            events.push('first:enter')
+            entered.resolve()
+            await release.promise
+            events.push('first:exit')
+          },
+          () => { events.push('second') },
+        ],
+      })
+      .start({ hostname: '127.0.0.1', logger: silent, port: 0 })
+
+    try {
+      await entered.promise
+
+      const health = await server.handle(new Request('http://localhost/api/health'))
+      expect(health?.status).toBe(503)
+      expect(await health?.json()).toMatchObject({ status: 'starting' })
+
+      const ready = server.ready()
+      const shutdown = server.shutdown()
+      release.resolve()
+
+      await expect(ready).rejects.toThrow('Basis: startup interrupted by shutdown')
+      await shutdown
+    } finally {
+      release.resolve()
+      await server.shutdown()
+    }
+
+    expect(events).toEqual(['first:enter', 'first:exit', 'shutdown'])
+    expect(shutdowns).toBe(1)
+    expect((server.db as NullDatabase).closed).toBe(true)
+  })
+
+  test('rejects readiness when stopped while the last startup handler is pending', async () => {
+    const events: string[] = []
+    const entered = deferred()
+    const release = deferred()
+    let shutdowns = 0
+
+    const server = new Server()
+      .lifecycle({
+        shutdown: () => {
+          shutdowns += 1
+          events.push('shutdown')
+        },
+        startup: async () => {
+          events.push('only:enter')
+          entered.resolve()
+          await release.promise
+          events.push('only:exit')
+        },
+      })
+      .start({ hostname: '127.0.0.1', logger: silent, port: 0 })
+
+    try {
+      await entered.promise
+
+      const ready = server.ready()
+      const shutdown = server.shutdown()
+      release.resolve()
+
+      await expect(ready).rejects.toThrow('Basis: startup interrupted by shutdown')
+      await shutdown
+    } finally {
+      release.resolve()
+      await server.shutdown()
+    }
+
+    expect(events).toEqual(['only:enter', 'only:exit', 'shutdown'])
+    expect(shutdowns).toBe(1)
+    expect((server.db as NullDatabase).closed).toBe(true)
+  })
+
+  test('rejects readiness when stopped before startup handlers begin', async () => {
+    const events: string[] = []
+    let shutdowns = 0
+
+    const server = new Server()
+      .lifecycle({
+        shutdown: () => {
+          shutdowns += 1
+          events.push('shutdown')
+        },
+        startup: () => { events.push('startup') },
+      })
+      .start({ hostname: '127.0.0.1', logger: silent, port: 0 })
+
+    const ready = server.ready()
+    server.stop()
+
+    try {
+      await expect(ready).rejects.toThrow('Basis: startup interrupted by shutdown')
+    } finally {
+      await server.shutdown()
+    }
+
+    expect(events).toEqual(['shutdown'])
+    expect(shutdowns).toBe(1)
+    expect((server.db as NullDatabase).closed).toBe(true)
   })
 })
 
