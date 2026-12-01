@@ -6,6 +6,13 @@ Guidance for humans and coding agents working in this repository.
 
 - **Do not push directly to `main`.** Create a feature branch from the latest `main` (`git checkout main && git pull && git checkout -b feat/your-topic`), commit there, and push that branch to open a pull request. Agents must not push to `main` or assume it is writable.
 
+## Implementation guidance
+
+- Before changing server mutation, authorization, identity, database lifecycle, schema application, or generated definitions, read [`libraries/ai/guidance/basis-server-architecture.md`](./libraries/ai/guidance/basis-server-architecture.md).
+- Before writing or changing tests, read [`libraries/ai/guidance/basis-review-idioms.md`](./libraries/ai/guidance/basis-review-idioms.md) and inspect the nearest existing example.
+- Before remediating review findings, use the same test-idiom guidance rather than inventing a new assertion style.
+- If two findings affect the same abstraction, resolve the root cause as one change and remove branch-local competing mechanisms before editing again. Use the durable docs for invariants; the guidance documents name current owners and idioms.
+
 ## Documentation
 
 - **Keep docs in the same change as the code.** The documentation site is the authoritative reference for every public Basis surface. Add or update the matching `docs/*.md(x)` article (or `libraries/docs/pages/*.docs.tsx` interactive component page) whenever public API surface, default behavior, lifecycle, or user-visible component behavior changes.

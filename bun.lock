@@ -67,6 +67,9 @@
         "svg-path-commander": "^2.3.3",
       },
     },
+    "libraries/ai": {
+      "name": "@basis/ai",
+    },
     "libraries/bun-plugins": {
       "name": "@basis/bun-plugins",
       "dependencies": {
@@ -331,6 +334,8 @@
     "@basis-fixtures/e2e": ["@basis-fixtures/e2e@workspace:testing/e2e"],
 
     "@basis-fixtures/server": ["@basis-fixtures/server@workspace:testing/server"],
+
+    "@basis/ai": ["@basis/ai@workspace:libraries/ai"],
 
     "@basis/bun-plugins": ["@basis/bun-plugins@workspace:libraries/bun-plugins"],
 
