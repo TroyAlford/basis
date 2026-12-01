@@ -5,7 +5,7 @@ import { AGENT_GUIDANCE_MANIFEST } from './manifest'
 
 const GUIDANCE_DIRECTORY = join(import.meta.dir, 'guidance')
 
-describe('agent guidance manifest', () => {
+describe('AI guidance manifest', () => {
   test('uses unique kebab-case identifiers', () => {
     const ids = AGENT_GUIDANCE_MANIFEST.map(entry => entry.id)
     expect(new Set(ids).size).toBe(ids.length)

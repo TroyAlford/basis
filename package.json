@@ -14,7 +14,7 @@
     "basis": "./consumer/cli.ts"
   },
   "exports": {
-    "./agent-guidance": "./consumer/agent-guidance.ts",
+    "./ai": "./consumer/ai.ts",
     "./cli": "./consumer/cli.ts",
     "./configuration": "./consumer/configuration.ts",
     "./docs/mermaid": "./consumer/docs-mermaid.ts",

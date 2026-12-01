@@ -67,8 +67,8 @@
         "svg-path-commander": "^2.3.3",
       },
     },
-    "libraries/agent-guidance": {
-      "name": "@basis/agent-guidance",
+    "libraries/ai": {
+      "name": "@basis/ai",
     },
     "libraries/bun-plugins": {
       "name": "@basis/bun-plugins",
@@ -335,7 +335,7 @@
 
     "@basis-fixtures/server": ["@basis-fixtures/server@workspace:testing/server"],
 
-    "@basis/agent-guidance": ["@basis/agent-guidance@workspace:libraries/agent-guidance"],
+    "@basis/ai": ["@basis/ai@workspace:libraries/ai"],
 
     "@basis/bun-plugins": ["@basis/bun-plugins@workspace:libraries/bun-plugins"],
 

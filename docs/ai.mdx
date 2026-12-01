@@ -1,15 +1,15 @@
 ---
-title: Agent Guidance
+title: AI Guidance
 ---
 
-# Agent Guidance
+# AI Guidance
 
-`basis/agent-guidance` exposes neutral implementation guidance for coding agents working in Basis. The package ships Markdown documents and a stable manifest. It is not tied to one agent runtime; a consumer adapts the content into its own skill, prompt, or instruction mechanism.
+`basis/ai` exposes neutral implementation guidance for coding agents working in Basis. The package ships Markdown documents and a stable manifest. It is not tied to one agent runtime; a consumer adapts the content into its own skill, prompt, or instruction mechanism.
 
 ## Usage
 
 ```ts
-import { AGENT_GUIDANCE, AGENT_GUIDANCE_MANIFEST } from 'basis/agent-guidance'
+import { AGENT_GUIDANCE, AGENT_GUIDANCE_MANIFEST } from 'basis/ai'
 
 for (const document of AGENT_GUIDANCE) {
   console.log(document.id, document.description)

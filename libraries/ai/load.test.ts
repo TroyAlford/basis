@@ -1,4 +1,4 @@
-import { AGENT_GUIDANCE as CONSUMER_GUIDANCE } from 'basis/agent-guidance'
+import { AGENT_GUIDANCE as CONSUMER_GUIDANCE } from 'basis/ai'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,7 +7,7 @@ import { AGENT_GUIDANCE_MANIFEST } from './manifest'
 
 const GUIDANCE_DIRECTORY = join(import.meta.dir, 'guidance')
 
-describe('agent guidance loading', () => {
+describe('AI guidance loading', () => {
   test('resolves through the consumer boundary', () => {
     expect(CONSUMER_GUIDANCE.map(document => document.id)).toEqual(
       AGENT_GUIDANCE.map(document => document.id),

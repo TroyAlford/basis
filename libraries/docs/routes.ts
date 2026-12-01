@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import AgentGuidanceDoc from '../../docs/agent-guidance.mdx'
+import AiDoc from '../../docs/ai.mdx'
 import ArchitectureDoc from '../../docs/architecture.mdx'
 import BuildPluginsDoc from '../../docs/build-plugins.mdx'
 import CiDoc from '../../docs/ci.mdx'
@@ -490,11 +490,11 @@ export const routes = [
     title: 'Code Review',
   }),
   docs({
-    component: AgentGuidanceDoc,
+    component: AiDoc,
     markdown: true,
     parent: 'section:developer-tooling',
-    path: '/agent-guidance',
-    title: 'Agent Guidance',
+    path: '/ai',
+    title: 'AI Guidance',
   }),
   docs({
     component: WorkspacesDoc,

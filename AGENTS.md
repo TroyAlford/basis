@@ -8,8 +8,8 @@ Guidance for humans and coding agents working in this repository.
 
 ## Implementation guidance
 
-- Before changing server mutation, authorization, identity, database lifecycle, schema application, or generated definitions, read [`libraries/agent-guidance/guidance/basis-server-architecture.md`](./libraries/agent-guidance/guidance/basis-server-architecture.md).
-- Before remediating review findings, read [`libraries/agent-guidance/guidance/basis-review-idioms.md`](./libraries/agent-guidance/guidance/basis-review-idioms.md) and inspect the nearest existing test before writing a new assertion.
+- Before changing server mutation, authorization, identity, database lifecycle, schema application, or generated definitions, read [`libraries/ai/guidance/basis-server-architecture.md`](./libraries/ai/guidance/basis-server-architecture.md).
+- Before remediating review findings, read [`libraries/ai/guidance/basis-review-idioms.md`](./libraries/ai/guidance/basis-review-idioms.md) and inspect the nearest existing test before writing a new assertion.
 - If two findings affect the same abstraction, resolve the root cause as one change and remove branch-local competing mechanisms before editing again. Use the durable docs for invariants; the guidance documents name current owners and idioms.
 
 ## Documentation

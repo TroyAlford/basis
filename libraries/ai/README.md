@@ -1,4 +1,4 @@
-# @basis/agent-guidance
+# @basis/ai
 
 Neutral implementation guidance for coding agents working in this repository.
 
@@ -7,7 +7,7 @@ The package is deliberately not a skill format. It ships Markdown documents and 
 ## Usage
 
 ```ts
-import { AGENT_GUIDANCE } from 'basis/agent-guidance'
+import { AGENT_GUIDANCE } from 'basis/ai'
 
 for (const document of AGENT_GUIDANCE) {
   console.log(document.id, document.description)
