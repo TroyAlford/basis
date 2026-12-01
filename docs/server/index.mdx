@@ -67,59 +67,90 @@ Basis resolves the verified identity first, then runs the loader and the SSR ren
 
 ## Controllers
 
-`controller(template, ControllerClass)` mounts a controller class that owns its supported HTTP methods. A controller extends `Controller<AppContext, Params>` and implements any of `get`, `post`, `put`, `patch`, `delete`, or `options` as prototype methods. The implemented methods, including inherited implementations, become the route's supported verbs. Implement verbs as methods rather than instance fields: Basis reads the class prototype at registration, before any instance exists.
+`controller(template, ControllerClass)` mounts a controller class and the resource subtree it declares. A controller extends `Controller<AppContext, Params>` and decorates relative operations with `@Get()`, `@Post()`, `@Put(':deckId')`, `@Patch(':deckId')`, `@Delete(':deckId')`, or `@Options()`. The decorators declare the HTTP verb and relative template; no separate verb list is passed to the mount.
 
-Basis constructs a fresh controller for each request with the resolved request context and matched route params, then invokes the matching method. The base class exposes that request through `this.context`, `this.db`, `this.identity`, `this.logger`, `this.request`, and `this.params`, so methods and inherited helpers share one request-scoped instance.
+Basis reads the class prototype at registration, so declare operations as methods rather than instance fields. Inherited operations are included. An undecorated override keeps the inherited route and dispatches to the concrete override; a decorated override replaces the inherited declarations for that method. A same verb and template declared by a different method in a subclass replaces the inherited declaration. Duplicate declarations within one controller, duplicate templates across a composed tree, and containment cycles fail at registration.
 
 ```ts
-import { Controller, Server } from 'basis/server'
+import { Controller, Delete, Get, Patch, Post, Put, Server } from 'basis/server'
 
 type DeckParams = { deckId: string }
 
-class DecksController extends Controller<AppContext> {
-  async get() {
+class DecksController extends Controller<AppContext, DeckParams> {
+  @Get()
+  async list() {
     return Response.json(await listDecks(this.db))
   }
 
-  async post() {
+  @Post()
+  async create() {
     return Response.json(await createDeck(this.db, await this.request.json()), { status: 201 })
   }
-}
 
-class DeckController extends Controller<AppContext, DeckParams> {
-  async get() {
+  @Get('special')
+  async special() {
+    return Response.json(await loadSpecialDeck(this.db))
+  }
+
+  @Get(':deckId')
+  async read() {
     return Response.json(await loadDeck(this.db, this.params.deckId))
   }
 
-  async delete() {
+  @Put(':deckId')
+  async update() {
+    return Response.json(await updateDeck(this.db, this.params.deckId, await this.request.json()))
+  }
+
+  @Patch(':deckId')
+  async patch() {
+    return Response.json(await patchDeck(this.db, this.params.deckId, await this.request.json()))
+  }
+
+  @Delete(':deckId')
+  async remove() {
     await removeDeck(this.db, this.params.deckId, this.identity)
     return new Response(null, { status: 204 })
   }
 }
 
-new Server<AppContext>()
-  .controller('decks', DecksController)
-  .controller('decks/:deckId', DeckController)
+new Server<AppContext>().controller('decks', DecksController)
 ```
 
-Application inheritance composes with the same request-scoped instance:
+A controller can mount children in its static `routes` hook. The hook receives the same `RouteRegistrar<AppContext>` contract as the server, scoped to the mount, so it can declare ordinary function routes and recursively mount more controllers:
 
 ```ts
-abstract class AuthenticatedController<Params extends object> extends Controller<AppContext, Params> {
-  protected get account() {
-    if (!this.identity) throw new Error('Authentication required')
-    return loadAccount(this.db, this.identity)
+import { Controller, Get, HttpVerb, type RouteRegistrar, Server } from 'basis/server'
+
+type WorkspaceParams = { workspaceId: string }
+type CardParams = { workspaceId: string, cardId: string }
+
+class CardsController extends Controller<AppContext, CardParams> {
+  @Get(':cardId')
+  async read() {
+    return Response.json(await loadCard(this.db, this.params.cardId))
   }
 }
 
-class DeckController extends AuthenticatedController<DeckParams> {
-  async get() {
-    return Response.json(await loadDeck(this.db, this.params.deckId, await this.account))
+class WorkspacesController extends Controller<AppContext, WorkspaceParams> {
+  @Get()
+  async list() {
+    return Response.json(await listWorkspaces(this.db))
+  }
+
+  static routes(registrar: RouteRegistrar<AppContext>) {
+    registrar
+      .controller(':workspaceId/cards', CardsController)
+      .api([HttpVerb.Get], ':workspaceId/summary', (params: WorkspaceParams) => Response.json(summary(params.workspaceId)))
   }
 }
+
+new Server<AppContext>().controller('workspaces', WorkspacesController)
 ```
 
-Controllers use the same `/api` mounting, route matching, request context, authorization, response metadata, and lifecycle as `api()`. Registration does not declare verbs: the controller's implemented prototype methods are the contract. Basis owns construction, so a future dependency-injection layer can be added without changing application registration.
+Basis constructs a fresh controller for each request with the resolved request context and all matched params, then invokes the declared method. The selected class is the endpoint owner: a child controller request constructs the child, not its parent. Methods and inherited helpers read the request through `this.context`, `this.db`, `this.identity`, `this.logger`, `this.request`, and `this.params`.
+
+Controllers use the same `/api` route table, matcher, request context, authorization, response metadata, and lifecycle as `api()`. Within a controller composition, literal path segments are registered before parameter segments so a literal action wins over a parameter sibling; otherwise declaration order is preserved. `api()` remains available for lightweight function endpoints, and its ordinary replacement semantics are unchanged.
 
 Use `api()` for lightweight function endpoints and `controller()` when a resource benefits from a class boundary.
 

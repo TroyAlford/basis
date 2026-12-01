@@ -20,12 +20,14 @@ import { health } from '../apis/health'
 import { ping } from '../apis/ping'
 import type { APIRoute } from '../types/APIRoute'
 import type { RouteContext } from '../types/RouteContext'
+import type { RouteRegistrar } from '../types/RouteRegistrar'
 import type { Socket, SocketHandlers } from '../types/Socket'
 import type { SseHandler } from '../types/SseChannel'
 import { runAsActor } from './ActorContext'
 import { Authorization } from './Authorization'
 import type { ControllerClass } from './Controller'
-import { Controller } from './Controller'
+import type { ComposedRoute } from './ControllerRoutes'
+import { mountController, sortComposedRoutes } from './ControllerRoutes'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
 import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
@@ -155,7 +157,7 @@ export interface ServerOptions {
 export class Server<
   AppContext extends object = Record<string, never>,
   CookieSchema extends Record<string, string> = Record<string, string>,
-> {
+> implements RouteRegistrar<AppContext> {
   static BadRequest: Response = new Response(null, { status: 400, statusText: 'Bad Request' })
   static NotFound: Response = new Response(null, { status: 404, statusText: 'Not Found' })
 
@@ -1283,14 +1285,14 @@ export class Server<
   }
 
   /**
-   * Mounts a controller class as an API route.
+   * Mounts a controller class and its declared resource subtree.
    *
-   * The class's implemented HTTP methods become the route's supported verbs.
-   * Basis constructs a fresh controller for each request with the resolved
-   * request context and matched params, then dispatches to the matching
-   * method. The route uses the same `/api` mounting, matching, request context,
-   * authorization, and lifecycle as {@link Server.api}.
-   * @param template - The template URI to handle.
+   * The class's decorated relative methods and its static `routes` hook compose
+   * into the same `/api` route table as {@link Server.api}. Basis registers one
+   * route per fully qualified template, constructs a fresh controller for each
+   * request with the resolved request context and all matched params, and
+   * dispatches to the declared method.
+   * @param template - The template URI to mount.
    * @param controller - The controller class to mount.
    * @returns The server.
    */
@@ -1298,14 +1300,21 @@ export class Server<
     template: string,
     controller: ControllerClass<AppContext, Params>,
   ): this {
-    const verbs = Controller.verbs(controller)
-    if (verbs.length === 0) {
-      throw new Error(`Basis: controller for "${template}" implements no HTTP methods`)
+    const routes = new Map<string, ComposedRoute<AppContext>>()
+
+    mountController({
+      decoratedTemplates: new Set(),
+      explicitTemplates: new Set(),
+      path: '',
+      routes,
+      stack: [],
+    }, template, controller)
+
+    for (const [route, { handler, verbs }] of sortComposedRoutes(routes)) {
+      this.#api(verbs, route, handler)
     }
-    return this.api<Params>(verbs, template, (params, context) => {
-      const instance = new controller(context, params)
-      return instance.dispatch(context.request.method as HttpVerb)
-    })
+
+    return this
   }
 
   /**
