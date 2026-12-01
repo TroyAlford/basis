@@ -123,6 +123,7 @@ export type {
   RelationshipDefinition,
   RelationshipDerivedCollectionDefinition,
   RelationshipEndpointDefinition,
+  RelationshipRecordFieldDefinition,
   RelationshipFieldDefinition,
   ScalarArrayElementDefinition,
   ScalarFieldDefinition,
