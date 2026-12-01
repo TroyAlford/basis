@@ -32,6 +32,8 @@ readonly name: string,
 }
 
 export interface Entity extends Reference {
+readonly createdAt: string | null,
+readonly createdBy: Reference | null,
 readonly lastUpdatedAt: string | null,
 readonly lastUpdatedBy: Reference | null,
 }`,

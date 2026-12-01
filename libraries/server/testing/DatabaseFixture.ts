@@ -48,7 +48,7 @@ export const noteDefinition = {
     { field: 'active', type: 'Boolean' },
     { field: 'score', type: 'Number' },
     { field: 'dueOn', type: 'Date' },
-    { field: 'createdAt', type: 'Timestamp' },
+    { field: 'publishedAt', type: 'Timestamp' },
   ],
   name: 'Note',
 }
@@ -1301,7 +1301,7 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
       (${row.bob}, 'Bob', 'bob@example.com')
   `
   await sql`
-    INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "createdAt")
+    INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
     VALUES (${row.note}, 'Fixture note', TRUE, 3, '2030-01-01', '2020-01-01T00:00:00Z')
   `
   await sql`

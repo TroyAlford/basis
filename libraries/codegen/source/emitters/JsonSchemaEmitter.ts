@@ -70,6 +70,12 @@ function rootEntitySchema(
   return {
     allOf: [{ $ref: '#/$defs/Reference' }],
     properties: {
+      createdAt: {
+        anyOf: [{ format: 'date-time', type: 'string' }, { type: 'null' }],
+      },
+      createdBy: {
+        anyOf: [referenceForTarget('User', definitions), { type: 'null' }],
+      },
       lastUpdatedAt: {
         anyOf: [{ format: 'date-time', type: 'string' }, { type: 'null' }],
       },
@@ -77,7 +83,7 @@ function rootEntitySchema(
         anyOf: [referenceForTarget('User', definitions), { type: 'null' }],
       },
     },
-    required: ['lastUpdatedAt', 'lastUpdatedBy'],
+    required: ['createdAt', 'createdBy', 'lastUpdatedAt', 'lastUpdatedBy'],
     type: 'object',
   }
 }

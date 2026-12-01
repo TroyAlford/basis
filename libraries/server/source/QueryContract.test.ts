@@ -12,7 +12,7 @@ const definitions = EntityDefinitions.load(JSON.stringify({
     {
       fields: [
         { field: 'active', type: 'Boolean' },
-        { field: 'createdAt', type: 'Timestamp' },
+        { field: 'publishedAt', type: 'Timestamp' },
         { field: 'dueOn', type: 'Date' },
         { field: 'id', format: 'UUID' },
         { field: 'score', type: 'Number' },
@@ -218,9 +218,9 @@ const parityCases: readonly ParityCase[] = [
     structured: { field: 'dueOn', operator: Operator.Comparison.GreaterThanOrEqual, value: '2026-01-01' },
   },
   {
-    source: "createdAt < '2026-01-01T00:00:00.000Z'",
+    source: "publishedAt < '2026-01-01T00:00:00.000Z'",
     structured: {
-      field: 'createdAt',
+      field: 'publishedAt',
       operator: Operator.Comparison.LessThan,
       value: '2026-01-01T00:00:00.000Z',
     },
@@ -281,8 +281,8 @@ describe('Query contract', () => {
       fields: ['id'],
       where: {
         filters: [
-          { field: 'createdAt', operator: Operator.Comparison.Equal, value: first },
-          { field: 'createdAt', operator: Operator.Comparison.Equal, value: second },
+          { field: 'publishedAt', operator: Operator.Comparison.Equal, value: first },
+          { field: 'publishedAt', operator: Operator.Comparison.Equal, value: second },
         ],
         operator: Operator.Logical.Or,
       },

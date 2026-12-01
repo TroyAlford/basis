@@ -461,7 +461,7 @@ describe('DDL schema planning', () => {
     const model = (label: string, role: string): EntityDefinitions => EntityDefinitions.load(JSON.stringify({
       entities: [{
         fields: [
-          { default: '2020-01-01T00:00:00.000Z', field: 'createdAt', type: 'Timestamp' },
+          { default: '2020-01-01T00:00:00.000Z', field: 'publishedAt', type: 'Timestamp' },
           { default: label, field: 'label', type: 'String' },
           { default: { role }, field: 'payload', type: 'JSON' },
         ],

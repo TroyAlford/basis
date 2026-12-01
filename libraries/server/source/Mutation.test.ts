@@ -188,6 +188,14 @@ describe('Mutation', () => {
       species: 'Frog',
     }))
     expect(readonly.path).toBe('/values/entity')
+    for (const field of ['createdAt', 'createdBy', 'lastUpdatedAt', 'lastUpdatedBy'] as const) {
+      const audit = await failure(() => mutations.create('Pet', {
+        [field]: null,
+        name: 'Toby',
+        species: 'Frog',
+      }))
+      expect(audit.path).toBe(`/values/${field}`)
+    }
     const nullable = await failure(() => mutations.create('Pet', {
       name: 'Toby',
       nickname: null,
@@ -287,8 +295,10 @@ describe('Mutation', () => {
     expect(readonly.path).toBe('/changes/id')
     const entity = await failure(() => mutations.edit('Pet', 'id == 1', { entity: 'User' }))
     expect(entity.path).toBe('/changes/entity')
-    const tracking = await failure(() => mutations.edit('Pet', 'id == 1', { lastUpdatedAt: null }))
-    expect(tracking.path).toBe('/changes/lastUpdatedAt')
+    for (const field of ['createdAt', 'createdBy', 'lastUpdatedAt', 'lastUpdatedBy'] as const) {
+      const audit = await failure(() => mutations.edit('Pet', 'id == 1', { [field]: null }))
+      expect(audit.path).toBe(`/changes/${field}`)
+    }
     const unknown = await failure(() => mutations.edit('Pet', 'id == 1', { missing: true }))
     expect(unknown.path).toBe('/changes/missing')
   })

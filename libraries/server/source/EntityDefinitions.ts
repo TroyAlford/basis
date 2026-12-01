@@ -535,7 +535,11 @@ const SNOWFLAKE_MAX_TEXT = '9223372036854775807'
 
 /** Root-owned field names that ordinary entities cannot redeclare. */
 const ROOT_FIELD_NAMES = new Set<string>([
+  'createdAt',
+  'createdBy',
   'entity',
+  'lastUpdatedAt',
+  'lastUpdatedBy',
   'name',
 ])
 
@@ -631,6 +635,16 @@ function rootFields(format: IdentityFormat | undefined): readonly EffectiveField
     { ...(format ? { format } : {}), name: 'id', owner: 'Entity', type: FieldType.ID },
     { name: 'name', owner: 'Entity', type: FieldType.String },
     { name: 'entity', owner: 'Entity', type: FieldType.String },
+    { name: 'createdAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
+    {
+      column: 'createdBy.id',
+      name: 'createdBy',
+      nullable: true,
+      owner: 'Entity',
+      target: 'User',
+      type: FieldType.Entity,
+    },
+    { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
     {
       column: 'lastUpdatedBy.id',
       name: 'lastUpdatedBy',
@@ -639,7 +653,6 @@ function rootFields(format: IdentityFormat | undefined): readonly EffectiveField
       target: 'User',
       type: FieldType.Entity,
     },
-    { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
   ]
 }
 
@@ -684,8 +697,10 @@ function identityRoot(entities: readonly EntityDefinition[]): TableDefinition {
       { name: 'id', primaryKey: true, type: FieldType.ID },
       { name: 'name', type: FieldType.String },
       { name: 'entity', type: FieldType.String },
-      { name: 'lastUpdatedBy.id', nullable: true, type: FieldType.String },
+      { name: 'createdAt', nullable: true, type: FieldType.Timestamp },
+      { name: 'createdBy.id', nullable: true, type: FieldType.String },
       { name: 'lastUpdatedAt', nullable: true, type: FieldType.Timestamp },
+      { name: 'lastUpdatedBy.id', nullable: true, type: FieldType.String },
     ],
     indexes: [
       { columns: ['name', 'id'], name: 'Entity_name_id_idx' },
@@ -903,8 +918,20 @@ export class EntityDefinitions {
       rowSecurity: false,
       sql: createTable(table),
     }))
-    const updateOwnerConstraint = this.entities.some(entity => entity.name === 'User')
+    const auditOwnerConstraints = this.entities.some(entity => entity.name === 'User')
       ? [{
+        column: 'createdBy.id',
+        definition: constraintDefinition(
+          'alter table "Entity" add constraint "Entity_createdBy_fkey" ' +
+            'foreign key ("createdBy.id") references "User" ("id") deferrable initially immediate',
+        ),
+        name: 'Entity_createdBy_fkey',
+        sql: 'alter table "Entity" add constraint "Entity_createdBy_fkey" ' +
+            'foreign key ("createdBy.id") references "User" ("id") deferrable initially immediate',
+        table: 'Entity',
+        target: 'User',
+        targetColumn: 'id',
+      }, {
         column: 'lastUpdatedBy.id',
         definition: constraintDefinition(
           'alter table "Entity" add constraint "Entity_lastUpdatedBy_fkey" ' +
@@ -919,7 +946,7 @@ export class EntityDefinitions {
       }] satisfies PhysicalConstraint[]
       : []
     const constraints: PhysicalConstraint[] = [
-      ...updateOwnerConstraint,
+      ...auditOwnerConstraints,
       ...this.entities.map(entity => ({
         column: 'id',
         definition: constraintDefinition(addParentConstraint(entity)),
@@ -3927,10 +3954,40 @@ begin
   return new;
 end
 `
+  const auditBody = `
+declare
+  actor text;
+  stamp timestamptz;
+begin
+  actor := nullif(current_setting('actor.id', true), '');
+  stamp := clock_timestamp();
+  if tg_op = 'INSERT' then
+    new."createdAt" := stamp;
+    new."createdBy.id" := actor;
+  else
+    new."createdAt" := old."createdAt";
+    new."createdBy.id" := old."createdBy.id";
+  end if;
+  new."lastUpdatedAt" := stamp;
+  new."lastUpdatedBy.id" := actor;
+  return new;
+end
+`
+  const touchBody = `
+begin
+  update "Entity"
+    set "lastUpdatedAt" = clock_timestamp(),
+        "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
+    where "id" = new."id";
+  return null;
+end
+`
   const functions: LifecycleFunction[] = [
     lifecycleFunction('Entity_validate_leaf', rootBody),
     lifecycleFunction('Entity_validate_leaf_row', leafBody),
     lifecycleFunction('Entity_leaf_immutable', immutableBody),
+    lifecycleFunction('Entity_audit', auditBody),
+    lifecycleFunction('Entity_touch_audit', touchBody),
   ]
   const triggers: LifecycleTrigger[] = [
     {
@@ -3968,6 +4025,29 @@ end
       table: 'Entity',
       type: 19,
     },
+    {
+      constraint: false,
+      deferrable: false,
+      function: 'Entity_audit',
+      initDeferred: false,
+      name: 'Entity_audit',
+      statement: 'create trigger "Entity_audit" before insert or update on "Entity" ' +
+        'for each row execute function "Entity_audit"()',
+      table: 'Entity',
+      type: 23,
+    },
+    ...entities.map(entity => ({
+      constraint: false,
+      deferrable: false,
+      function: 'Entity_touch_audit',
+      initDeferred: false,
+      name: `${entity.name}_audit_touch`,
+      statement: `create trigger ${quoteIdentifier(`${entity.name}_audit_touch`)} ` +
+        `after update on ${quoteIdentifier(entity.name)} ` +
+        'for each row execute function "Entity_touch_audit"()',
+      table: entity.name,
+      type: 17,
+    })),
   ]
   return { functions, triggers }
 }

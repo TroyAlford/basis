@@ -63,6 +63,8 @@ describe('Codegen output contracts', () => {
           'title',
           'nullableJSON',
           'nullableNote',
+          'createdAt',
+          'createdBy',
           'lastUpdatedAt',
           'lastUpdatedBy',
           'nullableOwner',
@@ -86,7 +88,10 @@ describe('Codegen output contracts', () => {
       expect(rows[0]?.nullableJSON).toBeNull()
       expect(rows[0]?.nullableTags).toBeNull()
       expect(rows[0]?.owner).toBeNull()
-      for (const row of rows) expect(validate(row)).toBe(true)
+      for (const row of rows) {
+        // Generated JSON Schema describes the serialized JSON representation.
+        expect(validate(JSON.parse(JSON.stringify(row)))).toBe(true)
+      }
       expect(validate({ ...rows[0], requiredJSON: null })).toBe(false)
       expect(validate({ ...rows[0], requiredOwner: null })).toBe(false)
     })
