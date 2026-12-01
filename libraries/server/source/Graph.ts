@@ -1497,7 +1497,9 @@ export class Graph {
           ? this.#entityRootExpression(action)
           : relationship
             ? this.#relationshipExpression(table, action, quoteIdentifier(table))
-            : this.#entityTableExpression(table, action)
+            : action === Action.Delete && this.definitions.isA(table, 'User')
+              ? null
+              : this.#entityTableExpression(table, action)
         const condition = expression ?? 'FALSE'
         const using = command === 'INSERT' ? '' : ` USING (${condition})`
         const check = command === 'INSERT' || command === 'UPDATE'

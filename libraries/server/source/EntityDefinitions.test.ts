@@ -1050,10 +1050,23 @@ describe('EntityDefinitions', () => {
         type: FieldType.Entity,
       },
     ])
-    expect(entities.ddl.join('\n')).toContain('"createdAt" timestamptz')
-    expect(entities.ddl.join('\n')).toContain('"createdBy.id" text')
-    expect(entities.ddl.join('\n')).toContain('"lastUpdatedAt" timestamptz')
-    expect(entities.ddl.join('\n')).toContain('"lastUpdatedBy.id" text')
+    expect(entities.ddl.find(sql => sql.startsWith('create table "Entity"'))).toMatchSQL(`
+create table "Entity" (
+  "id" text primary key,
+  "name" text not null,
+  "entity" text not null,
+  "createdAt" timestamptz,
+  "createdBy.id" text,
+  "lastUpdatedAt" timestamptz,
+  "lastUpdatedBy.id" text,
+  constraint "Entity_id_format_check" check (("id" ~
+    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case
+      when "id" ~ '^(0|-?[1-9][0-9]*)$' and length("id") <= 20
+        then "id"::numeric between -9223372036854775808 and 9223372036854775807
+      else false
+    end)),
+  constraint "Entity_entity_check" check ("entity" in ('Note'))
+)`)
   })
 
   test('normalizes field and named uniqueness constraints into unique indexes', () => {

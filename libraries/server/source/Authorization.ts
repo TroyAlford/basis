@@ -4,6 +4,7 @@ import type { Database } from './Database'
 import { openAdmin } from './Database'
 import type { Graph } from './Graph'
 import { Action, ADMIN_ROLE_ID, PUBLIC_ROLE_ID } from './Graph'
+import { deactivateUserIdentity, hardDeleteUserIdentity } from './Mutation'
 import type { Filter } from './Predicate'
 
 export { Action } from './Graph'
@@ -141,6 +142,51 @@ export class Authorization {
     if (!admin) throw new Error('Authorization requires an administrative database connection')
     try {
       return await this.#enrollIdentityWithSql(admin.sql, provider, subject, profile)
+    } finally {
+      await admin.close()
+    }
+  }
+
+  /**
+   * Deactivate or hard-delete one User through the identity-management boundary.
+   *
+   * Soft deletion is available to the User themself or an administrator.
+   * Hard deletion is administrator-only and remains subject to foreign keys.
+   * @param userId - Canonical User id.
+   * @param options - Deletion mode; soft by default.
+   * @param options.hard - Whether to hard-delete instead of soft-delete.
+   * @returns A promise that resolves after the identity operation commits.
+   */
+  async deleteUser(
+    userId: string,
+    options: { readonly hard?: boolean } = {},
+  ): Promise<void> {
+    const actor = currentActor()
+    if (!actor) throw new Error('Authorization: a verified actor is required to delete a User')
+    const admin = await openAdmin(this.#database).catch(() => null)
+    if (!admin) throw new Error('Authorization requires an administrative database connection')
+    try {
+      await admin.sql.begin(async tx => {
+        const schema = `"${this.graph.schema.replaceAll('"', '""')}"`
+        await tx`SELECT set_config('search_path', ${`${schema}, public, basis, pg_temp`}, true)`
+        await tx`SELECT set_config('actor.id', ${actor.id}, true)`
+        const [authorization] = await tx<{ admin: boolean }[]>`
+          SELECT basis.has_role(${this.graph.schema}, ${ADMIN_ROLE_ID}) AS "admin"
+        `
+        const administrator = authorization?.admin === true
+        const self = actor.id === userId
+        if (options.hard === true) {
+          if (!administrator) {
+            throw new Error('Authorization denied: administrator required to hard-delete a User')
+          }
+          await hardDeleteUserIdentity(this.graph.definitions, tx, userId)
+          return
+        }
+        if (!administrator && !self) {
+          throw new Error('Authorization denied: only the User or an administrator can delete a User')
+        }
+        await deactivateUserIdentity(this.graph.definitions, tx, userId)
+      })
     } finally {
       await admin.close()
     }

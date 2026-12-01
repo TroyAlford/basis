@@ -175,9 +175,13 @@ describe('Automatic entity audit metadata', () => {
       const created = await database.create('Item', { name: 'First', title: 'First' })
       const initial = await auditRow(database, created.id)
 
-      expect(initial.createdBy).toBe(actorA)
+      expect(initial).toEqual({
+        createdAt: expect.any(String),
+        createdBy: actorA,
+        lastUpdatedAt: expect.any(String),
+        lastUpdatedBy: actorA,
+      })
       expect(initial.lastUpdatedAt).toBe(initial.createdAt)
-      expect(initial.lastUpdatedBy).toBe(actorA)
 
       await Bun.sleep(5)
       await asActor(database, actorB, () => database.edit(
@@ -187,10 +191,13 @@ describe('Automatic entity audit metadata', () => {
       ))
 
       const edited = await auditRow(database, created.id)
-      expect(edited.createdAt).toBe(initial.createdAt)
-      expect(edited.createdBy).toBe(actorA)
+      expect(edited).toEqual({
+        createdAt: initial.createdAt,
+        createdBy: actorA,
+        lastUpdatedAt: expect.any(String),
+        lastUpdatedBy: actorB,
+      })
       expect(edited.lastUpdatedAt > initial.lastUpdatedAt).toBe(true)
-      expect(edited.lastUpdatedBy).toBe(actorB)
     })
   })
 
@@ -211,10 +218,13 @@ describe('Automatic entity audit metadata', () => {
       ))
 
       const edited = await auditRow(database, created.id)
-      expect(edited.createdAt).toBe(initial.createdAt)
-      expect(edited.createdBy).toBe(actorA)
+      expect(edited).toEqual({
+        createdAt: initial.createdAt,
+        createdBy: actorA,
+        lastUpdatedAt: expect.any(String),
+        lastUpdatedBy: actorB,
+      })
       expect(edited.lastUpdatedAt > initial.lastUpdatedAt).toBe(true)
-      expect(edited.lastUpdatedBy).toBe(actorB)
     })
   })
 
@@ -239,9 +249,13 @@ describe('Automatic entity audit metadata', () => {
         auditRow(database, changed.id),
       ])
       expect(after[0]).toEqual(before[0])
-      expect(after[1]?.createdAt).toBe(before[1]?.createdAt)
+      expect(after[1]).toEqual({
+        createdAt: before[1]?.createdAt,
+        createdBy: actorA,
+        lastUpdatedAt: expect.any(String),
+        lastUpdatedBy: actorB,
+      })
       expect(after[1]?.lastUpdatedAt > (before[1]?.lastUpdatedAt ?? '')).toBe(true)
-      expect(after[1]?.lastUpdatedBy).toBe(actorB)
     })
   })
 
@@ -327,9 +341,12 @@ describe('Automatic entity audit metadata', () => {
       const created = await database.create('Item', { name: 'Anonymous', title: 'Anonymous' })
       const audit = await auditRow(database, created.id)
 
-      expect(audit.createdAt).not.toBe('')
-      expect(audit.createdBy).toBeNull()
-      expect(audit.lastUpdatedBy).toBeNull()
+      expect(audit).toEqual({
+        createdAt: expect.any(String),
+        createdBy: null,
+        lastUpdatedAt: expect.any(String),
+        lastUpdatedBy: null,
+      })
     })
   })
 

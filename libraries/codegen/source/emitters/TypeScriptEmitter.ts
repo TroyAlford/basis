@@ -1,5 +1,5 @@
 import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EnumDefinition, FieldDefinition, Graph, RelationshipDefinition, ScalarFieldDefinition } from 'basis/server'
-import { FieldType } from 'basis/server'
+import { FieldType, relationshipRecordFields } from 'basis/server'
 import type { EmittedFile } from '../emitter'
 import { emitter } from '../emitter'
 
@@ -173,20 +173,12 @@ function relationshipRecordName(relationship: Pick<RelationshipDefinition, 'name
  * @returns Generated TypeScript block.
  */
 function relationshipBlock(relationship: RelationshipDefinition): string {
-  const members = [
-    ...relationship.between.map(endpoint => ({
-      line: `readonly ${endpoint.field}: string,`,
-      name: endpoint.field,
-    })),
-    ...relationship.fields.map(field => ({
-      line: `readonly ${field.name}: ${fieldType(field)},`,
+  const members = relationshipRecordFields(relationship)
+    .map(field => ({
+      line: `readonly ${field.name}: ${fieldType(field.projection)},`,
       name: field.name,
-    })),
-    { line: 'readonly createdAt: string | null,', name: 'createdAt' },
-    { line: 'readonly createdBy: Reference | null,', name: 'createdBy' },
-    { line: 'readonly lastUpdatedAt: string | null,', name: 'lastUpdatedAt' },
-    { line: 'readonly lastUpdatedBy: Reference | null,', name: 'lastUpdatedBy' },
-  ].sort((left, right) => left.name.localeCompare(right.name))
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name))
   return `export interface ${relationshipRecordName(relationship)} extends $BasisMutationRecord {
 ${members.map(member => member.line).join('\n')}
 }`

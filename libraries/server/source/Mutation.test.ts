@@ -1,7 +1,10 @@
 import type { SQL as BunSQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
+import { toMatchSQL } from '../testing/toMatchSQL'
 import { EntityDefinitions } from './EntityDefinitions'
 import { MutationError, mutationRunner } from './Mutation'
+
+expect.extend({ toMatchSQL })
 
 const definitions = EntityDefinitions.load(JSON.stringify({
   entities: [
@@ -430,5 +433,78 @@ describe('Mutation', () => {
     expect(scalarDeletes.length).toBeGreaterThan(1)
     expect(scalarDeletes.length).toBeLessThanOrEqual(4)
     expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
+  })
+
+  test('rejects generic User deletion before selecting rows', async () => {
+    const sql = new FakeSQL()
+    const error = await failure(() => runner(sql).delete('Member', {}))
+    expect(error.code).toBe('operation')
+    expect(error.message).toContain('Authorization.deleteUser')
+    expect(sql.calls).toEqual([])
+  })
+
+  test('compiles changed keyed writes with exact SQL', async () => {
+    const job = new FakeSQL()
+    job.rows = [{ entity: 'Job', id: '00000000-0000-4000-8000-000000000001' }]
+    await runner(job).edit(
+      'Job',
+      { id: '00000000-0000-4000-8000-000000000001' },
+      { status: 'done' },
+    )
+    const jobUpdate = job.calls.find(call => call.sql.includes('SET "status" = $2'))
+    expect(jobUpdate?.sql).toMatchSQL(`
+WITH "population"("ord", "k0") AS (VALUES (0, $1)), "updated" AS (
+  UPDATE "Job" AS "r" SET "status" = $2 FROM "population"
+  WHERE "r"."id" = "population"."k0" AND ("r"."status" IS DISTINCT FROM $3)
+  RETURNING "population"."ord" AS "ord", "r"."id" AS "id"
+)
+SELECT "population"."ord" AS "ord",
+  CASE WHEN "updated"."ord" IS NULL THEN "population"."k0" ELSE "updated"."id" END AS "id",
+  ("updated"."ord" IS NOT NULL) AS "changed"
+FROM "population"
+LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
+`)
+    expect(jobUpdate?.values).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+      'done',
+      'done',
+    ])
+
+    const relationship = new FakeSQL()
+    relationship.rows = [{
+      'job.id': '00000000-0000-4000-8000-000000000001',
+      'pet.id': '00000000-0000-4000-8000-000000000002',
+    }]
+    await runner(relationship).edit(
+      'PetJob',
+      { job: '00000000-0000-4000-8000-000000000001' },
+      { pet: '00000000-0000-4000-8000-000000000003' },
+    )
+    const relationshipUpdate = relationship.calls.find(call => (
+      call.sql.includes('SET "pet.id" = $3')
+    ))
+    expect(relationshipUpdate?.sql).toMatchSQL(`
+WITH "population"("ord", "k0", "k1") AS (VALUES (0, $1, $2)), "updated" AS (
+  UPDATE "PetJob" AS "r"
+  SET "pet.id" = $3, "lastUpdatedAt" = statement_timestamp(),
+    "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
+  FROM "population"
+  WHERE "r"."pet.id" = "population"."k0" AND "r"."job.id" = "population"."k1"
+    AND ("r"."pet.id" IS DISTINCT FROM $4)
+  RETURNING "population"."ord" AS "ord", "r"."pet.id" AS "pet.id", "r"."job.id" AS "job.id"
+)
+SELECT "population"."ord" AS "ord",
+  CASE WHEN "updated"."ord" IS NULL THEN "population"."k0" ELSE "updated"."pet.id" END AS "pet.id",
+  CASE WHEN "updated"."ord" IS NULL THEN "population"."k1" ELSE "updated"."job.id" END AS "job.id",
+  ("updated"."ord" IS NOT NULL) AS "changed"
+FROM "population"
+LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
+`)
+    expect(relationshipUpdate?.values).toEqual([
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000003',
+      '00000000-0000-4000-8000-000000000003',
+    ])
   })
 })

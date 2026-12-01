@@ -644,24 +644,7 @@ function rootFields(format: IdentityFormat | undefined): readonly EffectiveField
     { ...(format ? { format } : {}), name: 'id', owner: 'Entity', type: FieldType.ID },
     { name: 'name', owner: 'Entity', type: FieldType.String },
     { name: 'entity', owner: 'Entity', type: FieldType.String },
-    { name: 'createdAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
-    {
-      column: 'createdBy.id',
-      name: 'createdBy',
-      nullable: true,
-      owner: 'Entity',
-      target: 'User',
-      type: FieldType.Entity,
-    },
-    { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
-    {
-      column: 'lastUpdatedBy.id',
-      name: 'lastUpdatedBy',
-      nullable: true,
-      owner: 'Entity',
-      target: 'User',
-      type: FieldType.Entity,
-    },
+    ...intrinsicAuditFields('Entity'),
   ]
 }
 
@@ -1338,7 +1321,7 @@ export function relationshipRecordFields(
         projection: owned,
       }
     }),
-    ...relationshipAuditFields(relationship.name).map(field => ({
+    ...intrinsicAuditFields(relationship.name).map(field => ({
       column: fieldColumn(field),
       field,
       name: field.name,
@@ -1348,12 +1331,11 @@ export function relationshipRecordFields(
 }
 
 /**
- * Build the intrinsic audit fields for one independently persisted
- * relationship record.
- * @param owner - Relationship table name.
+ * Build the intrinsic audit fields for one record owner.
+ * @param owner - Entity or relationship owning the fields.
  * @returns Audit field metadata in canonical order.
  */
-function relationshipAuditFields(owner: string): readonly EffectiveFieldDefinition[] {
+function intrinsicAuditFields(owner: string): readonly EffectiveFieldDefinition[] {
   return [
     { name: 'createdAt', nullable: true, owner, type: FieldType.Timestamp },
     {
@@ -3792,7 +3774,7 @@ function relationshipTable(
     columns: [
       ...endpointColumns,
       ...relationship.fields.map(fieldTableColumn),
-      ...relationshipAuditFields(relationship.name).map(fieldTableColumn),
+      ...intrinsicAuditFields(relationship.name).map(fieldTableColumn),
     ],
     indexes: validatedIndexes(relationship.name, indexes),
     name: relationship.name,

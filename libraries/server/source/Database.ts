@@ -741,36 +741,7 @@ class ManagedDatabase implements Database {
    */
   delete(entity: string, filter: MutationFilter): Promise<DeleteResult> {
     if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    const entities = this.#entities
-    if (entities?.isA(entity, 'User')) {
-      return this.#deleteUser(entities, entity, filter)
-    }
     return this.#database.delete(entity, filter)
-  }
-
-  /**
-   * Delete a User through the server-owned identity boundary.
-   * @param entities - Canonical definitions.
-   * @param entity - User entity or concrete subtype.
-   * @param filter - Existing filter form.
-   * @returns The deleted count.
-   */
-  async #deleteUser(
-    entities: EntityDefinitions,
-    entity: string,
-    filter: MutationFilter,
-  ): Promise<DeleteResult> {
-    if (!this.#database) throw new Error('Managed database is not connected')
-    const [scope] = await this.#database.sql<{ schema: string }[]>`
-      SELECT current_schema() AS "schema"
-    `
-    if (!scope) throw new Error('Managed database schema is unavailable')
-    const schema = `"${scope.schema.replaceAll('"', '""')}"`
-    const searchPath = `${schema}, public, basis, pg_temp`
-    return this.asOwner(owner => owner.tx(async tx => {
-      await tx`SELECT set_config('search_path', ${searchPath}, true)`
-      return mutationRunner(entities, tx).delete(entity, filter)
-    }))
   }
 
   /**

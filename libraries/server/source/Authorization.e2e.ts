@@ -583,19 +583,22 @@ describe('Authorization RLS', () => {
     }
   }, 30_000)
 
-  test('soft-deletes Users through the trusted identity boundary', async () => {
+  test('enforces the User identity lifecycle through the trusted boundary', async () => {
     const install = tempDirectory('basis-authorization-user-delete-')
     const userGraph = new Graph({
-      entities: [{
-        fields: [{ field: 'email', type: 'String' }],
-        name: 'User',
-        security: {
-          [Action.Read]: [
-            { role: 'admin' },
-            { where: 'id = $me' },
-          ],
+      entities: [
+        {
+          fields: [{ field: 'email', type: 'String' }],
+          name: 'User',
+          security: {
+            [Action.Delete]: Security.Public,
+            [Action.Read]: [
+              { role: 'admin' },
+              { where: 'id = $me' },
+            ],
+          },
         },
-      }],
+      ],
       security: {
         UserRole: { [Action.Manage]: { role: 'admin' } },
       },
@@ -624,21 +627,20 @@ describe('Authorization RLS', () => {
       await expect(runAsActor({ id: member }, () => server.db.tx(async sql => sql.delete(
         'User',
         { field: 'id', operator: '$eq', value: member },
-      )))).rejects.toThrow('not authorized')
-      expect(await runAsActor({ id: member }, () => server.db.delete(
+      )))).rejects.toThrow('User deletion requires Authorization.deleteUser')
+      await expect(runAsActor({ id: member }, () => server.db.delete(
         'User',
         { field: 'id', operator: '$eq', value: member },
-      ))).toMatchObject({ deleted: 1 })
+      ))).rejects.toThrow('User deletion requires Authorization.deleteUser')
 
+      await runAsActor({ id: member }, () => authorization.deleteUser(member))
       const retained = await server.db.asOwner(async owner => {
         const [row] = await owner.sql<{
-          createdBy: string | null,
           deletedAt: string | null,
           lastUpdatedBy: string | null,
         }[]>`
           SELECT
             u."deletedAt"::TEXT AS "deletedAt",
-            e."createdBy.id" AS "createdBy",
             e."lastUpdatedBy.id" AS "lastUpdatedBy"
           FROM "User" u
           JOIN "Entity" e ON e."id" = u."id"
@@ -663,14 +665,8 @@ describe('Authorization RLS', () => {
       expect(await (await server.handle(new Request('http://localhost/api/deleted-session')))?.json())
         .toBeNull()
 
-      await expect(runAsActor({ id: other }, () => server.db.delete(
-        'User',
-        { field: 'id', operator: '$eq', value: member },
-      ))).rejects.toThrow('Only the User or an administrator can delete a User')
-      expect(await runAsActor({ id: admin.userId }, () => server.db.delete(
-        'User',
-        { field: 'id', operator: '$eq', value: other },
-      ))).toMatchObject({ deleted: 1 })
+      await expect(runAsActor({ id: other }, () => authorization.deleteUser(member)))
+        .rejects.toThrow('only the User or an administrator')
 
       const hard = randomUUID()
       await server.db.asOwner(owner => owner.tx(async sql => {
@@ -683,6 +679,9 @@ describe('Authorization RLS', () => {
           VALUES (${hard}, 'hard@example.com')
         `
       }))
+      await expect(runAsActor({ id: other }, () => authorization.deleteUser(hard, {
+        hard: true,
+      }))).rejects.toThrow('administrator required')
       await runAsActor({ id: other }, () => server.db.tx(async sql => {
         await sql`
           DELETE FROM "User"
@@ -693,19 +692,19 @@ describe('Authorization RLS', () => {
         SELECT COUNT(*)::INT AS "count" FROM "User" WHERE "id" = ${hard}
       `)).toEqual([{ count: 1 }])
 
-      await server.db.asOwner(owner => owner.tx(async sql => {
-        await sql`
-          DELETE FROM "User"
-          WHERE "id" = ${hard}
-        `
-        await sql`
-          DELETE FROM "Entity"
-          WHERE "id" = ${hard}
-        `
+      await runAsActor({ id: admin.userId }, () => authorization.deleteUser(hard, {
+        hard: true,
       }))
-      expect(await server.db.asOwner(owner => owner.sql<{ count: number }[]>`
-        SELECT COUNT(*)::INT AS "count" FROM "User" WHERE "id" = ${hard}
-      `)).toEqual([{ count: 0 }])
+      expect(await server.db.asOwner(owner => owner.sql<{
+        entity: number,
+        user: number,
+      }[]>`
+        SELECT
+          (SELECT COUNT(*)::INT FROM "User" WHERE "id" = ${hard}) AS "user",
+          (SELECT COUNT(*)::INT FROM "Entity" WHERE "id" = ${hard}) AS "entity"
+      `)).toEqual([{ entity: 0, user: 0 }])
+
+      await runAsActor({ id: admin.userId }, () => authorization.deleteUser(other))
     } finally {
       await server.shutdown()
       removeService(install)

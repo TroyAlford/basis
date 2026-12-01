@@ -2,7 +2,6 @@ import type { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
-import { ADMIN_ROLE_ID } from './Graph'
 import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
@@ -693,6 +692,14 @@ async function removeTarget(
   collect = false,
   restriction?: MutationFilter,
 ): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
+  if (target.kind === 'entity' && (
+    options.entities.isA(target.name, 'User') || options.entities.isA('User', target.name)
+  )) {
+    throw new MutationError(
+      'operation',
+      'User deletion requires Authorization.deleteUser',
+    )
+  }
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
   const outcome = await withMutationSavepoint(options.sql, async () => {
@@ -1138,6 +1145,7 @@ async function verifyTarget(
  * @param target - Persisted target.
  * @param matches - Mutable identities.
  * @param changes - Normalized field patches.
+ * @param intrinsic - Internal assignments outside caller input.
  * @returns Written identities in selected order.
  */
 async function applyTarget(
@@ -1145,14 +1153,44 @@ async function applyTarget(
   target: PersistedTarget,
   matches: readonly RecordIdentity[],
   changes: ReadonlyMap<string, unknown>,
+  intrinsic: readonly WriteColumn[] = [],
 ): Promise<AppliedTarget> {
   if (matches.length === 0) return { changed: [], transitions: [] }
-  if (target.kind === 'relationship') {
-    const transitions = await writeTargetIdentities(options, target, matches, changes, true, true)
-    return {
-      changed: transitions.filter(transition => transition.changed).map(transition => transition.after),
-      transitions,
+  const changed = new Map<string, RecordIdentity>()
+  const audited = new Set<string>()
+  let transitions: readonly IdentityTransition[] = []
+  const apply = async (
+    table: string,
+    writtenTarget: string,
+    identities: readonly RecordIdentity[],
+    columns: readonly WriteColumn[],
+    rootAudit = false,
+  ): Promise<readonly IdentityTransition[]> => {
+    if (columns.length === 0) return []
+    const written = await writeKeyedIdentities(options.sql, {
+      definition: target.definition,
+      keyColumns: target.kind === 'relationship' ? target.keyColumns : ['id'],
+      table,
+      target: writtenTarget,
+    }, identities, columns)
+    for (const transition of written) {
+      if (!transition.changed) continue
+      const key = identityKey(transition.after)
+      changed.set(key, transition.after)
+      if (rootAudit) audited.add(key)
     }
+    return written
+  }
+  if (target.kind === 'relationship') {
+    const columns = fieldWrites(target.definition, changes)
+    if (columns.length > 0) columns.push(...auditWrites())
+    transitions = await apply(
+      target.relationship.name,
+      target.relationship.name,
+      matches,
+      columns,
+    )
+    return { changed: [...changed.values()], transitions }
   }
   const byOwner = new Map<string, Map<string, unknown>>()
   for (const [name, value] of changes) {
@@ -1161,30 +1199,20 @@ async function applyTarget(
     ownerChanges.set(name, value)
     byOwner.set(field.owner, ownerChanges)
   }
-  if (byOwner.size === 0) {
-    return {
-      changed: [],
-      transitions: matches.map(identity => ({ after: identity, before: identity, changed: false })),
+  for (const [owner, ownerChanges] of byOwner) {
+    const columns = fieldWrites(target.definition, ownerChanges)
+    if (owner === 'Entity' && columns.length > 0) columns.push(...auditWrites())
+    for (const [leaf, identities] of groupByIdentity(matches)) {
+      transitions = await apply(owner, leaf, identities, columns, owner === 'Entity')
     }
   }
-  let transitions: readonly IdentityTransition[] = []
-  const changed = new Map<string, RecordIdentity>()
-  const audited = new Set<string>()
-  for (const [owner, ownerChanges] of byOwner) {
-    transitions = await writeTargetIdentities(
-      options,
-      { ...target, table: owner },
+  if (intrinsic.length > 0) {
+    transitions = await apply(
+      target.table ?? target.name,
+      target.name,
       matches,
-      ownerChanges,
-      true,
-      owner === 'Entity',
+      intrinsic,
     )
-    for (const transition of transitions) {
-      if (!transition.changed) continue
-      const key = identityKey(transition.after)
-      changed.set(key, transition.after)
-      if (owner === 'Entity') audited.add(key)
-    }
   }
   const pending = [...changed].filter(([key]) => !audited.has(key)).map(([, identity]) => identity)
   if (pending.length > 0) {
@@ -1205,60 +1233,55 @@ async function applyTarget(
 }
 
 /**
- * Soft-delete User identities by setting their intrinsic deletion timestamp.
- * @param options - Canonical definitions and transaction client.
- * @param matches - Authorized User identities.
- * @returns Deleted identity transitions.
+ * Deactivate one User identity through the canonical intrinsic-field write.
+ * @param entities - Canonical definitions.
+ * @param sql - Owner-scoped transaction client.
+ * @param id - User id.
  */
-async function softDeleteUsers(
-  options: MutationOptions,
-  matches: readonly RecordIdentity[],
-): Promise<readonly IdentityTransition[]> {
-  const user = options.entities.entity('User')
-  if (!user) return []
-  const [authorization] = await options.sql<{ actor: string | null, admin: boolean }[]>`
-    SELECT
-      nullif(current_setting('actor.id', true), '') AS "actor",
-      basis.has_role(current_schema(), ${ADMIN_ROLE_ID}) AS "admin"
-  `
-  const actor = authorization?.actor ?? null
-  const admin = authorization?.admin === true
-  const allowed = matches.filter(identity => (
-    admin || (actor !== null && identity.keys[0] === actor)
-  ))
-  if (allowed.length !== matches.length) {
-    throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
-  }
-
-  const failure = 'The User row is not authorized for deletion'
+export async function deactivateUserIdentity(
+  entities: EntityDefinitions,
+  sql: BunSQL,
+  id: string,
+): Promise<void> {
+  const user = requireEntity(entities, 'User')
   const target: EntityPersistedTarget = {
     definition: user,
     keyColumns: ['id'],
     keys: ['id'],
     kind: 'entity',
     name: 'User',
-  }
-  const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
-  const transitions = await writeKeyedIdentities(options.sql, {
-    definition: user,
-    keyColumns: ['id'],
     table: 'User',
-    target: 'User',
-  }, allowed, [{ column: 'deletedAt', compare: true, expression: deletedAt }])
-  const changed = transitions.filter(transition => transition.changed)
-  if (changed.length > 0) {
-    const audited = await writeKeyedIdentities(options.sql, {
-      definition: user,
-      keyColumns: ['id'],
-      table: 'Entity',
-      target: 'Entity',
-    }, changed.map(transition => transition.after), auditWrites())
-    if (audited.some(transition => !transition.changed)) {
-      throw new MutationError('authorization', failure)
-    }
   }
-  await verifyTarget(options, target, allowed)
-  return transitions
+  const identity = { keys: [id], target: 'User' }
+  const options: MutationOptions = { entities, lifecycle: new MutationLifecycle(), sql }
+  const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
+  const applied = await applyTarget(options, target, [identity], new Map(), [{
+    column: 'deletedAt',
+    compare: true,
+    expression: deletedAt,
+  }])
+  await verifyTarget(options, target, [identity])
+  if (applied.transitions.length !== 1) {
+    throw new MutationError('infrastructure', 'The User identity was not deactivated')
+  }
+}
+
+/**
+ * Hard-delete one unreferenced User identity through the canonical MTI delete chain.
+ * @param entities - Canonical definitions.
+ * @param sql - Owner-scoped transaction client.
+ * @param id - User id.
+ */
+export async function hardDeleteUserIdentity(
+  entities: EntityDefinitions,
+  sql: BunSQL,
+  id: string,
+): Promise<void> {
+  requireEntity(entities, 'User')
+  const deleted = await deleteChain(sql, 'User', [], [id])
+  if (deleted.length !== 1) {
+    throw new MutationError('infrastructure', 'The User identity was not hard-deleted')
+  }
 }
 
 /**
@@ -1283,10 +1306,6 @@ async function deleteTarget(
   }
   const deleted: IdentityTransition[] = []
   for (const [leaf, identities] of groupByIdentity(matches)) {
-    if (options.entities.isA(leaf, 'User')) {
-      deleted.push(...await softDeleteUsers(options, identities))
-      continue
-    }
     const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
     const deletedIds = await deleteChain(
       options.sql,

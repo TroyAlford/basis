@@ -94,6 +94,7 @@ export { SortDirection } from './source/SortDirection'
 export {
   Constraint,
   FieldType,
+  relationshipRecordFields,
   SNOWFLAKE_IDENTITY_PATTERN,
   UUID_IDENTITY_PATTERN,
 } from './source/EntityDefinitions'
