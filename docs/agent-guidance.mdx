@@ -1,0 +1,31 @@
+---
+title: Agent Guidance
+---
+
+# Agent Guidance
+
+`basis/agent-guidance` exposes neutral implementation guidance for coding agents working in Basis. The package ships Markdown documents and a stable manifest. It is not tied to one agent runtime; a consumer adapts the content into its own skill, prompt, or instruction mechanism.
+
+## Usage
+
+```ts
+import { AGENT_GUIDANCE, AGENT_GUIDANCE_MANIFEST } from 'basis/agent-guidance'
+
+for (const document of AGENT_GUIDANCE) {
+  console.log(document.id, document.description)
+  console.log(document.content)
+}
+```
+
+`AGENT_GUIDANCE_MANIFEST` carries the metadata without loading file content. `AGENT_GUIDANCE` adds the checked-in Markdown content.
+
+## Documents
+
+- `basis-server-architecture` — canonical mutation, identity, schema, generated-definition, and test-idiom ownership for server changes.
+- `basis-review-idioms` — the nearest current tests and fixtures for mutation, schema, migration, authorization, and transaction work.
+
+The durable Basis documentation remains authoritative. These documents route an agent to the implementation owners and current test idioms; they do not replace the architecture or review policy.
+
+## Consumer responsibility
+
+A consumer loads the pinned Basis release and adapts each document to its own agent interface. It should keep the document identity stable, include the description in its discovery surface, and preserve the Markdown body as the source guidance. The runtime decides how to scope, advertise, and load the guidance; Basis does not ship a runtime-specific skill directory.
