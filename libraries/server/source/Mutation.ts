@@ -2,6 +2,7 @@ import type { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
+import { ADMIN_ROLE_ID } from './Graph'
 import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
@@ -1218,26 +1219,52 @@ async function softDeleteUsers(
 ): Promise<readonly IdentityTransition[]> {
   const user = options.entities.entity('User')
   if (!user) return []
-  const identities = matches.map(identity => ({
-    keys: [identity.keys[0] as string],
-    target: 'User',
-  }))
-  await writeAuditIdentities(options.sql, {
-    definition: user,
-    keyColumns: ['id'],
-    table: 'User',
-    target: 'User',
-  }, identities, [['deletedAt', auditTimestamp()]])
-  await writeAuditIdentities(options.sql, {
-    definition: user,
-    keyColumns: ['id'],
-    table: 'Entity',
-    target: 'User',
-  }, identities, [
-    ['lastUpdatedAt', auditTimestamp()],
-    ['lastUpdatedBy.id', auditActor()],
-  ])
-  return matches.map(identity => ({ after: identity, before: identity, changed: true }))
+  const [authorization] = await options.sql<{ actor: string | null, admin: boolean }[]>`
+    SELECT
+      nullif(current_setting('actor.id', true), '') AS "actor",
+      basis.has_role(current_schema(), ${ADMIN_ROLE_ID}) AS "admin"
+  `
+  const actor = authorization?.actor ?? null
+  const admin = authorization?.admin === true
+  const allowed = matches.filter(identity => (
+    admin || (actor !== null && identity.keys[0] === actor)
+  ))
+  if (allowed.length !== matches.length) {
+    throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
+  }
+
+  for (const identity of allowed) {
+    const id = identity.keys[0] as string
+    const [result] = await options.sql<{ before: string | null, updated: boolean }[]>`
+      WITH before AS (
+        SELECT "deletedAt" AS "value" FROM "User" WHERE "id" = ${id}
+      ),
+      updated AS (
+        UPDATE "User"
+        SET "deletedAt" = COALESCE("deletedAt", statement_timestamp())
+        WHERE "id" = ${id}
+        RETURNING "id"
+      )
+      SELECT before."value" AS "before", EXISTS(SELECT 1 FROM updated) AS "updated"
+      FROM before
+    `
+    if (!result) {
+      throw new MutationError('authorization', 'The User row is not visible for deletion')
+    }
+    if (result.before === null) {
+      if (!result.updated) {
+        throw new MutationError('authorization', 'The User row is not authorized for deletion')
+      }
+      await options.sql`
+        UPDATE "Entity"
+        SET
+          "lastUpdatedAt" = statement_timestamp(),
+          "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
+        WHERE "id" = ${id}
+      `
+    }
+  }
+  return allowed.map(identity => ({ after: identity, before: identity, changed: true }))
 }
 
 /**
@@ -1866,8 +1893,13 @@ async function writeKeyedIdentities(
   const comparisonValues = writes.reduce((total, write) => (
     total + write.comparison.values.length
   ), 0)
-  const keySelect = target.keyColumns.map((column, index) => (
-    `${quote('population')}.${quote(`k${index}`)} AS ${quote(column)}`
+  const changedKeys = target.keyColumns.map((column, index) => (
+    `CASE WHEN ${quote('updated')}.${quote('ord')} IS NULL THEN ${
+      quote('population')}.${quote(`k${index}`)} ELSE ${
+      quote('updated')}.${quote(column)} END AS ${quote(column)}`
+  ))
+  const updatedKeys = target.keyColumns.map(column => (
+    `${quote('r')}.${quote(column)} AS ${quote(column)}`
   ))
   const transitions: IdentityTransition[] = []
   for (const population of keyedPopulations(
@@ -1880,9 +1912,10 @@ async function writeKeyedIdentities(
       sqlText(quote('r'))} SET ${sqlConcat(writes.map(write => write.assignment), ', ')} FROM ${
       sqlText(quote('population'))} WHERE ${sqlText(population.join)} AND (${
       sqlConcat(writes.map(write => write.comparison), ' OR ')}) RETURNING ${
-      sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))})
+      sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}, ${
+      sqlText(updatedKeys.join(', '))})
       SELECT ${sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))},
-        ${sqlText(keySelect.join(', '))},
+        ${sqlText(changedKeys.join(', '))},
         (${sqlText(quote('updated'))}.${sqlText(quote('ord'))} IS NOT NULL) AS ${
           sqlText(quote('changed'))}
       FROM ${sqlText(quote('population'))}

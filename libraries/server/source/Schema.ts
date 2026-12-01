@@ -2089,6 +2089,7 @@ export async function applyMigration(
         )
       }
     }
+    if (artifact.appRole) await installBasis(tx, artifact.appRole)
     for (const operation of artifact.operations) {
       if (/\bconcurrently\b/iu.test(operation.sql)) {
         throw new MigrationError(
@@ -2234,6 +2235,7 @@ async function applyNontransactional(
           'Migration source catalog has drifted from the reviewed plan',
         )
       }
+      if (artifact.appRole) await installBasis(db, artifact.appRole)
       for (const operation of artifact.operations) await db.unsafe(operation.sql).simple()
       const actual = stripMigrationLedger(await introspect(db))
       const verification = plan({

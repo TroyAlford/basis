@@ -4,6 +4,7 @@ import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { currentActor, runAsActor } from './ActorContext'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
+import { installBasis } from './Schema'
 
 const actorA = '00000000-0000-4000-8000-000000000201'
 const actorB = '00000000-0000-4000-8000-000000000202'
@@ -25,9 +26,11 @@ const graph = new Graph({
       ],
       name: 'User',
       security: {
-        [Action.Delete]: Security.Public,
         [Action.Read]: Security.Public,
-        [Action.Update]: Security.Public,
+        [Action.Update]: [
+          { role: 'admin' },
+          { where: 'id = $me' },
+        ],
       },
     },
     {
@@ -109,16 +112,22 @@ function withAuditDatabase<T>(
       `
       await database.sql`
         INSERT INTO "UserRole" ("user.id", "role.id")
-        VALUES (${actorA}, ${ADMIN_ROLE_ID})
+        VALUES (${actorC}, ${ADMIN_ROLE_ID})
       `
-      const identity = randomUUID()
+      const identities = [randomUUID(), randomUUID(), randomUUID()]
       await database.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${identity}, 'test:actor-a', 'ExternalIdentity')
+        VALUES
+          (${identities[0]}, 'test:actor-a', 'ExternalIdentity'),
+          (${identities[1]}, 'test:actor-b', 'ExternalIdentity'),
+          (${identities[2]}, 'test:actor-c', 'ExternalIdentity')
       `
       await database.sql`
         INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
-        VALUES (${identity}, 'test', 'actor-a', FALSE, ${actorA})
+        VALUES
+          (${identities[0]}, 'test', 'actor-a', FALSE, ${actorA}),
+          (${identities[1]}, 'test', 'actor-b', FALSE, ${actorB}),
+          (${identities[2]}, 'test', 'actor-c', FALSE, ${actorC})
       `
     },
   })
@@ -159,6 +168,27 @@ async function auditRow(database: DatabaseContext, id: string): Promise<AuditRow
     WHERE e."id" = ${id}
   `
   if (!row) throw new Error(`Audit row ${id} was not found`)
+  return row
+}
+
+/**
+ * Resolve one actor's identity and administrator role.
+ * @param database - Active fixture context.
+ * @param actor - Candidate actor id.
+ * @returns The resolved identity and role result.
+ */
+async function identity(
+  database: DatabaseContext,
+  actor: string,
+): Promise<{ readonly admin: boolean, readonly id: string | null } | undefined> {
+  await database.sql`
+    SELECT set_config('actor.id', ${actor}, TRUE)
+  `
+  const [row] = await database.sql<{ admin: boolean, id: string | null }[]>`
+    SELECT
+      basis.resolve_identity(${database.schema}, ${actor}) AS "id",
+      basis.has_role(${database.schema}, ${ADMIN_ROLE_ID}) AS "admin"
+  `
   return row
 }
 
@@ -284,8 +314,12 @@ describe('Automatic entity audit metadata', () => {
       await database.create('Membership', { item: item.id, role: 'owner', user: actorA })
       const initial = await membershipAudit(database, item.id)
 
-      expect(initial?.createdBy).toBe(actorA)
-      expect(initial?.lastUpdatedBy).toBe(actorA)
+      expect(initial).toMatchObject({ createdBy: actorA, lastUpdatedBy: actorA })
+      expect(await database.sql<{ createdAt: unknown, role: string }[]>`
+        SELECT "createdAt"::TEXT AS "createdAt", "role"
+        FROM "Membership"
+        WHERE "item.id" = ${item.id}
+      `).toEqual([{ createdAt: expect.any(String), role: 'owner' }])
 
       await Bun.sleep(5)
       await asActor(database, actorB, () => database.edit(
@@ -294,10 +328,12 @@ describe('Automatic entity audit metadata', () => {
         { role: 'editor' },
       ))
       const edited = await membershipAudit(database, item.id)
-      expect(edited?.createdAt).toBe(initial?.createdAt)
-      expect(edited?.createdBy).toBe(actorA)
+      expect(edited).toMatchObject({
+        createdAt: initial?.createdAt,
+        createdBy: actorA,
+        lastUpdatedBy: actorB,
+      })
       expect(edited?.lastUpdatedAt > (initial?.lastUpdatedAt ?? '')).toBe(true)
-      expect(edited?.lastUpdatedBy).toBe(actorB)
       expect(await auditRow(database, item.id)).toEqual(itemAudit)
 
       await Bun.sleep(5)
@@ -307,6 +343,21 @@ describe('Automatic entity audit metadata', () => {
         { role: 'editor' },
       ))
       expect(await membershipAudit(database, item.id)).toEqual(edited)
+
+      expect(await asActor(database, actorB, () => database.edit(
+        'Membership',
+        { field: 'item', operator: '$eq', value: item.id },
+        { user: actorC },
+      ))).toMatchObject({
+        edited: 1,
+        record: { item: item.id, role: 'editor', user: actorC },
+      })
+      expect(await membershipAudit(database, item.id)).toMatchObject({
+        createdAt: edited?.createdAt,
+        createdBy: actorA,
+        lastUpdatedBy: actorB,
+      })
+      expect(await auditRow(database, item.id)).toEqual(itemAudit)
 
       expect(await asActor(database, actorB, () => database.delete(
         'Membership',
@@ -358,36 +409,50 @@ describe('Automatic entity audit metadata', () => {
         { title: 'Edited' },
       ))
       const attributed = await auditRow(database, item.id)
-      expect(attributed.createdBy).toBe(actorA)
-      expect(attributed.lastUpdatedBy).toBe(actorB)
+      expect(attributed).toMatchObject({ createdBy: actorA, lastUpdatedBy: actorB })
 
-      await database.sql`
-        SELECT set_config('actor.id', ${actorA}, TRUE)
-      `
-      expect(await database.sql<{ id: string | null }[]>`
-        SELECT basis.resolve_identity(${database.schema}, ${actorA}) AS "id"
-      `).toEqual([{ id: actorA }])
-      expect(await database.sql<{ allowed: boolean }[]>`
-        SELECT basis.has_role(${database.schema}, ${ADMIN_ROLE_ID}) AS "allowed"
-      `).toEqual([{ allowed: true }])
+      expect(await identity(database, actorC)).toEqual({ admin: true, id: actorC })
+      expect(await identity(database, actorA)).toEqual({ admin: false, id: actorA })
 
-      expect(await asActor(database, actorC, () => database.delete(
+      await expect(asActor(database, actorB, () => database.delete(
         'User',
         { field: 'id', operator: '$eq', value: actorA },
-      ))).toMatchObject({ deleted: 1 })
+      ))).rejects.toThrow('Only the User or an administrator can delete a User')
 
-      expect(await database.sql<{ deletedAt: string | null }[]>`
+      expect({
+        audit: await auditRow(database, item.id),
+        deleted: (await asActor(database, actorA, () => database.delete(
+          'User',
+          { field: 'id', operator: '$eq', value: actorA },
+        ))).deleted,
+      }).toMatchObject({ audit: attributed, deleted: 1 })
+
+      const [deletedA] = await database.sql<{ deletedAt: string | null }[]>`
         SELECT "deletedAt"::TEXT AS "deletedAt"
         FROM "User"
         WHERE "id" = ${actorA}
-      `).toEqual([{ deletedAt: expect.any(String) }])
-      expect(await auditRow(database, item.id)).toEqual(attributed)
-      expect(await database.sql<{ id: string | null }[]>`
-        SELECT basis.resolve_identity(${database.schema}, ${actorA}) AS "id"
-      `).toEqual([{ id: null }])
-      expect(await database.sql<{ allowed: boolean }[]>`
-        SELECT basis.has_role(${database.schema}, ${ADMIN_ROLE_ID}) AS "allowed"
-      `).toEqual([{ allowed: false }])
+      `
+      expect({
+        audit: await auditRow(database, item.id),
+        deleted: (await asActor(database, actorC, () => database.delete(
+          'User',
+          { field: 'id', operator: '$eq', value: actorA },
+        ))).deleted,
+        deletedAt: (await database.sql<{ deletedAt: string | null }[]>`
+          SELECT "deletedAt"::TEXT AS "deletedAt"
+          FROM "User"
+          WHERE "id" = ${actorA}
+        `)[0]?.deletedAt,
+      }).toEqual({ audit: attributed, deleted: 1, deletedAt: deletedA?.deletedAt ?? null })
+
+      expect({
+        audit: await auditRow(database, item.id),
+        deleted: (await asActor(database, actorC, () => database.delete(
+          'User',
+          { field: 'id', operator: '$eq', value: actorB },
+        ))).deleted,
+      }).toMatchObject({ audit: attributed, deleted: 1 })
+
       const login = await database.asOwner(async owner => owner.sql<{
         deletedAt: string | null,
       }[]>`
@@ -396,17 +461,19 @@ describe('Automatic entity audit metadata', () => {
         JOIN "User" u ON u."id" = e."user.id"
         WHERE e."provider" = 'test' AND e."subject" = 'actor-a'
       `)
-      expect(login[0]?.deletedAt).not.toBeNull()
-      expect(await database.query<{ id: string }>('User', {
-        fields: ['id'],
-        where: { field: 'id', operator: '$eq', value: actorA },
-      })).toEqual([{ id: actorA }])
-
-      expect(await asActor(database, actorC, () => database.delete(
-        'User',
-        { field: 'id', operator: '$eq', value: actorB },
-      ))).toMatchObject({ deleted: 1 })
-      expect(await auditRow(database, item.id)).toEqual(attributed)
+      expect({
+        identity: await identity(database, actorA),
+        login: login[0]?.deletedAt != null,
+        users: await database.query<{ id: string }>('User', {
+          fields: ['id'],
+          orderBy: 'id',
+          where: { field: 'id', operator: '$in', value: [actorA, actorB] },
+        }),
+      }).toEqual({
+        identity: { admin: false, id: null },
+        login: true,
+        users: [{ id: actorA }, { id: actorB }],
+      })
     })
   })
 
@@ -420,6 +487,53 @@ describe('Automatic entity audit metadata', () => {
         FROM "Item"
         WHERE "id" = ${item.id}
       `).toEqual([{ count: 0 }])
+    })
+  })
+
+  test('refreshes substrate identity and role denial during installation', async () => {
+    await withAuditDatabase('audit-upgrade', actorA, async database => {
+      await database.asOwner(owner => owner.sql`
+        UPDATE "User"
+        SET "deletedAt" = statement_timestamp()
+        WHERE "id" = ${actorC}
+      `)
+      await database.asOwner(owner => owner.sql.unsafe(`
+        CREATE OR REPLACE FUNCTION basis.resolve_identity(target_schema text, candidate text)
+        RETURNS text
+        LANGUAGE plpgsql STABLE SECURITY DEFINER AS $$
+        DECLARE
+          present text;
+        BEGIN
+          EXECUTE format(
+            'SELECT u."id" FROM %I.%I u ' ||
+              'WHERE u."id" = $1 AND EXISTS (' ||
+                'SELECT 1 FROM %I.%I e ' ||
+                'WHERE e."user.id" = u."id" AND e."revoked" = false' ||
+              ') LIMIT 1',
+            target_schema, 'User', target_schema, 'ExternalIdentity'
+          ) INTO present USING candidate;
+          RETURN present;
+        END $$;
+
+        CREATE OR REPLACE FUNCTION basis.has_role(target_schema text, role_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql STABLE SECURITY DEFINER AS $$
+        DECLARE
+          present boolean;
+        BEGIN
+          EXECUTE format(
+            'SELECT EXISTS (SELECT 1 FROM %I.%I ur ' ||
+              'JOIN %I.%I u ON u."id" = ur."user.id" WHERE ur."role.id" = $1 ' ||
+              'AND ur."user.id" = current_setting(%L, true))',
+            target_schema, 'UserRole', target_schema, 'User', 'actor.id'
+          ) INTO present USING role_id;
+          RETURN present;
+        END $$;
+      `).simple())
+
+      expect(await identity(database, actorC)).toEqual({ admin: true, id: actorC })
+      await database.asOwner(owner => installBasis(owner.sql))
+      expect(await identity(database, actorC)).toEqual({ admin: false, id: null })
     })
   })
 

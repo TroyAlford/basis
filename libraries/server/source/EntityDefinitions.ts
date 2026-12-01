@@ -544,6 +544,14 @@ const ROOT_FIELD_NAMES = new Set<string>([
   'name',
 ])
 
+/** Intrinsic audit names reserved from relationship endpoint fields. */
+const AUDIT_FIELD_NAMES = new Set<string>([
+  'createdAt',
+  'createdBy',
+  'lastUpdatedAt',
+  'lastUpdatedBy',
+])
+
 /** Formats accepted by canonical `id` refinements. */
 const IDENTITY_FORMATS = new Set<string>([
   'Snowflake',
@@ -1877,6 +1885,12 @@ function parseRelationshipEndpoint(
   assertKnownKeys(value, ['field', 'inverse', 'target'], 'relationship endpoint')
   if (typeof value.field !== 'string' || !/^[a-z][A-Za-z0-9]*$/.test(value.field)) {
     throw invalid(`relationship "${relationshipName}" endpoint field must be a camelCase identifier`)
+  }
+  if (AUDIT_FIELD_NAMES.has(value.field)) {
+    throw invalid(
+      `relationship "${relationshipName}" endpoint field "${value.field}" ` +
+      'is reserved for intrinsic audit metadata',
+    )
   }
   if (
     value.inverse !== undefined

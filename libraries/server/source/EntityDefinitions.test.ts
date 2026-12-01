@@ -549,6 +549,16 @@ describe('EntityDefinitions', () => {
       relationships: [{
         ...base.relationships[0],
         between: [
+          { field: 'createdBy', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+      }],
+    })).toThrow('reserved for intrinsic audit metadata')
+    expect(() => load({
+      ...base,
+      relationships: [{
+        ...base.relationships[0],
+        between: [
           { field: 'user', inverse: 'campaigns', target: 'User' },
           { field: 'user', inverse: 'members', target: 'Campaign' },
         ],
