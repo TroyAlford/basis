@@ -25,6 +25,7 @@ const graph = new Graph({
       ],
       name: 'User',
       security: {
+        [Action.Delete]: Security.Public,
         [Action.Read]: Security.Public,
       },
     },
@@ -415,6 +416,15 @@ describe('Automatic entity audit metadata', () => {
       const hard = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
         tx => tx.create('User', { label: 'Hard delete', name: 'Hard delete' }),
       )))
+      await asActor(database, actorB, () => database.sql`
+        DELETE FROM "User"
+        WHERE "id" = ${hard.id}
+      `)
+      expect(await database.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS "count"
+        FROM "User"
+        WHERE "id" = ${hard.id}
+      `).toEqual([{ count: 1 }])
       await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
         tx => tx.delete(
           'User',
