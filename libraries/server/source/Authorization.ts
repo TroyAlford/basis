@@ -147,27 +147,6 @@ export class Authorization {
   }
 
   /**
-   * Deactivate or hard-delete one User through the identity-management boundary.
-   *
-   * Soft deletion is available to the User themself or an administrator.
-   * Hard deletion is administrator-only and remains subject to foreign keys.
-   * @param userId - Canonical User id.
-   * @param options - Deletion mode; soft by default.
-   * @param options.hard - Whether to hard-delete instead of soft-delete.
-   * @returns A promise that resolves after the identity operation commits.
-   */
-  async deleteUser(
-    userId: string,
-    options: { readonly hard?: boolean } = {},
-  ): Promise<void> {
-    await this.#database.delete(
-      'User',
-      { field: 'id', operator: '$eq', value: userId },
-      options,
-    )
-  }
-
-  /**
    * Execute the canonical enrollment function on one SQL connection.
    * @param sql - Transaction, request, or administrative SQL connection.
    * @param provider - Provider slug.
