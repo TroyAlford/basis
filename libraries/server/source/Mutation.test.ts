@@ -131,7 +131,12 @@ class FakeSQL {
  * @returns The mutation vocabulary.
  */
 function runner(sql: FakeSQL) {
-  return mutationRunner(definitions, sql as unknown as BunSQL)
+  return mutationRunner(
+    definitions,
+    sql as unknown as BunSQL,
+    undefined,
+    work => Promise.resolve(work()),
+  )
 }
 
 /**

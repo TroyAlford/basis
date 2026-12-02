@@ -127,7 +127,10 @@ const makeFixture = (options: { config?: boolean } = {}): Fixture => {
    * consumer node_modules; reuse the workspace install rather than a copy.
    */
   symlinkSync(join(import.meta.dir, '..', 'node_modules'), join(dir, 'node_modules'), 'dir')
-  if (config) writeFileSync(join(dir, 'eslint.config.mjs'), `export { default } from '${TYPESCRIPT_LINTER}'\n`)
+  if (config) writeFileSync(
+    join(dir, 'eslint.config.mjs'),
+    `/* eslint-disable @stylistic/max-len */\nexport { default } from '${TYPESCRIPT_LINTER}'\n`,
+  )
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fixture', type: 'module' }))
   writeTsconfig(dir)
   const target = join(dir, 'fixture.ts')

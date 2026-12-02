@@ -31,6 +31,13 @@ const application = (installedGraph: Graph) => new Server()
       { headers: { 'content-type': 'text/html' } },
     )
   })
+  .api([HttpVerb.Post], 'fail', async (_params, context) => {
+    await context.db.tx(async tx => {
+      await tx.create('Owner', { label: 'failed', name: 'failed' })
+      throw new Error('request failure')
+    })
+    return new Response(null, { status: 500 })
+  })
 
 test('withApplication shares one transaction across requests and pages', async () => {
   await withApplication({ factory: application, graph }, async ({ db, request, visit }) => {
@@ -58,5 +65,32 @@ test('withApplication starts each test from the same seeded baseline', async () 
   await withApplication({ factory: application, graph }, async ({ request }) => {
     const response = await request('/api/owners')
     expect(await response.json()).toEqual([])
+  })
+})
+
+test('withApplication rolls back failed request writes', async () => {
+  await withApplication({ factory: application, graph }, async ({ db, request }) => {
+    const response = await request('/api/fail', { method: 'POST' })
+    expect(response.status).toBe(500)
+    expect(await db.query('Owner', { fields: ['label'] })).toEqual([])
+  })
+})
+
+test('withApplication rejects a foreign scope token', async () => {
+  await withApplication({ factory: application, graph }, async ({ url }) => {
+    const response = await fetch(`${url}/api/owners`, {
+      headers: { 'x-basis-test-scope': 'not-a-real-token' },
+    })
+    expect(response.status).toBe(500)
+  })
+})
+
+test('withApplication reuses one application per factory and Graph', async () => {
+  let first: Server | undefined
+  await withApplication({ factory: application, graph }, async ({ server }) => {
+    first = server
+  })
+  await withApplication({ factory: application, graph }, async ({ server }) => {
+    expect(server).toBe(first as Server)
   })
 })
