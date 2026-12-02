@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { fixtureRows, removeService, withDatabase } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import { runAsActor } from './ActorContext'
-import { createDatabase, openAdmin } from './Database'
+import { createDatabase, withTestAdmin } from './Database'
 import { Constraint } from './EntityDefinitions'
 import { Action, ADMIN_ROLE_ID, Security } from './Graph'
 import { Graph } from './Graph'
@@ -119,7 +119,7 @@ async function start(install: string, applicationGraph: Graph = graph): Promise<
   let artifact: MigrationArtifact
   try {
     await database.connect()
-    const admin = await openAdmin(database)
+    const admin = await withTestAdmin(database)
     try {
       await installBasis(admin.sql)
       artifact = await installSchema(admin.sql, applicationGraph, {
@@ -443,7 +443,7 @@ describe('Authorization RLS', () => {
       if (!authorization) throw new Error('authorization did not initialize')
       await authorization.bootstrap()
       const existingUserId = randomUUID()
-      const admin = await openAdmin(ambiguousServer.db)
+      const admin = await withTestAdmin(ambiguousServer.db)
       try {
         await admin.sql.begin(async tx => {
           await tx`
@@ -529,7 +529,7 @@ describe('Authorization RLS', () => {
         subject: 'tiered',
       })
       if (!adminResult.userId) throw new Error('tiered bootstrap did not create a user')
-      const admin = await openAdmin(tieredServer.db)
+      const admin = await withTestAdmin(tieredServer.db)
       try {
         const rows = await admin.sql<{ email: string, id: string }[]>`
           SELECT p."id", u."email"
@@ -562,7 +562,7 @@ describe('Authorization RLS', () => {
       await expect(authorization.enrollIdentity('test', 'incomplete', {
         email: 'incomplete@example.com',
       })).rejects.toThrow('department')
-      const admin = await openAdmin(requiredChainServer.db)
+      const admin = await withTestAdmin(requiredChainServer.db)
       try {
         const [users] = await admin.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "User"`
         const [members] = await admin.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "Member"`
@@ -826,7 +826,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-membership-')
     const server = await start(install, membershipGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1017,7 +1017,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-polymorphic-')
     const server = await start(install, documentGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1231,7 +1231,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-polymorphic-leaves-')
     const server = await start(install, polymorphicGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1344,7 +1344,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-member-fields-')
     const server = await start(install, memberGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const campaignClient = randomUUID()
       const campaignSystem = randomUUID()
@@ -1444,7 +1444,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-explicit-')
     const server = await start(install, explicitGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1564,7 +1564,7 @@ describe('Authorization RLS', () => {
     expect(policies(multiline)).toEqual(policies(singleLine))
     const install = tempDirectory('basis-authorization-multi-edge-')
     const server = await start(install, multiline)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1690,7 +1690,7 @@ describe('Authorization RLS', () => {
 
     const install = tempDirectory('basis-authorization-adversarial-')
     const server = await start(install, adversarialGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1786,7 +1786,7 @@ describe('Authorization RLS', () => {
 
     const install = tempDirectory('basis-authorization-delimiter-')
     const server = await start(install, delimiterGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const allowed = await admin.sql.unsafe(
         `SELECT public."${createHelper.name}"($1, jsonb_build_object('title', $2::text)) AS "allowed"`,
@@ -1850,7 +1850,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-abstract-membership-')
     const server = await start(install, abstractGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -1935,7 +1935,7 @@ describe('Authorization RLS', () => {
     } as never)
     const install = tempDirectory('basis-authorization-write-read-')
     const server = await start(install, writeGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -2072,7 +2072,7 @@ describe('Authorization RLS', () => {
     } as never)
     const install = tempDirectory('basis-authorization-where-only-')
     const server = await start(install, whereOnlyGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
@@ -2161,7 +2161,7 @@ describe('Authorization RLS', () => {
     })
     const install = tempDirectory('basis-authorization-collection-')
     const server = await start(install, collectionGraph)
-    const admin = await openAdmin(server.db)
+    const admin = await withTestAdmin(server.db)
     try {
       const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')

@@ -147,6 +147,27 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   }
 
   /**
+   * Run one fresh logical transaction and merge its subjects on success.
+   * @param work - Logical transaction work.
+   * @returns The callback result after the logical unit validates.
+   */
+  async logical<T>(work: (transaction: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+    this.#assertActive()
+    return await (this.#native as TransactionSQL).savepoint(async sql => {
+      const lifecycle = new MutationLifecycle()
+      const child = new DatabaseTransactionScope(this.#entities, sql, lifecycle)
+      try {
+        const result = await work(child)
+        await child.validate()
+        this.#lifecycle.absorb(lifecycle)
+        return result
+      } finally {
+        child.close()
+      }
+    })
+  }
+
+  /**
    * Rebind this active transaction to another definition set.
    * @param entities - Definitions for the rebound scope.
    * @returns The rebound transaction scope.
@@ -198,7 +219,7 @@ const READY_TIMEOUT_MS = 60_000
 const READY_POLL_MS = 200
 
 /** One narrow privileged provisioning connection. */
-export interface AdminConnection {
+export interface TestAdminConnection {
   /** Closes the privileged connection. */
   close(): Promise<void>,
   /** The privileged connection's SQL capability. */
@@ -317,7 +338,7 @@ export async function queryEntity<T = Record<string, unknown>>(
   return rows.map(row => prepared.hydrate(row)) as T[]
 }
 
-const ADMIN_CONNECTIONS = new WeakMap<object, () => Promise<AdminConnection>>()
+const TEST_ADMIN_CONNECTIONS = new WeakMap<object, () => Promise<TestAdminConnection>>()
 
 /**
  * Open the explicit privileged provisioning connection registered for a database.
@@ -325,8 +346,8 @@ const ADMIN_CONNECTIONS = new WeakMap<object, () => Promise<AdminConnection>>()
  * @returns A short-lived administrative connection.
  * @throws {Error} When the database has no trusted provisioner.
  */
-export async function openAdmin(database: Database): Promise<AdminConnection> {
-  const opener = ADMIN_CONNECTIONS.get(database)
+export async function withTestAdmin(database: Database): Promise<TestAdminConnection> {
+  const opener = TEST_ADMIN_CONNECTIONS.get(database)
   if (!opener) throw new Error('No administrative database connection is configured')
   return opener()
 }
@@ -1119,7 +1140,7 @@ class ManagedDatabase implements Database {
   async #start(): Promise<void> {
     const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization)
     this.#ownerUrl = ownerUrl
-    ADMIN_CONNECTIONS.set(this, async () => {
+    TEST_ADMIN_CONNECTIONS.set(this, async () => {
       const pool = new PoolDatabase(ownerUrl)
       await pool.connect()
       return { close: () => pool.close(), sql: pool.sql }

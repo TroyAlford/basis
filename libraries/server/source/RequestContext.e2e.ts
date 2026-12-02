@@ -10,7 +10,7 @@ import { mkdir, readdir, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installSchema } from '../testing/Schema'
 import { runAsActor } from './ActorContext'
-import { createDatabase, openAdmin } from './Database'
+import { createDatabase, withTestAdmin } from './Database'
 import { Action } from './Graph'
 import { Graph } from './Graph'
 import type { MigrationArtifact } from './Schema'
@@ -83,7 +83,7 @@ async function start(install: string, loads: { count: number }): Promise<Fixture
   let artifact: MigrationArtifact
   try {
     await database.connect()
-    const admin = await openAdmin(database)
+    const admin = await withTestAdmin(database)
     try {
       await installBasis(admin.sql)
       artifact = await installSchema(admin.sql, graph, {
@@ -131,7 +131,7 @@ async function start(install: string, loads: { count: number }): Promise<Fixture
   const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
   if (!alice || !bob) throw new Error('identity enrollment failed')
 
-  const adminConnection = await openAdmin(server.db)
+  const adminConnection = await withTestAdmin(server.db)
   try {
     for (const [owner, title] of [[alice, 'Alice article'], [bob, 'Bob article']] as const) {
       const id = randomUUID()

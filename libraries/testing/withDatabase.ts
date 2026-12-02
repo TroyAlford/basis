@@ -21,29 +21,11 @@ type WithDatabaseCallback<T> = (database: WithDatabaseContext) => Promise<T>
 /**
  * Run one consumer database test in an app-role transaction that always rolls back.
  * @param label - Fixture acquisition label.
- * @param callback - Work using the app-role transaction.
- * @param options - Consumer Graph, actor, and owner-run setup.
+ * @param actorOrCallback - Database callback, or a verified actor identity for the callback in the next argument.
+ * @param callbackOrOptions - Database callback when an actor was supplied, otherwise options.
+ * @param maybeOptions - Options when an actor and callback were supplied.
  * @returns The callback result after rollback.
  */
-export function withDatabase<T>(
-  label: string,
-  callback: WithDatabaseCallback<T>,
-  options?: WithDatabaseOptions,
-): Promise<T>
-/**
- * Run one consumer database test as a verified actor.
- * @param label - Fixture acquisition label.
- * @param actor - Verified actor identity, or null for anonymous.
- * @param callback - Work using the app-role transaction.
- * @param options - Consumer Graph and owner-run setup.
- * @returns The callback result after rollback.
- */
-export function withDatabase<T>(
-  label: string,
-  actor: string | null,
-  callback: WithDatabaseCallback<T>,
-  options?: Omit<WithDatabaseOptions, 'actor'>,
-): Promise<T>
 export function withDatabase<T>(
   label: string,
   actorOrCallback: string | null | WithDatabaseCallback<T>,

@@ -5,7 +5,7 @@ import { mkdir, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
-import { createDatabase, openAdmin } from './Database'
+import { createDatabase, withTestAdmin } from './Database'
 import { Graph } from './Graph'
 import { DatabaseRelease, loadRelease, ReleaseError } from './Release'
 import type { MigrationArtifact } from './Schema'
@@ -31,7 +31,7 @@ async function nextArtifact(
   const database = createDatabase({ authorization: true, entities: current.definitions })
   try {
     await database.connect()
-    const admin = await openAdmin(database)
+    const admin = await withTestAdmin(database)
     try {
       await admin.sql.unsafe('SET search_path TO "public"').simple()
       const actual = await DDL.introspect(admin.sql)
@@ -124,7 +124,7 @@ async function sourceReady(
   const database = createDatabase({ authorization: true, entities: graph.definitions })
   try {
     await database.connect()
-    const admin = await openAdmin(database)
+    const admin = await withTestAdmin(database)
     try {
       return (await DDL.readiness(admin.sql, artifact)).ready
     } finally {
@@ -147,7 +147,7 @@ async function advanceTransientFault(install: string, graph: Graph): Promise<voi
   const database = createDatabase({ authorization: true, entities: graph.definitions })
   try {
     await database.connect()
-    const admin = await openAdmin(database)
+    const admin = await withTestAdmin(database)
     try {
       await admin.sql`SELECT nextval('public.basis_fault_once')`
     } finally {
@@ -194,7 +194,7 @@ describe('versioned database releases', () => {
     let artifactA: MigrationArtifact
     try {
       await database.connect()
-      const admin = await openAdmin(database)
+      const admin = await withTestAdmin(database)
       try {
         await installBasis(admin.sql)
         artifactA = await installSchema(admin.sql, graphA, {
@@ -312,7 +312,7 @@ describe('versioned database releases', () => {
     let artifactA: MigrationArtifact
     try {
       await database.connect()
-      const admin = await openAdmin(database)
+      const admin = await withTestAdmin(database)
       try {
         await installBasis(admin.sql)
         artifactA = await installSchema(admin.sql, graphA, {
@@ -340,7 +340,7 @@ describe('versioned database releases', () => {
     let artifactC: MigrationArtifact
     try {
       await current.connect()
-      const admin = await openAdmin(current)
+      const admin = await withTestAdmin(current)
       try {
         await admin.sql.unsafe('SET search_path TO "public"').simple()
         const plan = DDL.plan({
@@ -436,7 +436,7 @@ describe('versioned database releases', () => {
     let artifactA: MigrationArtifact
     try {
       await database.connect()
-      const admin = await openAdmin(database)
+      const admin = await withTestAdmin(database)
       try {
         await installBasis(admin.sql)
         artifactA = await installSchema(admin.sql, graphA, {

@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import { runAsActor } from './ActorContext'
-import { openAdmin } from './Database'
+import { withTestAdmin } from './Database'
 import { Action, Graph } from './Graph'
 import { ManagedPostgresService } from './ManagedPostgresService'
 import { ManagedPostgresOperations } from './PostgresOperations'
@@ -121,7 +121,7 @@ async function start(
  * @returns The reviewed artifact.
  */
 async function installArtifact(server: Server): Promise<MigrationArtifact> {
-  const admin = await openAdmin(server.db)
+  const admin = await withTestAdmin(server.db)
   try {
     await installBasis(admin.sql)
     return await installSchema(admin.sql, graph, {
@@ -143,7 +143,7 @@ async function installArtifact(server: Server): Promise<MigrationArtifact> {
  * @param owner - Owning canonical User id.
  */
 async function insertArticle(server: Server, id: string, title: string, owner: string): Promise<void> {
-  const admin = await openAdmin(server.db)
+  const admin = await withTestAdmin(server.db)
   try {
     await admin.sql.begin(async tx => {
       await tx`
@@ -240,7 +240,7 @@ describe('Managed PostgreSQL operations', () => {
       await insertArticle(source, foreign, 'Foreign article', other)
       await expectOwnArticle(source, user, { id: own, title: 'Own article' })
 
-      const adminConnection = await openAdmin(source.db)
+      const adminConnection = await withTestAdmin(source.db)
       try {
         const [backupRole] = await adminConnection.sql<{ count: number }[]>`
           SELECT count(*)::int AS count

@@ -105,6 +105,18 @@ export class MutationLifecycle {
   }
 
   /**
+   * Merge one completed logical transaction into this parent scope.
+   * @param child - Completed child lifecycle.
+   */
+  absorb(child: MutationLifecycle): void {
+    for (const [name, entries] of child.#subjects) {
+      const target = this.#subjects.get(name) ?? new Map<string, WrittenSubject>()
+      for (const [key, subject] of entries) target.set(key, subject)
+      this.#subjects.set(name, target)
+    }
+  }
+
+  /**
    * Snapshot the shared subject state for one savepoint.
    * @returns A restore function for this snapshot.
    */

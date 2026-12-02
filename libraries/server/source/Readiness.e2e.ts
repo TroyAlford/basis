@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
-import { createDatabase, openAdmin } from './Database'
+import { createDatabase, withTestAdmin } from './Database'
 import { Graph } from './Graph'
 import type { MigrationArtifact } from './Schema'
 import { installBasis } from './Schema'
@@ -51,7 +51,7 @@ describe('Graph-backed production readiness', () => {
     })()
     try {
       await database.connect()
-      const admin = await openAdmin(database)
+      const admin = await withTestAdmin(database)
       let artifact: MigrationArtifact
       try {
         await installBasis(admin.sql)
@@ -119,7 +119,7 @@ describe('Graph-backed production readiness', () => {
       })()
       try {
         await driftedDatabase.connect()
-        const driftedAdmin = await openAdmin(driftedDatabase)
+        const driftedAdmin = await withTestAdmin(driftedDatabase)
         try {
           await driftedAdmin.sql.unsafe('ALTER TABLE "Note" ADD COLUMN "drift" text').simple()
         } finally {
