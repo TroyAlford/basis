@@ -93,17 +93,6 @@ const options = {
 }
 
 /**
- * Invoke transaction work only when the transaction boundary resolves the result.
- * @param work - Transaction-bound work.
- * @returns A lazy thenable for the transaction result.
- */
-function resolvedByBoundary(work: () => Promise<unknown>): PromiseLike<unknown> {
-  return {
-    then: (onfulfilled, onrejected) => work().then(onfulfilled, onrejected),
-  }
-}
-
-/**
  * Accept a fixture context where the canonical database transaction is required.
  * @param database - Public fixture context.
  * @returns The same context with its canonical transaction capability.
@@ -135,8 +124,8 @@ test('asOwner swaps role and commits inside the fixture transaction', async () =
       expect(ownerRole[0]?.role).not.toBe('basis_app')
 
       await ownerDatabase.sql`CREATE TABLE "OwnerApiProof" ("id" uuid PRIMARY KEY)`
-      await ownerDatabase.tx(async sql => {
-        await sql`
+      await ownerDatabase.tx(async tx => {
+        await tx.sql`
           INSERT INTO "OwnerApiProof" ("id")
           VALUES (gen_random_uuid())
         `
@@ -155,74 +144,36 @@ test('asOwner swaps role and commits inside the fixture transaction', async () =
   }, options)
 })
 
-test('resolves pooled fixture transaction results before validation', async () => {
+test('returns pooled fixture transaction values and rolls back failures', async () => {
   await withDatabase('pooled-result-install', async () => undefined)
   const fixture = await useDatabaseFixture('pooled-result-lifecycle')
   const actor = { id: fixtureRows.alice }
   const searchPath = `set local search_path to "${fixture.fixtureSchema}", public, basis, pg_temp`
-  const result = await runAsActor(actor, () => fixture.database.tx(async sql => {
-    await sql.unsafe(searchPath).simple()
-    return [
-      sql<{ value: number }[]>`
-        SELECT 1 AS value
-      `,
-      sql<{ value: number }[]>`
-        SELECT 2 AS value
-      `,
-    ]
+  const result = await runAsActor(actor, () => fixture.database.tx(async tx => {
+    await tx.sql.unsafe(searchPath).simple()
+    const [row] = await tx.sql<{ value: number }[]>`
+      SELECT 1 AS value
+    `
+    return [row?.value ?? 0, 2]
   }))
-  expect(result).toEqual([[{ value: 1 }], [{ value: 2 }]])
+  expect(result).toEqual([1, 2])
 
-  await expect(runAsActor(actor, () => fixture.database.tx(async sql => {
-    await sql.unsafe(searchPath).simple()
-    return [
-      resolvedByBoundary(async () => {
-        await sql.edit('GuardedWorkspace', { id: fixtureRows.guardedWorkspace }, { flag: false })
-      }),
-    ]
+  await expect(runAsActor(actor, () => fixture.database.tx(async tx => {
+    await tx.sql.unsafe(searchPath).simple()
+    await tx.edit('GuardedWorkspace', { id: fixtureRows.guardedWorkspace }, { flag: false })
   }))).rejects.toThrow('guardedFlag')
 })
 
-test('settles every deferred owner result before rolling back its savepoint', async () => {
-  const label = `owner-deferred-${randomUUID()}`
-  await withInternalDatabase('owner-deferred-result', async database => {
-    let release!: () => void
-    const gate = new Promise<void>(resolve => {
-      release = resolve
-    })
-    let siblingSettled!: () => void
-    const siblingDone = new Promise<void>(resolve => {
-      siblingSettled = resolve
-    })
-    const timer = setTimeout(release, 50)
-    const failure = await database.tx(async sql => {
-      await sql.create('Owner', { label: `${label}-before`, name: `${label}-before` })
-      return [
-        resolvedByBoundary(async () => {
-          await sql.create('Owner', { label: `${label}-rejecting`, name: `${label}-rejecting` })
-          throw new Error('deferred owner failure')
-        }),
-        resolvedByBoundary(async () => {
-          await gate
-          try {
-            await sql.create('Owner', { label, name: label })
-          } finally {
-            siblingSettled()
-          }
-        }),
-      ]
-    }).catch((error: unknown) => error)
-    try {
-      await siblingDone
-    } finally {
-      clearTimeout(timer)
-    }
+test('rolls back rejected owner results inside their savepoint', async () => {
+  const label = `owner-rejected-${randomUUID()}`
+  await withInternalDatabase('owner-rejected-result', async database => {
+    await expect(database.tx(async tx => {
+      await tx.create('Owner', { label: `${label}-before`, name: `${label}-before` })
+      await tx.create('Owner', { label, name: label })
+      throw new Error('owner failure')
+    })).rejects.toThrow('owner failure')
 
-    expect(failure).toBeInstanceOf(Error)
-    expect((failure as Error).message).toBe('deferred owner failure')
     expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-before` } }))
-      .toEqual([])
-    expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-rejecting` } }))
       .toEqual([])
     expect(await database.query('Owner', { fields: ['id'], where: { label } })).toEqual([])
     expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-after` } }))
@@ -259,28 +210,24 @@ describe('Public database fixture isolation', () => {
     })
   })
 
-  test('resolves returned SQL promises with Bun callback-result semantics', async () => {
+  test('returns transaction values through the canonical fixture capability', async () => {
     await withDatabase('public-array-result', async database => {
-      const result = await canonicalTransaction(database).tx(async sql => [
-        sql<{ value: number }[]>`
+      const result = await canonicalTransaction(database).tx(async tx => {
+        const [row] = await tx.sql<{ value: number }[]>`
           SELECT 1 AS value
-        `,
-        sql<{ value: number }[]>`
-          SELECT 2 AS value
-        `,
-      ])
-      expect(result).toEqual([[{ value: 1 }], [{ value: 2 }]])
+        `
+        return [row?.value ?? 0, 2]
+      })
+      expect(result).toEqual([1, 2])
     })
   })
 
-  test('resolves deferred Graph writes before transaction-final validation', async () => {
+  test('rejects invalid Graph writes before transaction final validation', async () => {
     const id = fixtureRows.guardedWorkspace
-    await withDatabase('public-deferred-validation', fixtureRows.alice, async database => {
-      await expect(database.tx(async sql => [
-        resolvedByBoundary(async () => {
-          await sql.edit('GuardedWorkspace', { id }, { flag: false })
-        }),
-      ])).rejects.toThrow('guardedFlag')
+    await withDatabase('public-invalid-validation', fixtureRows.alice, async database => {
+      await expect(database.tx(async tx => {
+        await tx.edit('GuardedWorkspace', { id }, { flag: false })
+      })).rejects.toThrow('guardedFlag')
       expect(await database.query('GuardedWorkspace', {
         fields: ['id', 'flag'],
         where: { id },
@@ -288,14 +235,12 @@ describe('Public database fixture isolation', () => {
     })
   })
 
-  test('resolves deferred owner writes before fixture savepoint release', async () => {
+  test('rejects invalid owner writes before fixture savepoint release', async () => {
     const id = fixtureRows.guardedWorkspace
-    await withDatabase('public-owner-deferred-validation', fixtureRows.alice, async database => {
-      await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async sql => [
-        resolvedByBoundary(async () => {
-          await sql.edit('GuardedWorkspace', { id }, { flag: false })
-        }),
-      ]))).rejects.toThrow('guardedFlag')
+    await withDatabase('public-owner-invalid-validation', fixtureRows.alice, async database => {
+      await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async tx => {
+        await tx.edit('GuardedWorkspace', { id }, { flag: false })
+      }))).rejects.toThrow('guardedFlag')
       expect(await database.query('GuardedWorkspace', {
         fields: ['id', 'flag'],
         where: { id },
@@ -324,12 +269,12 @@ describe('Public database fixture isolation', () => {
         .rejects.toThrow(/authoriz|row-level security/i)
 
       await database.asOwner(async ownerDatabase => {
-        await ownerDatabase.tx(async sql => {
-          const [actor] = await sql<{ actor: string }[]>`
+        await ownerDatabase.tx(async tx => {
+          const [actor] = await tx.sql<{ actor: string }[]>`
             SELECT current_setting('actor.id', TRUE) AS actor
           `
           expect(actor?.actor).toBe(publicActor)
-          await sql.create('OwnerProof', { id, name: 'owner' })
+          await tx.create('OwnerProof', { id, name: 'owner' })
         })
       })
 
@@ -339,8 +284,8 @@ describe('Public database fixture isolation', () => {
       })).toEqual([{ id, name: 'owner' }])
 
       const rolledBackId = randomUUID()
-      await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async sql => {
-        await sql.create('OwnerProof', { id: rolledBackId, name: 'rolled back' })
+      await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async tx => {
+        await tx.create('OwnerProof', { id: rolledBackId, name: 'rolled back' })
         throw new Error('rollback proof')
       }))).rejects.toThrow('rollback proof')
       expect(await database.query('OwnerProof', {
@@ -357,16 +302,9 @@ describe('Public database fixture isolation', () => {
 
   test('owner elevation guards ordinary access and restores after failure', async () => {
     await withDatabase('public-owner-guard', publicActor, async database => {
-      const cachedSql = database.sql
       let escaped: OwnerDatabase | undefined
-      let escapedSql: OwnerDatabase['sql'] | undefined
       await database.asOwner(async ownerDatabase => {
         escaped = ownerDatabase
-        escapedSql = ownerDatabase.sql
-        expect(() => database.sql`
-          SELECT 1
-        `).toThrow(/Ordinary database access/u)
-        expect(() => cachedSql`SELECT 1`).toThrow(/Ordinary database access/u)
         expect(() => database.query('OwnerProof', { fields: ['id'] }))
           .toThrow(/Ordinary database access/u)
         expect(() => database.create('OwnerProof', { id: randomUUID(), name: 'ordinary' }))
@@ -381,7 +319,6 @@ describe('Public database fixture isolation', () => {
         expect(ownerDatabase).not.toBe(escaped)
         expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
           .toThrow(/no longer active/u)
-        expect(() => escapedSql`SELECT 1`).toThrow(/no longer active/u)
       })
       await expect(database.asOwner(ownerDatabase => (
         ownerDatabase.sql`SELECT * FROM "MissingOwnerProof"`
@@ -402,7 +339,7 @@ describe('Public database fixture isolation', () => {
     const id = randomUUID()
     await withDatabase('public-owner-isolation-write', publicActor, async database => {
       await database.asOwner(ownerDatabase => ownerDatabase.tx(
-        sql => sql.create('OwnerProof', { id, name: 'isolated' }),
+        tx => tx.create('OwnerProof', { id, name: 'isolated' }),
       ))
       expect(await database.query('OwnerProof', {
         fields: ['id'],

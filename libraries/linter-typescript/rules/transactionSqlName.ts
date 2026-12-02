@@ -40,16 +40,16 @@ export const transactionSqlName: Rule.RuleModule = {
           return
         }
         const needsAsync = !callback.async
-        const needsRename = parameter.name !== 'sql'
+        const needsRename = parameter.name !== 'tx'
         if (!needsAsync && !needsRename) return
 
         const scope = context.sourceCode.getScope(callback)
         const variable = scope.variables.find(candidate => candidate.name === parameter.name)
         const text = context.sourceCode.getText(callback)
         const collides = needsRename && (
-          scope.set.has('sql')
-          || Boolean(scope.upper && hasOuterSql(scope.upper))
-          || /\bsql\b/.test(text)
+          scope.set.has('tx')
+          || Boolean(scope.upper && hasOuterTx(scope.upper))
+          || /\btx\b/.test(text)
         )
         const safe = !needsRename || (Boolean(variable) && !collides)
 
@@ -59,9 +59,9 @@ export const transactionSqlName: Rule.RuleModule = {
             const fixes: Rule.Fix[] = []
             if (needsAsync) fixes.push(fixer.insertTextBefore(callback, 'async '))
             if (needsRename && variable) {
-              fixes.push(fixer.replaceText(parameter, 'sql'))
+              fixes.push(fixer.replaceText(parameter, 'tx'))
               for (const reference of variable.references) {
-                fixes.push(fixer.replaceText(reference.identifier as ESTree.Identifier, 'sql'))
+                fixes.push(fixer.replaceText(reference.identifier as ESTree.Identifier, 'tx'))
               }
             }
             return fixes
@@ -78,12 +78,12 @@ export const transactionSqlName: Rule.RuleModule = {
   },
   meta: {
     docs: {
-      description: 'Require recognized database transaction callbacks to name their SQL binding `sql`.',
+      description: 'Require recognized database transaction callbacks to name their operational binding `tx`.',
     },
     fixable: 'code',
     messages: {
-      transactionSqlArrow: "Use an async 'sql' arrow for this transaction callback.",
-      transactionSqlName: "Use 'sql' for the transaction SQL binding instead of '{{name}}'.",
+      transactionSqlArrow: "Use an async 'tx' arrow for this transaction callback.",
+      transactionSqlName: "Use 'tx' for the transaction operation binding instead of '{{name}}'.",
     },
     schema: [],
     type: 'suggestion',
@@ -91,14 +91,14 @@ export const transactionSqlName: Rule.RuleModule = {
 }
 
 /**
- * Whether an outer scope already binds `sql`.
+ * Whether an outer scope already binds `tx`.
  * @param scope - Scope to inspect.
- * @returns `true` when `sql` is already bound.
+ * @returns `true` when `tx` is already bound.
  */
-function hasOuterSql(scope: Scope.Scope): boolean {
+function hasOuterTx(scope: Scope.Scope): boolean {
   let current: Scope.Scope | null = scope
   while (current) {
-    if (current.set.has('sql')) return true
+    if (current.set.has('tx')) return true
     current = current.upper
   }
   return false

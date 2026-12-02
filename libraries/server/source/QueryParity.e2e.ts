@@ -533,11 +533,11 @@ async function executeAsActor(
   entity: string,
   where: Filter | Readonly<Record<string, unknown>> | string,
 ): Promise<{ id: string }[]> {
-  return database.tx(async sql => {
-    await sql`
+  return database.tx(async tx => {
+    await tx.sql`
       SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
     `
-    return queryEntity<{ id: string }>(sql, definitions, entity, {
+    return queryEntity<{ id: string }>(tx.sql, definitions, entity, {
       fields: ['id'],
       orderBy: 'id',
       where,

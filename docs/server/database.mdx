@@ -662,22 +662,22 @@ const notes = await server.db.sql<{ id: string, title: string }[]>`
 
 ## `db.tx`
 
-`server.db.tx(callback)` establishes one transaction boundary. The callback receives Bun's native transaction-scoped SQL client, conventionally named `sql`. Everything run through that client is one atomic operation:
+`server.db.tx(callback)` establishes one transaction boundary. The callback receives a transaction capability named `tx`: Graph operations live directly on `tx`, and native SQL is explicit on `tx.sql`. Everything run through that capability is one atomic operation:
 
 ```ts
-const noteId = await server.db.tx(async sql => {
-  const [note] = await sql`INSERT INTO notes (title) VALUES (${title}) RETURNING id`
-  await sql`INSERT INTO audit (action, note_id) VALUES ('created', ${note.id})`
+const noteId = await server.db.tx(async tx => {
+  const [note] = await tx.sql`INSERT INTO notes (title) VALUES (${title}) RETURNING id`
+  await tx.sql`INSERT INTO audit (action, note_id) VALUES ('created', ${note.id})`
   return note.id
 })
 ```
 
-Bun commits when the callback completes successfully, and `db.tx()` resolves with the callback's return value after commit. The complete callback result, including an array of promises, is resolved while the transaction is still active and before transaction-final validation, so delayed work cannot escape the transaction boundary. Every returned array operation settles even when one rejects; the original rejection is preserved after no sibling work can outlive the transaction. Returning early commits. Throw to abort:
+Bun commits when the callback completes successfully, and `db.tx()` resolves with the callback's ordinary return value after commit and transaction-final validation. Returning early commits. Throw to abort:
 
 ```ts
 try {
-  await server.db.tx(async sql => {
-    await sql`insert into notes (title) values (${title})`
+  await server.db.tx(async tx => {
+    await tx.sql`insert into notes (title) values (${title})`
     throw new Error('do not keep this note')
   })
 } catch {
@@ -685,24 +685,24 @@ try {
 }
 ```
 
-A thrown error or failed query that escapes the callback rolls back and rejects. Await every query inside the callback; the transaction-scoped client must not be used after it completes. Queries through `server.db.sql` do not automatically join the transaction; use the callback's `sql`.
+A thrown error or failed query that escapes the callback rolls back and rejects. Await every query inside the callback; the transaction capability must not be used after it completes. Queries through `server.db.sql` do not automatically join the transaction; use `tx.sql`.
 
 ### Savepoints
 
-`sql.savepoint(callback)` provides partial rollback inside the outer transaction. Catching the savepoint failure leaves the outer transaction usable:
+`tx.savepoint(callback)` provides partial rollback inside the outer transaction. Catching the savepoint failure leaves the outer transaction usable:
 
 ```ts
-await server.db.tx(async sql => {
-  await sql`insert into notes (title) values (${title})`
+await server.db.tx(async tx => {
+  await tx.sql`insert into notes (title) values (${title})`
   try {
-    await sql.savepoint(async savepoint => {
-      await savepoint`insert into audit (action) values ('discarded')`
+    await tx.savepoint(async savepoint => {
+      await savepoint.sql`insert into audit (action) values ('discarded')`
       throw new Error('discard only this savepoint')
     })
   } catch {
     // Only the savepoint rolled back.
   }
-  await sql`insert into audit (action) values ('committed')`
+  await tx.sql`insert into audit (action) values ('committed')`
 })
 ```
 

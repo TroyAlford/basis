@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { installSchema } from '../testing/Schema'
-import { transactionWithMutations } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { MutationError } from './Mutation'
 
@@ -509,15 +508,15 @@ describe('Graph mutations', () => {
 
   test('shares one native transaction between SQL and mutation verbs', async () => {
     await withDatabase('mutation-transaction', async database => {
-      await database.tx(async sql => installSchema(sql, definitions))
-      await database.tx(async sql => {
-        const mutations = transactionWithMutations(definitions, sql)
-        await mutations.create('User', { email: 'commit@example.com', name: 'Commit' })
-        await sql`
+      await database.use(definitions)
+      await database.tx(async tx => installSchema(tx.sql, definitions))
+      await database.tx(async tx => {
+        await tx.create('User', { email: 'commit@example.com', name: 'Commit' })
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES ('00000000-0000-4000-8000-000000000001', 'SQL', 'Article')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Article" ("id", "title", "owner.id", "score")
           VALUES (
             '00000000-0000-4000-8000-000000000001',
@@ -527,20 +526,19 @@ describe('Graph mutations', () => {
           )
         `
       })
-      const committed = await database.tx(async sql => sql<{ count: number }[]>`
+      const committed = await database.tx(async tx => tx.sql<{ count: number }[]>`
         SELECT COUNT(*)::INT AS count
         FROM "Article"
       `)
       expect(committed[0]?.count).toBe(1)
 
-      await expect(database.tx(async sql => {
-        const mutations = transactionWithMutations(definitions, sql)
-        await mutations.create('User', { email: 'rollback@example.com', name: 'Rollback' })
-        await sql`
+      await expect(database.tx(async tx => {
+        await tx.create('User', { email: 'rollback@example.com', name: 'Rollback' })
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES ('00000000-0000-4000-8000-000000000002', 'Rollback', 'Article')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Article" ("id", "title", "owner.id", "score")
           VALUES (
             '00000000-0000-4000-8000-000000000002',
@@ -551,7 +549,7 @@ describe('Graph mutations', () => {
         `
         throw new Error('rollback')
       })).rejects.toThrow('rollback')
-      const rolledBack = await database.tx(async sql => sql<{ count: number }[]>`
+      const rolledBack = await database.tx(async tx => tx.sql<{ count: number }[]>`
         SELECT COUNT(*)::INT AS count
         FROM "Person"
         WHERE "email" = 'rollback@example.com'
@@ -563,21 +561,21 @@ describe('Graph mutations', () => {
   test('queries canonical entities through the transaction client', async () => {
     await withLifecycleDatabase('mutation-transaction-query', async database => {
       await database.use(definitions)
-      await database.tx(async sql => {
-        const user = await sql.create('User', {
+      await database.tx(async tx => {
+        const user = await tx.create('User', {
           email: 'transaction-query@example.com',
           name: 'Transaction query',
         })
-        expect(await sql.query('User', {
+        expect(await tx.query('User', {
           fields: ['email', 'name'],
           where: { id: user.id },
         })).toEqual([{ email: 'transaction-query@example.com', name: 'Transaction query' }])
 
-        await sql.create('Article', [
+        await tx.create('Article', [
           { name: 'Second', owner: user.id, title: 'Second' },
           { name: 'First', owner: user.id, title: 'First' },
         ])
-        expect(await sql.query('Article', {
+        expect(await tx.query('Article', {
           fields: ['title'],
           limit: null,
           orderBy: 'title',

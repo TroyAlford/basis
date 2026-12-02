@@ -19,18 +19,18 @@ describe('transactionSqlName', () => {
   test('renames a database transaction binding and its references', () => {
     const output = lint('db.tx(async transaction => { await transaction`select 1` })')
     expect(output.fixed).toBe(true)
-    expect(output.output).toBe('db.tx(async sql => { await sql`select 1` })')
+    expect(output.output).toBe('db.tx(async tx => { await tx`select 1` })')
   })
 
   test('accepts the canonical binding', () => {
-    const code = 'db.tx(async sql => { await sql`select 1` })'
+    const code = 'db.tx(async tx => { await tx.sql`select 1` })'
     expect(lint(code).fixed).toBe(false)
   })
 
   test('adds async to a transaction arrow with the canonical binding', () => {
     const output = lint('database.tx(sql => sql`select 1`)')
     expect(output.fixed).toBe(true)
-    expect(output.output).toBe('database.tx(async sql => sql`select 1`)')
+    expect(output.output).toBe('database.tx(async tx => tx`select 1`)')
   })
 
   test('does not rewrite unrelated tx methods', () => {
@@ -39,7 +39,7 @@ describe('transactionSqlName', () => {
   })
 
   test('reports without fixing ambiguous bindings', () => {
-    const output = lint('db.tx(async transaction => { const sql = 1; transaction`select 1` })')
+    const output = lint('db.tx(async transaction => { const tx = 1; transaction`select 1` })')
     expect(output.fixed).toBe(false)
   })
 })

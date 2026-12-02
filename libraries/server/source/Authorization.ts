@@ -1,7 +1,5 @@
-import type { SQL as BunSQL } from 'bun'
 import { currentActor } from './ActorContext'
-import type { Database } from './Database'
-import { openAdmin } from './Database'
+import type { Database, DatabaseTransaction } from './Database'
 import type { Graph } from './Graph'
 import { Action, ADMIN_ROLE_ID, PUBLIC_ROLE_ID } from './Graph'
 import type { Filter } from './Predicate'
@@ -64,7 +62,7 @@ export class Authorization {
     if (!userId) return null
     try {
       return await this.#database.tx(async tx => {
-        const rows = await tx<{ id: string | null }[]>`
+        const rows = await tx.sql<{ id: string | null }[]>`
           SELECT basis.resolve_identity(${this.graph.schema}, ${userId}) AS "id"
         `
         return rows[0]?.id ?? null
@@ -95,28 +93,24 @@ export class Authorization {
       throw new Error('Authorization: bootstrap is only available outside request dispatch')
     }
     if (!options.provider || !options.subject) return { userId: null }
-    const admin = await openAdmin(this.#database).catch(() => null)
-    if (!admin) throw new Error('Authorization requires an administrative database connection')
-    try {
+    return this.#database.asOwner(async owner => owner.tx(async tx => {
       const userId = await this.#enrollIdentityWithSql(
-        admin.sql,
-        options.provider,
-        options.subject,
+        tx,
+        options.provider as string,
+        options.subject as string,
         options,
       )
       if (userId) {
         const role = this.graph.role(options.role ?? ADMIN_ROLE_ID)
         if (role) {
-          await admin.sql`
+          await tx.sql`
             INSERT INTO "UserRole" ("user.id", "role.id")
             VALUES (${userId}, ${role.id}) ON CONFLICT DO NOTHING
           `
         }
       }
       return { userId }
-    } finally {
-      await admin.close()
-    }
+    }))
   }
 
   /**
@@ -137,18 +131,14 @@ export class Authorization {
     subject: string,
     profile: { readonly displayName?: string, readonly email?: string } = {},
   ): Promise<string | null> {
-    const admin = await openAdmin(this.#database).catch(() => null)
-    if (!admin) throw new Error('Authorization requires an administrative database connection')
-    try {
-      return await this.#enrollIdentityWithSql(admin.sql, provider, subject, profile)
-    } finally {
-      await admin.close()
-    }
+    return this.#database.asOwner(async owner => owner.tx(tx => (
+      this.#enrollIdentityWithSql(tx, provider, subject, profile)
+    )))
   }
 
   /**
-   * Execute the canonical enrollment function on one SQL connection.
-   * @param sql - Transaction, request, or administrative SQL connection.
+   * Execute canonical enrollment on one owner transaction.
+   * @param tx - Owner transaction capability.
    * @param provider - Provider slug.
    * @param subject - Stable provider subject.
    * @param profile - Optional email and display name.
@@ -157,78 +147,76 @@ export class Authorization {
    * @returns The canonical User id, or null when revoked.
    */
   async #enrollIdentityWithSql(
-    sql: BunSQL,
+    tx: DatabaseTransaction,
     provider: string,
     subject: string,
     profile: { readonly displayName?: string, readonly email?: string } = {},
   ): Promise<string | null> {
-    return sql.begin(async tx => {
-      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`${provider}:${subject}`}, 0))`
-      const [existing] = await tx<{
-        deletedAt: string | null,
-        id: string,
-        revoked: boolean,
-      }[]>`
+    await tx.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${provider}:${subject}`}, 0))`
+    const [existing] = await tx.sql<{
+      deletedAt: string | null,
+      id: string,
+      revoked: boolean,
+    }[]>`
         SELECT e."user.id" AS id, e."revoked", u."deletedAt" AS "deletedAt"
         FROM "ExternalIdentity" e
         JOIN "User" u ON u."id" = e."user.id"
         WHERE e."provider" = ${provider} AND e."subject" = ${subject}
         FOR UPDATE
       `
-      if (existing && (existing.revoked || existing.deletedAt !== null)) return null
-      if (existing?.id) return existing.id
+    if (existing && (existing.revoked || existing.deletedAt !== null)) return null
+    if (existing?.id) return existing.id
 
-      const leaves = this.graph.definitions.concreteDescendants('User')
-      if (leaves.length !== 1) {
-        throw new Error(
-          'Basis identity enrollment is ambiguous: ' +
+    const leaves = this.graph.definitions.concreteDescendants('User')
+    if (leaves.length !== 1) {
+      throw new Error(
+        'Basis identity enrollment is ambiguous: ' +
           (leaves.length === 0
             ? 'no concrete User descendants'
             : `multiple concrete User descendants: ${leaves.map(entity => entity.name).join(', ')}`),
-        )
-      }
-      const userEntity = leaves[0].name
-      const name = profile.displayName || profile.email || `${provider}:${subject}`
-      const [user] = await tx<{ id: string }[]>`
+      )
+    }
+    const userEntity = leaves[0].name
+    const name = profile.displayName || profile.email || `${provider}:${subject}`
+    const [user] = await tx.sql<{ id: string }[]>`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (gen_random_uuid()::text, ${name}, ${userEntity})
         RETURNING "id"
       `
-      if (!user) throw new Error('Authorization: failed to create user')
-      const ancestry = this.graph.definitions.ancestry(userEntity)
-        .filter(entity => entity !== 'Entity')
-        .reverse()
-      for (const entity of ancestry) {
-        const columns = ['id']
-        const values: unknown[] = [user.id]
-        const fields = this.graph.definitions.entity(entity)?.fields ?? []
-        if (fields.some(field => field.name === 'label')) {
-          columns.push('label')
-          values.push(name)
-        }
-        if (fields.some(field => field.name === 'email')) {
-          columns.push('email')
-          values.push(profile.email ?? null)
-        }
-        const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ')
-        await tx.unsafe(
-          `INSERT INTO ${JSON.stringify(entity)} (${columns.map(column => JSON.stringify(column)).join(', ')}) ` +
-          `VALUES (${placeholders})`,
-          values,
-        )
+    if (!user) throw new Error('Authorization: failed to create user')
+    const ancestry = this.graph.definitions.ancestry(userEntity)
+      .filter(entity => entity !== 'Entity')
+      .reverse()
+    for (const entity of ancestry) {
+      const columns = ['id']
+      const values: unknown[] = [user.id]
+      const fields = this.graph.definitions.entity(entity)?.fields ?? []
+      if (fields.some(field => field.name === 'label')) {
+        columns.push('label')
+        values.push(name)
       }
-      const [identity] = await tx<{ id: string }[]>`
+      if (fields.some(field => field.name === 'email')) {
+        columns.push('email')
+        values.push(profile.email ?? null)
+      }
+      const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ')
+      await tx.sql.unsafe(
+        `INSERT INTO ${JSON.stringify(entity)} (${columns.map(column => JSON.stringify(column)).join(', ')}) ` +
+          `VALUES (${placeholders})`,
+        values,
+      )
+    }
+    const [identity] = await tx.sql<{ id: string }[]>`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (gen_random_uuid()::text, ${`${provider}:${subject}`}, 'ExternalIdentity')
         RETURNING "id"
       `
-      if (!identity) throw new Error('Authorization: failed to create external identity')
-      await tx`
+    if (!identity) throw new Error('Authorization: failed to create external identity')
+    await tx.sql`
         INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
         VALUES (${identity.id}, ${provider}, ${subject}, false, ${user.id})
       `
-      return user.id
-    })
+    return user.id
   }
 
   /**
@@ -248,7 +236,7 @@ export class Authorization {
     if (!expression) return false
     try {
       return await this.#database.tx(async tx => {
-        const rows = await tx.unsafe<{ allowed: boolean }[]>(
+        const rows = await tx.sql.unsafe<{ allowed: boolean }[]>(
           `SELECT (${expression}) AS allowed`,
         )
         return rows[0]?.allowed === true
@@ -270,7 +258,7 @@ export class Authorization {
     const details = this.graph.role(role)
     if (!details) throw new Error(`Authorization: unknown role "${role}"`)
     await this.#database.tx(async tx => {
-      await tx`
+      await tx.sql`
         INSERT INTO "UserRole" ("user.id", "role.id")
         VALUES (${userId}, ${details.id}) ON CONFLICT DO NOTHING
       `
@@ -287,7 +275,7 @@ export class Authorization {
     const details = this.graph.role(role)
     if (!details) throw new Error(`Authorization: unknown role "${role}"`)
     await this.#database.tx(async tx => {
-      await tx`
+      await tx.sql`
         DELETE FROM "UserRole"
         WHERE "user.id" = ${userId} AND "role.id" = ${details.id}
       `
@@ -302,7 +290,7 @@ export class Authorization {
   async revokeIdentity(provider: string, subject: string): Promise<void> {
     await this.#requireManage('ExternalIdentity')
     await this.#database.tx(async tx => {
-      await tx`
+      await tx.sql`
         UPDATE "ExternalIdentity"
         SET "revoked" = true
         WHERE "provider" = ${provider} AND "subject" = ${subject}
@@ -317,9 +305,8 @@ export class Authorization {
    */
   async effective(userId: string | null): Promise<EffectiveGrant[]> {
     await this.#requireManage('Role')
-    const admin = await openAdmin(this.#database)
-    try {
-      const rows = await admin.sql<{ role: string }[]>`
+    return this.#database.asOwner(async owner => owner.tx(async tx => {
+      const rows = await tx.sql<{ role: string }[]>`
         SELECT "role.id" AS "role"
         FROM "UserRole"
         WHERE "user.id" = ${userId}
@@ -333,9 +320,7 @@ export class Authorization {
           role: grant.role,
           target: grant.target,
         }))
-    } finally {
-      await admin.close()
-    }
+    }))
   }
 
   #requestActor(): { readonly id: string | null } {

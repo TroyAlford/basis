@@ -767,7 +767,9 @@ describe('Server graph configuration', () => {
 
     try {
       await expect(server.db.connect()).rejects.toThrow('No database is configured for this server')
-      await expect(server.db.tx(async sql => { void sql })).rejects.toThrow('No database is configured for this server')
+      await expect(server.db.tx(async tx => {
+        void tx.sql
+      })).rejects.toThrow('No database is configured for this server')
       expect(() => server.db.sql).toThrow('No database is configured for this server')
     } finally {
       await server.shutdown()

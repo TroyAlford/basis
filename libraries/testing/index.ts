@@ -21,6 +21,8 @@ export type { ScreenshotComparison, ScreenshotOptions } from './snapshots'
 
 export { withDatabase } from './withDatabase'
 export type { WithDatabaseContext, WithDatabaseOptions } from './withDatabase'
+export { withServer } from './withServer'
+export type { ServerFactory, WithServerOptions, WithServerServices } from './withServer'
 export type { DatabaseContext } from '../server/testing/DatabaseFixture'
 export { compileEntityQuery } from '../server/source/Database'
 export type { CompiledEntityQuery } from '../server/source/Database'

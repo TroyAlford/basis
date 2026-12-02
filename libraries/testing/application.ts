@@ -305,7 +305,7 @@ async function startApplicationOnce(
  * @param url - Base application URL.
  * @returns The visit function.
  */
-function createVisit(url: string): ApplicationHandle['visit'] {
+export function createVisit(url: string): ApplicationHandle['visit'] {
   return async <T>(
     path: string,
     optionsOrFn: VisitOptions | VisitCallback<T>,

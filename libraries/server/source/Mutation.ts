@@ -1,4 +1,4 @@
-import type { SQL as BunSQL } from 'bun'
+import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
@@ -18,9 +18,6 @@ const KEYED_POPULATION_PARAMETER_LIMIT = 65_000
 
 /** Final Graph-native subject state inside one native transaction. */
 type SubjectState = 'deleted' | 'written'
-/** Entity or relationship subjects touched by Graph-native verbs inside one transaction. */
-const affectedSubjects = new WeakMap<object, Map<string, Map<string, WrittenSubject>>>()
-
 /** One written or deleted entity or relationship subject. */
 interface WrittenSubject {
   /** Canonical persisted identity. */
@@ -43,10 +40,19 @@ const RECORD_METADATA = Symbol.for('basis.mutation.record')
 const retiredRecords = new WeakSet<object>()
 
 /**
- * Controls whether transaction-bound collection navigators remain usable.
+ * Controls one transaction scope and the Graph-native subjects written in it.
  */
 export class MutationLifecycle {
   #active = true
+  #subjects: Map<string, Map<string, WrittenSubject>>
+
+  /**
+   * Create one lifecycle, optionally sharing written-subject state with a parent.
+   * @param parent - Parent lifecycle whose mutation state this child shares.
+   */
+  constructor(parent?: MutationLifecycle) {
+    this.#subjects = parent ? parent.#subjects : new Map()
+  }
 
   /**
    * Whether the originating transaction still accepts work.
@@ -56,9 +62,17 @@ export class MutationLifecycle {
     return this.#active
   }
 
-  /** Mark the originating transaction complete. */
+  /** Mark this scope complete without ending a shared parent scope. */
   close(): void {
     this.#active = false
+  }
+
+  /**
+   * Create one child scope sharing this transaction's written-subject state.
+   * @returns The child lifecycle.
+   */
+  child(): MutationLifecycle {
+    return new MutationLifecycle(this)
   }
 
   /** Fail unless the originating transaction is still active. */
@@ -70,47 +84,52 @@ export class MutationLifecycle {
       )
     }
   }
-}
 
-/**
- * Record one Graph-native entity or relationship subject for transaction-final validation.
- * @param sql - Transaction-scoped SQL client.
- * @param identity - Concrete entity or relationship identity.
- * @param state - Final operation on the identity.
- */
-function recordSubject(
-  sql: object,
-  identity: RecordIdentity,
-  state: SubjectState = 'written',
-): void {
-  const subjects = affectedSubjects.get(sql) ?? new Map<string, Map<string, WrittenSubject>>()
-  const entries = subjects.get(identity.target) ?? new Map<string, WrittenSubject>()
-  entries.set(identityKey(identity), { identity, state })
-  subjects.set(identity.target, entries)
-  affectedSubjects.set(sql, subjects)
-}
+  /**
+   * Record one Graph-native entity or relationship subject for final validation.
+   * @param identity - Concrete entity or relationship identity.
+   * @param state - Final operation on the identity.
+   */
+  record(identity: RecordIdentity, state: SubjectState = 'written'): void {
+    const entries = this.#subjects.get(identity.target) ?? new Map<string, WrittenSubject>()
+    entries.set(identityKey(identity), { identity, state })
+    this.#subjects.set(identity.target, entries)
+  }
 
-/**
- * Read the final Graph-native subject states inside one native transaction.
- * @param sql - Transaction-scoped SQL client.
- * @returns Entity or relationship names mapped to written subjects.
- */
-function writtenSubjects(sql: object): ReadonlyMap<string, ReadonlyMap<string, WrittenSubject>> {
-  return affectedSubjects.get(sql) ?? new Map<string, ReadonlyMap<string, WrittenSubject>>()
+  /**
+   * Read the final Graph-native subject states in this transaction.
+   * @returns Entity or relationship names mapped to written subjects.
+   */
+  written(): ReadonlyMap<string, ReadonlyMap<string, WrittenSubject>> {
+    return this.#subjects
+  }
+
+  /**
+   * Snapshot the shared subject state for one savepoint.
+   * @returns A restore function for this snapshot.
+   */
+  snapshot(): () => void {
+    const snapshot = new Map<string, Map<string, WrittenSubject>>()
+    for (const [name, entries] of this.#subjects) snapshot.set(name, new Map(entries))
+    return () => {
+      this.#subjects.clear()
+      for (const [name, entries] of snapshot) this.#subjects.set(name, new Map(entries))
+    }
+  }
 }
 
 /**
  * Record an edit's explicit identity transitions.
- * @param sql - Transaction-scoped SQL client.
+ * @param lifecycle - Transaction lifecycle owning the subject state.
  * @param transitions - Written before/after identity pairs.
  */
 function recordTransition(
-  sql: object,
+  lifecycle: MutationLifecycle,
   transitions: readonly IdentityTransition[],
 ): void {
   for (const { after, before } of transitions) {
-    if (identityKey(before) !== identityKey(after)) recordSubject(sql, before, 'deleted')
-    recordSubject(sql, after)
+    if (identityKey(before) !== identityKey(after)) lifecycle.record(before, 'deleted')
+    lifecycle.record(after)
   }
 }
 
@@ -121,27 +140,6 @@ function recordTransition(
  */
 function identityKey(identity: RecordIdentity): string {
   return JSON.stringify([identity.target, ...identity.keys])
-}
-
-/**
- * Snapshot the Graph-native subject state for one native transaction.
- *
- * The returned restore function puts the tracker back exactly as it was before
- * a savepoint. Nested savepoints each hold their own deep snapshot, so an inner
- * rollback cannot erase or preserve an outer scope's writes.
- * @param sql - Transaction-scoped SQL client.
- * @returns A restore function for the current tracker state.
- */
-export function snapshotWrittenSubjects(sql: object): () => void {
-  const current = affectedSubjects.get(sql)
-  const snapshot = new Map<string, Map<string, WrittenSubject>>()
-  if (current) {
-    for (const [name, entries] of current) snapshot.set(name, new Map(entries))
-  }
-  return () => {
-    if (snapshot.size === 0) affectedSubjects.delete(sql)
-    else affectedSubjects.set(sql, snapshot)
-  }
 }
 
 /** Stable mutation failure categories. */
@@ -372,7 +370,7 @@ interface MutationOptions {
   /** Transaction lifecycle shared by returned collection navigators. */
   readonly lifecycle: MutationLifecycle,
   /** Transaction-scoped Bun SQL client. */
-  readonly sql: BunSQL,
+  readonly sql: TransactionSQL,
 }
 
 /** Fields shared by every resolved persisted target. */
@@ -468,7 +466,7 @@ export function mutationRunner(
   sql: BunSQL,
   lifecycle: MutationLifecycle = new MutationLifecycle(),
 ): MutationDatabase {
-  const options: MutationOptions = { entities, lifecycle, sql }
+  const options: MutationOptions = { entities, lifecycle, sql: sql as TransactionSQL }
   return {
     create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
       create(options, target, values)
@@ -491,14 +489,16 @@ export function mutationRunner(
  * helper, which reads the transaction-final row regardless of the writer's final
  * READ permission and returns only a Boolean.
  * @param entities - Canonical entity definitions.
+ * @param lifecycle - Transaction lifecycle owning the written-subject state.
  * @param sql - Native transaction client.
  * @throws {MutationError} When a surviving written subject violates a validation constraint.
  */
 export async function validateTransactionState(
   entities: EntityDefinitions,
+  lifecycle: MutationLifecycle,
   sql: BunSQL,
 ): Promise<void> {
-  for (const [name, states] of writtenSubjects(sql)) {
+  for (const [name, states] of lifecycle.written()) {
     const constraints = entities.validationConstraints(name)
     if (constraints.length === 0) continue
     if (entities.entity(name)?.abstract) continue
@@ -574,7 +574,7 @@ async function createTarget(
   const prepared = values.map((value, index) => (
     prepareTargetCreate(options.entities, target, value, single ? '/values' : `/values/${index}`)
   ))
-  const result = await withMutationSavepoint(options.sql, async (): Promise<
+  const result = await options.sql.savepoint(async (): Promise<
     CreateResult | { readonly item: PreparedRecord, readonly record: MutationRecord }
   > => {
     for (const item of prepared) await insertTarget(options, target, item)
@@ -583,7 +583,7 @@ async function createTarget(
     if (item === undefined) return { created: 0 }
     return { item, record: await readTarget(options, item.identity) }
   })
-  for (const item of prepared) recordSubject(options.sql, item.identity)
+  for (const item of prepared) options.lifecycle.record(item.identity)
   return 'record' in result ? result.record : result
 }
 
@@ -629,7 +629,7 @@ async function editTarget(
   const normalized = prepareTargetChanges(options.entities, target, changes, '/changes')
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
-  const outcome = await withMutationSavepoint(options.sql, async (): Promise<
+  const outcome = await options.sql.savepoint(async (): Promise<
     | {
       readonly mutable: readonly RecordIdentity[],
       readonly records: readonly MutationRecord[],
@@ -663,7 +663,7 @@ async function editTarget(
       transitions,
     }
   })
-  recordTransition(options.sql, outcome.transitions)
+  recordTransition(options.lifecycle, outcome.transitions)
   if ('records' in outcome) return { edited: outcome.transitions.length, records: outcome.records }
   if (outcome.transitions.length !== 1) return { edited: outcome.transitions.length }
   if (!outcome.record) throw new MutationError('infrastructure', 'Edit record was not materialized')
@@ -717,14 +717,14 @@ async function removeTarget(
 ): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
-  const outcome = await withMutationSavepoint(options.sql, async () => {
+  const outcome = await options.sql.savepoint(async () => {
     const snapshots = collect ? await snapshotTarget(options, matches) : []
     const deleted = await deleteTarget(options, target, matches, deleteOptions)
     return { deleted, snapshots }
   })
   for (const transition of outcome.deleted) {
-    recordSubject(
-      options.sql,
+    options.lifecycle.record(
+
       transition.before,
       transition.retained === true ? 'written' : 'deleted',
     )
@@ -776,7 +776,7 @@ async function upsertTarget(
   await lockTarget(options.sql, target.name)
   const matches = await selectTarget(options, target, filter)
   if (matches.length === 0) return createUpsertTarget(options, target, filter, values)
-  const outcome = await withMutationSavepoint(options.sql, async (): Promise<
+  const outcome = await options.sql.savepoint(async (): Promise<
     | { readonly create: true }
     | {
       readonly mutable: readonly RecordIdentity[],
@@ -805,7 +805,7 @@ async function upsertTarget(
     return { mutable, record: await readTarget(options, match), transitions }
   })
   if ('create' in outcome) return createUpsertTarget(options, target, filter, values)
-  recordTransition(options.sql, outcome.transitions)
+  recordTransition(options.lifecycle, outcome.transitions)
   return { created: 0, edited: 1, record: outcome.record }
 }
 
@@ -823,7 +823,7 @@ async function createUpsertTarget(
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  const result = await withMutationSavepoint(options.sql, async () => {
+  const result = await options.sql.savepoint(async () => {
     const prepared = prepareTargetCreate(options.entities, target, values, '/values')
     await insertTarget(options, target, prepared)
     const matches = await selectTarget(options, target, filter)
@@ -835,7 +835,7 @@ async function createUpsertTarget(
     }
     return { item: prepared, record: await readTarget(options, prepared.identity) }
   })
-  recordSubject(options.sql, result.item.identity)
+  options.lifecycle.record(result.item.identity)
   return { created: 1, edited: 0, record: result.record }
 }
 
@@ -1427,29 +1427,6 @@ async function writeTargetIdentities(
     table: relationship.name,
     target: relationship.name,
   }, matches, columns, requireComplete)
-}
-
-/**
- * Run work inside a mutation-local savepoint so a caught failure cannot leak changes.
- * @param sql - Transaction-scoped SQL client.
- * @param work - Work to apply and verify atomically.
- * @returns The work result.
- */
-async function withMutationSavepoint<T>(
-  sql: BunSQL,
-  work: () => T | Promise<T>,
-): Promise<T> {
-  const name = `basis_mutation_${randomUUID().replaceAll('-', '')}`
-  await execute(sql, { sql: `SAVEPOINT ${quote(name)}`, values: [] })
-  try {
-    const result = await work()
-    await execute(sql, { sql: `RELEASE SAVEPOINT ${quote(name)}`, values: [] })
-    return result
-  } catch (error) {
-    await sql.unsafe(`ROLLBACK TO SAVEPOINT ${quote(name)}`).catch(() => undefined)
-    await sql.unsafe(`RELEASE SAVEPOINT ${quote(name)}`).catch(() => undefined)
-    throw error
-  }
 }
 
 /**
@@ -2616,7 +2593,7 @@ async function addToCollection(
   values: readonly unknown[],
 ): Promise<CollectionMutationResult> {
   if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return withMutationSavepoint(options.sql, async () => {
+  return options.sql.savepoint(async () => {
     const items: MutationRecord[] = []
     for (const value of values) {
       if (collection.kind === 'inverse') {
@@ -2788,7 +2765,7 @@ async function removeFromCollection(
   values: readonly unknown[],
 ): Promise<CollectionMutationResult> {
   if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return withMutationSavepoint(options.sql, async () => {
+  return options.sql.savepoint(async () => {
     const items: MutationRecord[] = []
     for (const value of values) {
       if (collection.kind === 'inverse') {
@@ -2925,7 +2902,7 @@ async function clearCollection(
   ownerId: string,
   collection: DerivedCollectionDefinition,
 ): Promise<CollectionMutationResult> {
-  return withMutationSavepoint(options.sql, async () => {
+  return options.sql.savepoint(async () => {
     const items: MutationRecord[] = []
     if (collection.kind === 'inverse') {
       const reference = collection.reference

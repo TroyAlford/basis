@@ -21,12 +21,8 @@ export async function withSeedDatabase<T>(
   callback: (database: SeedDatabase) => Promise<T>,
 ): Promise<T> {
   const fixture = await useDatabaseFixture('database-seed')
-  const reserved = await fixture.database.sql.reserve()
-  try {
-    await reserved.unsafe(`set search_path to "${SEED_SCHEMA}"`).simple()
-    return await callback({ sql: reserved as unknown as SQL })
-  } finally {
-    await reserved.unsafe('RESET search_path').simple()
-    reserved.release()
-  }
+  return fixture.database.testTransaction(async tx => {
+    await tx.sql.unsafe(`set local search_path to "${SEED_SCHEMA}"`).simple()
+    return callback({ sql: tx.sql })
+  })
 }

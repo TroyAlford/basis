@@ -31,8 +31,8 @@ import type { ComposedRoute } from './ControllerRoutes'
 import { mountController, sortComposedRoutes } from './ControllerRoutes'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
-import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
-import { createDatabase, NullDatabase, openAdmin } from './Database'
+import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
+import { createDatabase, NullDatabase } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
@@ -169,6 +169,7 @@ export class Server<
   #closing: Promise<void> | null = null
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
+  #testOwned = false
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
   #lifecycleStartup: LifecycleHandler[] = []
@@ -255,6 +256,17 @@ export class Server<
    */
   get db(): Database {
     return this.#database
+  }
+
+  /**
+   * Attach a test-owned database capability without provisioning another pool.
+   * @param database - The test-scoped database boundary.
+   * @returns The server.
+   */
+  testDatabase(database: OwnerDatabase): this {
+    this.#database = database as Database
+    this.#testOwned = true
+    return this
   }
 
   /**
@@ -1058,7 +1070,7 @@ export class Server<
       }
     }
     if (this.#databaseOptions || this.#graph) {
-      this.#database = createDatabase(databaseOptions)
+      if (!this.#testOwned) this.#database = createDatabase(databaseOptions)
       if (this.#graph) {
         this.#authorization = new Authorization({
           database: this.#database,
@@ -1140,7 +1152,7 @@ export class Server<
       const closing = (async () => {
         await this.#lifecycleStartupRun?.catch(() => undefined)
         await this.#runLifecycleShutdown()
-        await this.#database.close()
+        if (!this.#testOwned) await this.#database.close()
       })()
       void closing.catch((error: unknown) => {
         const failure = error instanceof Error ? error : new Error(String(error))
@@ -1584,6 +1596,7 @@ export class Server<
    * @returns A promise that resolves when the database path is ready.
    */
   #databaseReady(): Promise<void> {
+    if (this.#testOwned) return Promise.resolve()
     if (this.#database instanceof NullDatabase) {
       if (this.#schemaExpectation) {
         return Promise.reject(new Error('Schema readiness requires a database'))
@@ -1610,14 +1623,9 @@ export class Server<
           )
         }
       }
-      const admin = await openAdmin(this.#database)
-      try {
-        const result = await DDL.readiness(admin.sql, artifact)
-        if (!result.ready) {
-          throw new Error(`Schema readiness failed: ${result.discrepancies.join('; ')}`)
-        }
-      } finally {
-        await admin.close()
+      const result = await this.#database.asOwner(owner => DDL.readiness(owner.sql, artifact))
+      if (!result.ready) {
+        throw new Error(`Schema readiness failed: ${result.discrepancies.join('; ')}`)
       }
     })
   }

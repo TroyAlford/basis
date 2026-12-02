@@ -198,16 +198,16 @@ describe('Authorization RLS', () => {
       const otherArticle = randomUUID()
       const ownPost = randomUUID()
       const otherPost = randomUUID()
-      await asActor(admin.userId, () => server.db.tx(async sql => {
+      await asActor(admin.userId, () => server.db.tx(async tx => {
         for (const [id, title, owner] of [
           [article, 'Private', user],
           [otherArticle, 'Other', other],
         ] as const) {
-          await sql`
+          await tx.sql`
             INSERT INTO "Entity" ("id", "name", "entity")
             VALUES (${id}, ${title}, 'Article')
           `
-          await sql`
+          await tx.sql`
             INSERT INTO "Article" ("id", "title", "owner.id")
             VALUES (${id}, ${title}, ${owner})
           `
@@ -216,11 +216,11 @@ describe('Authorization RLS', () => {
           [ownPost, 'Own post', user],
           [otherPost, 'Other post', other],
         ] as const) {
-          await sql`
+          await tx.sql`
             INSERT INTO "Entity" ("id", "name", "entity")
             VALUES (${id}, ${title}, 'Post')
           `
-          await sql`
+          await tx.sql`
             INSERT INTO "Post" ("id", "title", "owner.id")
             VALUES (${id}, ${title}, ${owner})
           `
@@ -234,8 +234,8 @@ describe('Authorization RLS', () => {
       const anonymous = await asActor(null, () => server.db.query('Article', { fields: ['id', 'title'] }))
       expect(anonymous).toEqual([])
 
-      const direct = await asActor(user, () => server.db.tx(async sql => (
-        sql<{ id: string }[]>`
+      const direct = await asActor(user, () => server.db.tx(async tx => (
+        tx.sql<{ id: string }[]>`
           SELECT "id"
           FROM "Article"
           ORDER BY "id"
@@ -267,20 +267,20 @@ describe('Authorization RLS', () => {
       }))
       expect(literal).toEqual([{ id: ownPost, title: 'Own post' }])
 
-      const actorSetting = await asActor(user, () => server.db.tx(async sql => (
-        sql<{ actor: string | null }[]>`
+      const actorSetting = await asActor(user, () => server.db.tx(async tx => (
+        tx.sql<{ actor: string | null }[]>`
           SELECT CURRENT_SETTING('actor.id', TRUE) AS actor
         `
       )))
       expect(actorSetting[0]?.actor).toBe(user)
-      const anonymousSetting = await asActor(null, () => server.db.tx(async sql => (
-        sql<{ actor: string | null }[]>`
+      const anonymousSetting = await asActor(null, () => server.db.tx(async tx => (
+        tx.sql<{ actor: string | null }[]>`
           SELECT CURRENT_SETTING('actor.id', TRUE) AS actor
         `
       )))
       expect(anonymousSetting[0]?.actor ?? '').toBe('')
 
-      const changed = await asActor(other, () => server.db.tx(async sql => sql`
+      const changed = await asActor(other, () => server.db.tx(async tx => tx.sql`
         UPDATE "Article"
         SET "title" = 'Leaked'
         WHERE "id" = ${article}
@@ -288,10 +288,10 @@ describe('Authorization RLS', () => {
       `))
       expect(changed).toHaveLength(0)
 
-      await expect(asActor(other, () => server.db.tx(async sql => sql`
+      await expect(asActor(other, () => server.db.tx(async tx => tx.sql`
         ALTER TABLE "Article" DISABLE ROW LEVEL SECURITY
       `))).rejects.toThrow()
-      await expect(asActor(other, () => server.db.tx(async sql => sql`
+      await expect(asActor(other, () => server.db.tx(async tx => tx.sql`
         INSERT INTO "UserRole" ("user.id", "role.id")
         VALUES (${other}, ${ADMIN_ROLE_ID})
       `))).rejects.toThrow()
@@ -308,23 +308,23 @@ describe('Authorization RLS', () => {
       }))).toBe(true)
 
       const allowed = randomUUID()
-      await asActor(user, () => server.db.tx(async sql => {
-        await sql`
+      await asActor(user, () => server.db.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${allowed}, 'Allowed', 'Article')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Article" ("id", "title", "owner.id")
           VALUES (${allowed}, 'Allowed', ${user})
         `
       }))
-      await expect(asActor(user, () => server.db.tx(async sql => {
+      await expect(asActor(user, () => server.db.tx(async tx => {
         const denied = randomUUID()
-        await sql`
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${denied}, 'Denied', 'Article')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Article" ("id", "title", "owner.id")
           VALUES (${denied}, 'Denied', ${user})
         `
@@ -335,7 +335,7 @@ describe('Authorization RLS', () => {
       if (!editor || !limited) throw new Error('graph roles were not loaded')
       await asActor(admin.userId, () => authorization.assignRole(other, editor.id))
       expect(await asActor(other, () => authorization.can('update', 'Article', { id: otherArticle }))).toBe(true)
-      const updated = await asActor(other, () => server.db.tx(async sql => sql`
+      const updated = await asActor(other, () => server.db.tx(async tx => tx.sql`
         UPDATE "Article"
         SET "title" = 'Updated'
         WHERE "id" = ${otherArticle}
@@ -344,13 +344,13 @@ describe('Authorization RLS', () => {
       expect(updated).toHaveLength(1)
       await asActor(admin.userId, () => authorization.removeRole(other, editor.id))
       await asActor(admin.userId, () => authorization.assignRole(other, limited.id))
-      await expect(asActor(other, () => server.db.tx(async sql => sql`
+      await expect(asActor(other, () => server.db.tx(async tx => tx.sql`
         UPDATE "Article"
         SET "title" = 'Changed'
         WHERE "id" = ${otherArticle}
         RETURNING "id"
       `))).rejects.toThrow()
-      const sameTitle = await asActor(other, () => server.db.tx(async sql => sql`
+      const sameTitle = await asActor(other, () => server.db.tx(async tx => tx.sql`
         UPDATE "Article"
         SET "title" = 'Updated'
         WHERE "id" = ${otherArticle}
@@ -360,28 +360,28 @@ describe('Authorization RLS', () => {
 
       const employeeId = randomUUID()
       const applicationUserId = randomUUID()
-      await asActor(admin.userId, () => server.db.tx(async sql => {
-        await sql`
+      await asActor(admin.userId, () => server.db.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${employeeId}, 'employee@example.com', 'Employee')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Profile" ("id", "email")
           VALUES (${employeeId}, 'employee@example.com')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Employee" ("id")
           VALUES (${employeeId})
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${applicationUserId}, 'application@example.com', 'ApplicationUser')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "User" ("id", "email")
           VALUES (${applicationUserId}, 'application@example.com')
         `
-        await sql`
+        await tx.sql`
           INSERT INTO "ApplicationUser" ("id")
           VALUES (${applicationUserId})
         `
@@ -647,7 +647,7 @@ describe('Authorization RLS', () => {
         'User',
         { field: 'id', operator: '$eq', value: member },
       ))).rejects.toThrow('explicit owner-scoped transaction')
-      await expect(runAsActor({ id: member }, () => server.db.tx(async sql => sql.delete(
+      await expect(runAsActor({ id: member }, () => server.db.tx(async tx => tx.delete(
         'User',
         { field: 'id', operator: '$eq', value: member },
       )))).rejects.toThrow('explicit owner-scoped transaction')
@@ -875,13 +875,13 @@ describe('Authorization RLS', () => {
       expect(await read(charlie)).toEqual([])
       expect(await read(null)).toEqual([])
 
-      const direct = await asActor(bob, () => server.db.tx(async sql => sql<{ id: string }[]>`
+      const direct = await asActor(bob, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
         ORDER BY "id"
       `))
       expect(direct.map(row => row.id).sort()).toEqual([workspaceA, workspaceB].sort())
-      const hiddenMemberships = await asActor(bob, () => server.db.tx(async sql => sql<{ role: string }[]>`
+      const hiddenMemberships = await asActor(bob, () => server.db.tx(async tx => tx.sql<{ role: string }[]>`
         SELECT "role"
         FROM "WorkspaceMembership"
       `))
@@ -899,7 +899,7 @@ describe('Authorization RLS', () => {
         .toBe(false)
 
       const update = (actor: string, id: string, title: string) => asActor(actor, () => (
-        server.db.tx(async sql => sql<{ id: string }[]>`
+        server.db.tx(async tx => tx.sql<{ id: string }[]>`
           UPDATE "Workspace"
           SET "title" = ${title}
           WHERE "id" = ${id}
@@ -934,8 +934,8 @@ describe('Authorization RLS', () => {
         [{ id: workspaceA }],
         [],
       ])
-      await expect(asActor(bob, () => server.db.tx(async sql => {
-        await sql`
+      await expect(asActor(bob, () => server.db.tx(async tx => {
+        await tx.sql`
           SELECT 1
         `
         throw new Error('simulated request failure')
@@ -1122,8 +1122,8 @@ describe('Authorization RLS', () => {
         .sort((left, right) => left.id.localeCompare(right.id)))
       expect(await read(charlie)).toEqual([{ id: publicSection }])
 
-      const direct = (actor: string | null) => asActor(actor, () => server.db.tx(async sql => (
-        sql<{ id: string }[]>`
+      const direct = (actor: string | null) => asActor(actor, () => server.db.tx(async tx => (
+        tx.sql<{ id: string }[]>`
           SELECT "id"
           FROM "Section"
           ORDER BY "id"
@@ -1490,7 +1490,7 @@ describe('Authorization RLS', () => {
       expect(await read(charlie)).toEqual([])
       expect(await read(null)).toEqual([])
 
-      const direct = await asActor(bob, () => server.db.tx(async sql => sql<{ id: string }[]>`
+      const direct = await asActor(bob, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
         ORDER BY "id"
@@ -1620,7 +1620,7 @@ describe('Authorization RLS', () => {
       expect(await read(charlie)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
       expect(await read(null)).toEqual([])
 
-      const direct = await asActor(alice, () => server.db.tx(async sql => sql<{ id: string }[]>`
+      const direct = await asActor(alice, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
         ORDER BY "id"
@@ -1727,7 +1727,7 @@ describe('Authorization RLS', () => {
       }))
       expect(await read(alice)).toEqual([{ id: workspace, title: 'Workspace' }])
       expect(await read(bob)).toEqual([])
-      const direct = await asActor(bob, () => server.db.tx(async sql => sql<{ id: string }[]>`
+      const direct = await asActor(bob, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
       `))
@@ -1975,8 +1975,8 @@ describe('Authorization RLS', () => {
         fields: ['id', 'title'],
       }))).toEqual([])
 
-      const update = (actor: string, id: string) => asActor(actor, () => server.db.tx(async sql => (
-        sql<{ id: string }[]>`
+      const update = (actor: string, id: string) => asActor(actor, () => server.db.tx(async tx => (
+        tx.sql<{ id: string }[]>`
           UPDATE "Note"
           SET "title" = 'Updated'
           WHERE "id" = ${id}
@@ -1987,13 +1987,13 @@ describe('Authorization RLS', () => {
       expect(await update(bob, note)).toHaveLength(0)
 
       const create = (actor: string, owner: string, title: string) => asActor(actor, () => (
-        server.db.tx(async sql => {
+        server.db.tx(async tx => {
           const id = randomUUID()
-          await sql`
+          await tx.sql`
             INSERT INTO "Entity" ("id", "name", "entity")
             VALUES (${id}, ${title}, 'Note')
           `
-          await sql`
+          await tx.sql`
             INSERT INTO "Note" ("id", "owner.id", "title")
             VALUES (${id}, ${owner}, ${title})
           `
@@ -2017,14 +2017,14 @@ describe('Authorization RLS', () => {
       expect(await asActor(bob, () => authorization.can('update', 'Note', { id: note }))).toBe(false)
       expect(await asActor(alice, () => authorization.can('update', 'Note', { id: note }))).toBe(true)
 
-      const remove = (actor: string) => asActor(actor, () => server.db.tx(async sql => {
-        const removed = await sql<{ id: string }[]>`
+      const remove = (actor: string) => asActor(actor, () => server.db.tx(async tx => {
+        const removed = await tx.sql<{ id: string }[]>`
           DELETE FROM "Note"
           WHERE "id" = ${note}
           RETURNING "id"
         `
         if (removed.length > 0) {
-          await sql`
+          await tx.sql`
             DELETE FROM "Entity"
             WHERE "id" = ${note}
           `
@@ -2114,7 +2114,7 @@ describe('Authorization RLS', () => {
         .toBe(false)
       expect(await asActor(null, () => authorization.can('read', 'Workspace', { id: workspace })))
         .toBe(false)
-      expect(await asActor(charlie, () => server.db.tx(async sql => sql<{ id: string }[]>`
+      expect(await asActor(charlie, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
       `))).toEqual([])

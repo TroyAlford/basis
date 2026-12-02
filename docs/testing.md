@@ -113,7 +113,7 @@ const rows = await database.sql.unsafe(compiled.sql, compiled.values)
 
 ## Consumer database fixtures
 
-`withDatabase` is the only consumer database fixture exported by `basis/testing`. It acquires the single run-scoped PostgreSQL fixture — the same lifecycle model as `useApplication` — and runs one test transaction that always rolls back. Use it for ordinary data tests, custom Graphs, actor-scoped RLS, owner-run setup, savepoints, and expected failures. The public options are `graph` and `setup`; committed writes, owner-proof selection, fresh schemas, and internal entity definitions are not part of the consumer type and cannot be selected through `withDatabase`. Owner setup runs inside the same rollback transaction, and the public callback context does not expose privileged owner switching.
+`withDatabase` is the only consumer database fixture exported by `basis/testing`. It acquires the single run-scoped PostgreSQL fixture — the same lifecycle model as `useApplication` — and runs one test transaction that always rolls back. Use it for ordinary data tests, custom Graphs, actor-scoped RLS, explicit `asOwner()` elevation, owner-run setup, savepoints, and expected failures. The public options are `graph`, `actor`, and `setup`; committed writes, fresh schemas, and internal entity definitions are not part of the consumer type.
 
 ```ts
 import { Graph } from 'basis/server'
@@ -127,7 +127,7 @@ const graph = new Graph({
 })
 const noteId = '00000000-0000-4000-8000-000000000001'
 
-await withDatabase('consumer-note', null, async database => {
+await withDatabase('consumer-note', async database => {
   expect(await database.query('ConsumerNote', { fields: ['id', 'label'] }))
     .toEqual([{ id: noteId, label: 'Example' }])
 }, {
@@ -145,9 +145,27 @@ await withDatabase('consumer-note', null, async database => {
 })
 ```
 
-A custom Graph is installed once per exact Graph identity in a cached disposable schema with its RLS policies and grants. The owner-run `setup` callback executes before the fixed Basis restricted role is selected, so it can seed canonical users, Workspaces, and membership rows without weakening the policies. The callback then runs as the selected actor. `database.tx` uses savepoints and returns the same callback result as `Database.tx`. It resolves the complete callback result, including an array of promises, before transaction-final validation and savepoint release; every returned operation settles even when one rejects, the original rejection is preserved, expected failures roll back to the savepoint, and the outer test transaction always rolls back.
+A custom Graph is installed once per exact Graph identity in a cached disposable schema with its RLS policies and grants. The owner-run `setup` callback executes before the fixed Basis restricted role is selected, so it can seed canonical users, Workspaces, and membership rows without weakening the policies. The callback then runs as the selected actor. `database.tx(async tx => ...)` runs nested savepoint work with Graph operations on `tx` and explicit SQL on `tx.sql`; it returns the callback result after transaction-final validation, and expected failures roll back to the savepoint. The outer test transaction always rolls back.
 
 Do not create a second database, schema, container, or committed-write path. Basis's own lifecycle and recovery proofs may use internal primitives, but those are not part of the consumer surface.
+
+## Database-backed servers
+
+`withServer(label, factory, work, options?)` runs a real server against the same shared fixture transaction. `factory` is a stable module-level function returning an unstarted `Server`; one running server is reused per factory for the run, while each test receives the scoped database, a real `request` dispatcher, and the shared `visit` browser helper. The server's routes, identity resolution, context loader, authorization checks, and database operations all use the same per-test rollback scope. Server tests on one factory are serialized so a request cannot attach to another test's scope.
+
+```ts
+import { withServer } from 'basis/testing'
+
+const application = () => new Server().graph(graph)
+
+await withServer('notes-api', application, async ({ request, db }) => {
+  await db.create('ConsumerNote', { label: 'request' })
+  const response = await request('/api/notes')
+  expect(await response.json()).toHaveLength(1)
+}, { graph })
+```
+
+Do not start a second server lifecycle per test for database-backed journeys. The existing `useApplication` subprocess remains for process, build, HMR, and non-database browser proofs.
 
 ## Database isolation
 

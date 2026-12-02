@@ -225,15 +225,15 @@ async function failure(work: () => Promise<unknown>): Promise<MutationError> {
 describe('Graph relationship and collection mutations', () => {
   test('supports named relationship create, edit, upsert, delete, and composite identity', async () => {
     await withDatabase('relationship-mutations', null, async database => {
-      await database.tx(async sql => {
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
-        const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
-        const grace = await sql.create('User', { email: 'grace@example.com', name: 'Grace' })
+      await database.tx(async tx => {
+        const project = await tx.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const ada = await tx.create('User', { email: 'ada@example.com', name: 'Ada' })
+        const grace = await tx.create('User', { email: 'grace@example.com', name: 'Grace' })
         const projectId = identify(project)
         const adaId = identify(ada)
         const graceId = identify(grace)
 
-        const membership = await sql.create('Membership', {
+        const membership = await tx.create('Membership', {
           project: projectId,
           role: 'owner',
           user: adaId,
@@ -245,16 +245,16 @@ describe('Graph relationship and collection mutations', () => {
           record: { project: projectId, role: 'admin', user: adaId },
         })
 
-        const duplicate = await failure(() => sql.create('Membership', {
+        const duplicate = await failure(() => tx.create('Membership', {
           project: projectId,
           role: 'owner',
           user: adaId,
         }))
         expect(duplicate.code).toBe('constraint')
 
-        expect(await sql.delete('Membership', { user: graceId })).toEqual({ deleted: 0 })
+        expect(await tx.delete('Membership', { user: graceId })).toEqual({ deleted: 0 })
 
-        const created = await sql.upsert(
+        const created = await tx.upsert(
           'Membership',
           { user: graceId },
           { project, role: 'editor', user: grace },
@@ -264,7 +264,7 @@ describe('Graph relationship and collection mutations', () => {
           edited: 0,
           record: { project: projectId, role: 'editor', user: graceId },
         })
-        expect(await sql.upsert(
+        expect(await tx.upsert(
           'Membership',
           { user: graceId },
           { role: 'viewer' },
@@ -274,7 +274,7 @@ describe('Graph relationship and collection mutations', () => {
           record: { project: projectId, role: 'viewer', user: graceId },
         })
 
-        const projected = await sql.query<{
+        const projected = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.project', 'memberships.role', 'memberships.user'],
@@ -289,14 +289,14 @@ describe('Graph relationship and collection mutations', () => {
             { project: projectId, role: 'viewer', user: graceId },
           ].sort((left, right) => left.user.localeCompare(right.user)))
 
-        expect(await sql.delete('Membership', { user: graceId })).toEqual({ deleted: 1 })
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+        expect(await tx.delete('Membership', { user: graceId })).toEqual({ deleted: 1 })
+        expect(await tx.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.user'],
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 1, $total: 1 } }])
 
-        const otherProject = await sql.create('Project', { name: 'Other', title: 'Other' })
-        const moving = await sql.create('Membership', {
+        const otherProject = await tx.create('Project', { name: 'Other', title: 'Other' })
+        const moving = await tx.create('Membership', {
           project: projectId,
           role: 'member',
           user: grace,
@@ -312,11 +312,11 @@ describe('Graph relationship and collection mutations', () => {
   test('creates, associates, edits, removes, and clears reference-backed collections', async () => {
     await withDatabase('reference-collection-mutations', null, async database => {
       let expired: MutationRecord | undefined
-      await database.tx(async sql => {
-        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
-        const other = await sql.create('Parent', { name: 'Other', title: 'Other' }) as NavigableRecord
+      await database.tx(async tx => {
+        const parent = await tx.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
+        const other = await tx.create('Parent', { name: 'Other', title: 'Other' }) as NavigableRecord
         const parentId = identify(parent)
-        expect(await sql.edit('Parent', { id: parentId }, { parent: other.id }))
+        expect(await tx.edit('Parent', { id: parentId }, { parent: other.id }))
           .toMatchObject({ edited: 1, record: { parent: { id: other.id } } })
 
         const created = await parent.children.add({ name: 'First', title: 'First' })
@@ -327,7 +327,7 @@ describe('Graph relationship and collection mutations', () => {
         })
         const firstId = identify(created.items[0] as { readonly id?: string })
 
-        const existing = await sql.create('Child', { name: 'Second', title: 'Second' })
+        const existing = await tx.create('Child', { name: 'Second', title: 'Second' })
         const existingId = identify(existing)
         expect(await parent.children.add(existing)).toMatchObject({
           $matched: 1,
@@ -351,7 +351,7 @@ describe('Graph relationship and collection mutations', () => {
             $total: 4,
             items: [{ id: firstId, title: 'Edited' }],
           })
-        expect(await sql.query<{ readonly title: string }>('Child', {
+        expect(await tx.query<{ readonly title: string }>('Child', {
           fields: ['title'],
           where: { id: otherChildId },
         })).toEqual([{ title: 'Shared' }])
@@ -359,7 +359,7 @@ describe('Graph relationship and collection mutations', () => {
         const removed = await parent.children.remove({ id: existingId })
         expect(removed).toMatchObject({ $matched: 1, $total: 3 })
         expect(removed.items[0]).toMatchObject({ id: existingId, title: 'Second' })
-        expect(await sql.query('Child', { fields: ['id'], where: { id: existingId } }))
+        expect(await tx.query('Child', { fields: ['id'], where: { id: existingId } }))
           .toEqual([{ id: existingId }])
 
         const cleared = await parent.children.clear()
@@ -372,13 +372,13 @@ describe('Graph relationship and collection mutations', () => {
             { parent: parentId, title: 'Fourth' },
             { parent: parentId, title: 'Third' },
           ])
-        expect(await sql.query<{ readonly parent: unknown }>('Child', {
+        expect(await tx.query<{ readonly parent: unknown }>('Child', {
           fields: ['parent'],
           where: { id: firstId },
         })).toEqual([{ parent: null }])
-        expect(await sql.query('Child', { fields: ['id'], where: { id: otherChildId } }))
+        expect(await tx.query('Child', { fields: ['id'], where: { id: otherChildId } }))
           .toEqual([{ id: otherChildId }])
-        expired = await sql.create('Parent', { name: 'Expired', title: 'Expired' })
+        expired = await tx.create('Parent', { name: 'Expired', title: 'Expired' })
       })
       if (!expired) throw new Error('Expired parent was not created')
       await expect((expired as NavigableRecord).children.add({ name: 'Late', title: 'Late' }))
@@ -388,13 +388,13 @@ describe('Graph relationship and collection mutations', () => {
 
   test('creates, associates, edits, removes, and clears relationship-backed collections', async () => {
     await withDatabase('relationship-collection-mutations', null, async database => {
-      await database.tx(async sql => {
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+      await database.tx(async tx => {
+        const project = await tx.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const projectId = identify(project)
-        const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
-        const grace = await sql.create('User', { email: 'grace@example.com', name: 'Grace' })
-        const linus = await sql.create('User', { email: 'linus@example.com', name: 'Linus' })
-        const maya = await sql.create('User', { email: 'maya@example.com', name: 'Maya' })
+        const ada = await tx.create('User', { email: 'ada@example.com', name: 'Ada' })
+        const grace = await tx.create('User', { email: 'grace@example.com', name: 'Grace' })
+        const linus = await tx.create('User', { email: 'linus@example.com', name: 'Linus' })
+        const maya = await tx.create('User', { email: 'maya@example.com', name: 'Maya' })
         const adaId = identify(ada)
         const graceId = identify(grace)
         const linusId = identify(linus)
@@ -427,12 +427,12 @@ describe('Graph relationship and collection mutations', () => {
           $total: 2,
           items: [{ project: projectId, role: 'editor', user: linusId }],
         })
-        expect(await sql.query('User', { fields: ['id'], where: { id: linusId } }))
+        expect(await tx.query('User', { fields: ['id'], where: { id: linusId } }))
           .toEqual([{ id: linusId }])
         await project.members.add({ role: 'restored', user: linusId })
         await expect(removed.items[0]?.edit({ role: 'hacked' }))
           .rejects.toThrow(/can no longer be mutated/u)
-        const [restored] = await sql.query<{
+        const [restored] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
@@ -446,7 +446,7 @@ describe('Graph relationship and collection mutations', () => {
             { role: 'viewer', user: graceId },
             { role: 'restored', user: linusId },
           ].sort((left, right) => left.user.localeCompare(right.user)))
-        await sql.delete('Membership', { user: linusId })
+        await tx.delete('Membership', { user: linusId })
 
         const duplicate = await failure(() => project.members.add(
           { role: 'restored', user: linusId },
@@ -460,7 +460,7 @@ describe('Graph relationship and collection mutations', () => {
         }))
         expect(unknownField).toMatchObject({ code: 'validation' })
         expect(unknownField.message).toContain('Unknown field "surprise"')
-        const [persisted] = await sql.query<{
+        const [persisted] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
@@ -497,7 +497,7 @@ describe('Graph relationship and collection mutations', () => {
           items: [{ project: projectId, role: 'reviewer', user: linusId }],
         })
 
-        const locked = await sql.create('Membership', {
+        const locked = await tx.create('Membership', {
           project: projectId,
           role: 'locked',
           user: linusId,
@@ -506,7 +506,7 @@ describe('Graph relationship and collection mutations', () => {
           $matched: 0,
           $total: 3,
         })
-        const [lockedPopulation] = await sql.query<{
+        const [lockedPopulation] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships{$limit:null}'],
@@ -540,12 +540,12 @@ describe('Graph relationship and collection mutations', () => {
             { role: 'locked', user: linusId },
             { role: 'member', user: mayaId },
           ].sort((left, right) => left.user.localeCompare(right.user)))
-        expect((await sql.query<{ readonly id: string }>('User', {
+        expect((await tx.query<{ readonly id: string }>('User', {
           fields: ['id'],
           limit: null,
           orderBy: 'email',
         })).map(user => user.id)).toEqual([adaId, graceId, linusId, mayaId])
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+        expect(await tx.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.user'],
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 0, $total: 0 } }])
@@ -555,16 +555,16 @@ describe('Graph relationship and collection mutations', () => {
 
   test('associates and removes existing records through polymorphic collections', async () => {
     await withDatabase('polymorphic-collection-mutations', null, async database => {
-      await database.tx(async sql => {
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
-        const image = await sql.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
+      await database.tx(async tx => {
+        const project = await tx.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
+        const image = await tx.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
         const nested = await failure(() => project.assets.add({
           name: 'Nested',
           title: 'Nested',
           url: 'nested.png',
         }))
         expect(nested).toMatchObject({ code: 'validation' })
-        expect(await sql.query('Asset', { fields: ['id'], limit: null })).toEqual([{ id: image.id }])
+        expect(await tx.query('Asset', { fields: ['id'], limit: null })).toEqual([{ id: image.id }])
         expect(await project.assets.add(image)).toMatchObject({
           $matched: 1,
           $total: 1,
@@ -575,7 +575,7 @@ describe('Graph relationship and collection mutations', () => {
           $total: 0,
           items: [{ asset: image.id, project: project.id }],
         })
-        expect(await sql.query('ImageAsset', { fields: ['id'], where: { id: image.id } }))
+        expect(await tx.query('ImageAsset', { fields: ['id'], where: { id: image.id } }))
           .toEqual([{ id: image.id }])
       })
     }, { graph })
@@ -583,22 +583,22 @@ describe('Graph relationship and collection mutations', () => {
 
   test('applies endpoint predicates to the scoped relationship population', async () => {
     await withDatabase('relationship-endpoint-predicates', null, async database => {
-      await database.tx(async sql => {
-        const primary = await sql.create('Project', { name: 'Primary', title: 'Primary' }) as NavigableRecord
-        const control = await sql.create('Project', { name: 'Control', title: 'Control' })
-        const ada = await sql.create('User', {
+      await database.tx(async tx => {
+        const primary = await tx.create('Project', { name: 'Primary', title: 'Primary' }) as NavigableRecord
+        const control = await tx.create('Project', { name: 'Control', title: 'Control' })
+        const ada = await tx.create('User', {
           email: 'ada@example.com',
           manager: null,
           name: 'Ada',
           nickname: 'Ada',
         })
-        const grace = await sql.create('User', {
+        const grace = await tx.create('User', {
           email: 'grace@example.com',
           manager: ada,
           name: 'Grace',
           nickname: null,
         })
-        const linus = await sql.create('User', {
+        const linus = await tx.create('User', {
           email: 'linus@example.com',
           manager: grace,
           name: 'Linus',
@@ -606,7 +606,7 @@ describe('Graph relationship and collection mutations', () => {
         })
         const primaryId = identify(primary)
         const controlId = identify(control)
-        await sql.create('Membership', [
+        await tx.create('Membership', [
           { project: primaryId, role: 'member', user: ada.id },
           { project: primaryId, role: 'member', user: grace.id },
           { project: primaryId, role: 'member', user: linus.id },
@@ -678,7 +678,7 @@ describe('Graph relationship and collection mutations', () => {
           })
           expect(membershipItems(edited.items)).toEqual(membershipItems(predicate.expected))
         }
-        expect(await sql.upsert('Membership', {
+        expect(await tx.upsert('Membership', {
           filters: [
             { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
             {
@@ -694,7 +694,7 @@ describe('Graph relationship and collection mutations', () => {
           record: { project: primaryId, role: 'owner', user: linus.id },
         })
 
-        const [storedPrimary] = await sql.query<{
+        const [storedPrimary] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
@@ -705,7 +705,7 @@ describe('Graph relationship and collection mutations', () => {
           { role: 'nullable', user: grace.id },
           { role: 'owner', user: linus.id },
         ].sort((left, right) => left.user.localeCompare(right.user)))
-        expect(await sql.delete('Membership', {
+        expect(await tx.delete('Membership', {
           filters: [
             { field: 'project', operator: Operator.Comparison.Equal, value: primaryId },
             {
@@ -716,7 +716,7 @@ describe('Graph relationship and collection mutations', () => {
           ],
           operator: Operator.Logical.And,
         })).toEqual({ deleted: 2 })
-        const [remainingPrimary] = await sql.query<{
+        const [remainingPrimary] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
@@ -724,7 +724,7 @@ describe('Graph relationship and collection mutations', () => {
         })
         expect(membershipItems(remainingPrimary?.memberships.items ?? []))
           .toEqual([{ role: 'admin', user: ada.id }])
-        const [remainingControl] = await sql.query<{
+        const [remainingControl] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],
@@ -743,10 +743,10 @@ describe('Graph relationship and collection mutations', () => {
     await withDatabase('collection-validation-lifecycle', null, async database => {
       let projectId = ''
       let adaId = ''
-      await database.tx(async sql => {
-        const project = await sql.create('Project', { name: 'Project', title: 'Project' })
+      await database.tx(async tx => {
+        const project = await tx.create('Project', { name: 'Project', title: 'Project' })
         projectId = identify(project)
-        const ada = await sql.create('User', { email: 'ada@example.com', name: 'Ada' })
+        const ada = await tx.create('User', { email: 'ada@example.com', name: 'Ada' })
         adaId = identify(ada)
       })
 
@@ -778,35 +778,35 @@ describe('Graph relationship and collection mutations', () => {
     const editor = restrictedGraph.role('editor')
     if (!editor) throw new Error('Editor role was not loaded')
     await withDatabase('collection-authorization', actor, async database => {
-      await database.tx(async sql => {
-        const project = await sql.create('Project', {
+      await database.tx(async tx => {
+        const project = await tx.create('Project', {
           name: 'Project',
           title: 'Project',
         }) as NavigableRecord
         const projectId = identify(project)
-        const removableA = await sql.create('User', { email: 'a@example.com', name: 'A' })
-        const fixed = await sql.create('User', { email: 'fixed@example.com', name: 'Fixed' })
-        const removableB = await sql.create('User', { email: 'b@example.com', name: 'B' })
+        const removableA = await tx.create('User', { email: 'a@example.com', name: 'A' })
+        const fixed = await tx.create('User', { email: 'fixed@example.com', name: 'Fixed' })
+        const removableB = await tx.create('User', { email: 'b@example.com', name: 'B' })
         await project.members.add(
           { role: 'removable', user: identify(removableA) },
           { role: 'fixed', user: identify(fixed) },
           { role: 'removable', user: identify(removableB) },
         )
-        expect(await sql.delete('Membership', {
+        expect(await tx.delete('Membership', {
           field: 'user.email',
           operator: Operator.Comparison.Equal,
           value: 'hidden@example.com',
         })).toEqual({ deleted: 0 })
-        expect(await sql.delete('Membership', {
+        expect(await tx.delete('Membership', {
           field: 'user.email',
           operator: Operator.Comparison.Equal,
           value: 'fixed@example.com',
         })).toEqual({ deleted: 0 })
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+        expect(await tx.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.user'],
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 3, $total: 3 } }])
-        expect(await sql.delete('Membership', {
+        expect(await tx.delete('Membership', {
           field: 'user.email',
           operator: Operator.Comparison.Equal,
           value: 'a@example.com',
@@ -815,7 +815,7 @@ describe('Graph relationship and collection mutations', () => {
         const cleared = await project.members.clear()
         expect(cleared).toMatchObject({ $matched: 1, $total: 1 })
         expect(cleared.items).toMatchObject([{ role: 'removable' }])
-        expect(await sql.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
+        expect(await tx.query<{ readonly memberships: Envelope<MembershipItem> }>('Project', {
           fields: ['memberships.role'],
           where: { id: projectId },
         })).toMatchObject([{
@@ -825,7 +825,7 @@ describe('Graph relationship and collection mutations', () => {
             items: [{ role: 'fixed' }],
           },
         }])
-        const [remainingHidden] = await sql<{ readonly count: number }[]>`
+        const [remainingHidden] = await tx.sql<{ readonly count: number }[]>`
           SELECT COUNT(*)::INT AS count
           FROM "Membership"
           WHERE "user.id" = ${hidden}
@@ -866,29 +866,29 @@ describe('Graph relationship and collection mutations', () => {
 
   test('rewrites multi-row composite identities without disturbing unaffected relationships', async () => {
     await withDatabase('relationship-composite-rewrite', null, async database => {
-      await database.tx(async sql => {
-        const source = await sql.create('Project', { name: 'Source', title: 'Source' })
-        const target = await sql.create('Project', { name: 'Target', title: 'Target' })
+      await database.tx(async tx => {
+        const source = await tx.create('Project', { name: 'Source', title: 'Source' })
+        const target = await tx.create('Project', { name: 'Target', title: 'Target' })
         const users = [
-          await sql.create('User', { email: 'rewrite-a@example.com', name: 'Rewrite A' }),
-          await sql.create('User', { email: 'rewrite-b@example.com', name: 'Rewrite B' }),
-          await sql.create('User', { email: 'rewrite-c@example.com', name: 'Rewrite C' }),
+          await tx.create('User', { email: 'rewrite-a@example.com', name: 'Rewrite A' }),
+          await tx.create('User', { email: 'rewrite-b@example.com', name: 'Rewrite B' }),
+          await tx.create('User', { email: 'rewrite-c@example.com', name: 'Rewrite C' }),
         ]
         const sourceId = identify(source)
         const targetId = identify(target)
-        expect(await sql.create('Membership', [
+        expect(await tx.create('Membership', [
           { project: sourceId, role: 'member', user: users[0] },
           { project: sourceId, role: 'member', user: users[1] },
           { project: targetId, role: 'member', user: users[2] },
         ])).toEqual({ created: 3 })
 
-        expect(await sql.edit(
+        expect(await tx.edit(
           'Membership',
           { project: sourceId },
           { project: targetId, role: 'moved' },
         )).toMatchObject({ edited: 2 })
 
-        expect(await sql.edit(
+        expect(await tx.edit(
           'Membership',
           {
             filters: [
@@ -900,7 +900,7 @@ describe('Graph relationship and collection mutations', () => {
           { role: 'final' },
         )).toMatchObject({ edited: 2 })
 
-        const persisted = await sql.query<{
+        const persisted = await tx.query<{
           readonly id: string,
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
@@ -936,8 +936,8 @@ describe('Graph relationship and collection mutations', () => {
       expect(await database.edit('Membership', { project: projectId }, { role: 'viewer' }))
         .toEqual({ edited: 0 })
 
-      await database.tx(async sql => {
-        const edited = await sql.edit('Project', { id: projectId }, { title: 'Unauthorized' })
+      await database.tx(async tx => {
+        const edited = await tx.edit('Project', { id: projectId }, { title: 'Unauthorized' })
         const memberships = (edited.record as NavigableRecord | undefined)?.memberships
         if (memberships === undefined) throw new Error('Project record lost its memberships')
         expect(await memberships.edit({}, { role: 'viewer' })).toMatchObject({
@@ -979,22 +979,22 @@ describe('Graph relationship and collection mutations', () => {
 
   test('rolls back the complete operation when an authorized row fails to write', async () => {
     await withDatabase('relationship-partial-write', null, async database => {
-      await database.tx(async sql => {
-        const project = await sql.create('Project', { name: 'Partial', title: 'Partial' })
-        const keep = await sql.create('User', { email: 'keep@example.com', name: 'Keep' })
-        const skip = await sql.create('User', { email: 'skip@example.com', name: 'Skip' })
-        await sql.create('Membership', [
+      await database.tx(async tx => {
+        const project = await tx.create('Project', { name: 'Partial', title: 'Partial' })
+        const keep = await tx.create('User', { email: 'keep@example.com', name: 'Keep' })
+        const skip = await tx.create('User', { email: 'skip@example.com', name: 'Skip' })
+        await tx.create('Membership', [
           { project: project.id, role: 'keep', user: keep.id },
           { project: project.id, role: 'skip', user: skip.id },
         ])
-        const failed = await failure(() => sql.edit(
+        const failed = await failure(() => tx.edit(
           'Membership',
           { project: project.id },
           { role: 'viewer' },
         ))
         expect(failed.code).toBe('authorization')
         expect(failed.message).toContain('not authorized for update')
-        const [row] = await sql.query<{
+        const [row] = await tx.query<{
           readonly memberships: Envelope<MembershipItem>,
         }>('Project', {
           fields: ['memberships.role', 'memberships.user'],

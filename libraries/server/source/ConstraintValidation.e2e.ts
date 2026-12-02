@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { fixtureRows, withDatabase } from '../testing/DatabaseFixture'
-import type { DatabaseTransaction } from './Database'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
 
@@ -50,9 +49,9 @@ describe('Graph validation constraints', () => {
         title: 'Invalid',
       })).rejects.toThrow('consistentRevisionOwner')
 
-      await expect(database.tx(async sql => {
-        await sql.create('Owner', { label: 'Rolled back', name: 'Rolled back' })
-        await sql.create('Document', {
+      await expect(database.tx(async tx => {
+        await tx.create('Owner', { label: 'Rolled back', name: 'Rolled back' })
+        await tx.create('Document', {
           flag: true,
           name: 'Final invalid',
           note: 'note',
@@ -67,8 +66,8 @@ describe('Graph validation constraints', () => {
 
   test('allows intermediate repair and skips subjects deleted before commit', async () => {
     await withDatabase('validation-repair', null, async database => {
-      await database.tx(async sql => {
-        const document = await sql.create('Document', {
+      await database.tx(async tx => {
+        const document = await tx.create('Document', {
           flag: true,
           name: 'Repaired',
           note: 'note',
@@ -77,10 +76,10 @@ describe('Graph validation constraints', () => {
           status: 'ok',
           title: 'Repaired',
         })
-        await sql.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
+        await tx.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
       })
-      await database.tx(async sql => {
-        const document = await sql.create('Document', {
+      await database.tx(async tx => {
+        const document = await tx.create('Document', {
           flag: true,
           name: 'Deleted',
           note: 'note',
@@ -89,7 +88,7 @@ describe('Graph validation constraints', () => {
           status: 'ok',
           title: 'Deleted',
         })
-        await sql.delete('Document', { id: identify(document) })
+        await tx.delete('Document', { id: identify(document) })
       })
     })
   })
@@ -137,8 +136,8 @@ describe('Graph validation constraints', () => {
   test('accepts valid self-revocation and rejects invalid self-revocation', async () => {
     const guard = rows.guardedWorkspace
     await withDatabase('validation-self-valid', rows.alice, async database => {
-      await database.tx(async sql => {
-        await sql.edit('GuardedWorkspace', { id: guard }, { title: 'Valid edit' })
+      await database.tx(async tx => {
+        await tx.edit('GuardedWorkspace', { id: guard }, { title: 'Valid edit' })
         await database.sql`
           DELETE FROM "GuardedMembership"
           WHERE "workspace.id" = ${guard}
@@ -146,8 +145,8 @@ describe('Graph validation constraints', () => {
       })
     })
     await withDatabase('validation-self-invalid', rows.alice, async database => {
-      await expect(database.tx(async sql => {
-        await sql.edit('GuardedWorkspace', { id: guard }, { flag: false })
+      await expect(database.tx(async tx => {
+        await tx.edit('GuardedWorkspace', { id: guard }, { flag: false })
         await database.sql`
           DELETE FROM "GuardedMembership"
           WHERE "workspace.id" = ${guard}
@@ -159,9 +158,9 @@ describe('Graph validation constraints', () => {
   test('keeps validation armed when an attempted delete removes no rows', async () => {
     await withDatabase('validation-denied-delete', rows.alice, async database => {
       let deleted = -1
-      const failure = await database.tx(async sql => {
-        await sql.edit('GuardedWorkspace', { id: rows.guardedWorkspace }, { flag: false })
-        deleted = (await sql.delete('GuardedWorkspace', { id: rows.guardedWorkspace })).deleted
+      const failure = await database.tx(async tx => {
+        await tx.edit('GuardedWorkspace', { id: rows.guardedWorkspace }, { flag: false })
+        deleted = (await tx.delete('GuardedWorkspace', { id: rows.guardedWorkspace })).deleted
       }).catch((error: unknown) => error)
       expect(deleted).toBe(0)
       expect(failure).toBeInstanceOf(MutationError)
@@ -185,20 +184,14 @@ describe('Graph validation constraints', () => {
 
   test('restores Graph write tracking when a savepoint rolls back', async () => {
     await expect(withDatabase('validation-savepoint-invalid', null, async database => {
-      const savepoint = database.sql.savepoint as unknown as <T>(
-        work: (sql: DatabaseTransaction) => T | Promise<T>,
-      ) => Promise<T>
       await database.edit('Document', { id: rows.validDocument }, { flag: false })
-      await savepoint(async sql => {
-        await sql.delete('Document', { id: rows.validDocument })
+      await database.tx(async tx => {
+        await tx.delete('Document', { id: rows.validDocument })
         throw new Error('roll back only the delete')
       }).catch(() => undefined)
     })).rejects.toThrow('documentFlag')
 
     await withDatabase('validation-savepoint-valid', null, async database => {
-      const savepoint = database.sql.savepoint as unknown as <T>(
-        work: (sql: DatabaseTransaction) => T | Promise<T>,
-      ) => Promise<T>
       const document = identify(await database.create('Document', {
         flag: true,
         name: `Savepoint valid ${randomUUID()}`,
@@ -208,8 +201,8 @@ describe('Graph validation constraints', () => {
         status: 'ok',
         title: 'Savepoint valid',
       }))
-      await savepoint(async sql => {
-        await sql.create('Document', {
+      await database.tx(async tx => {
+        await tx.create('Document', {
           flag: true,
           name: `Savepoint invalid ${randomUUID()}`,
           note: 'note',
@@ -231,22 +224,16 @@ describe('Graph validation constraints', () => {
     })
   })
 
-  test('exposes rollback, savepoint, and test transaction extensions', async () => {
+  test('exposes savepoint results and rejection', async () => {
     await withDatabase('validation-transaction-controls', null, async database => {
-      const savepoint = database.sql.savepoint as unknown as <T>(
-        work: (sql: DatabaseTransaction) => T | Promise<T>,
-      ) => Promise<T>
-      expect(await savepoint(async sql => {
-        await sql.create('Owner', { label: 'Savepoint', name: 'Savepoint' })
+      expect(await database.tx(async tx => {
+        await tx.create('Owner', { label: 'Savepoint', name: 'Savepoint' })
         return 'savepoint'
       })).toBe('savepoint')
-      await expect(savepoint(async () => {
+      await expect(database.tx(async tx => {
+        void tx
         throw new Error('savepoint rollback')
       })).rejects.toThrow('savepoint rollback')
-      expect(await database.sql.test(async sql => {
-        await sql.create('Owner', { label: 'Test', name: 'Test' })
-        return 'test'
-      })).toBe('test')
     })
   })
 })

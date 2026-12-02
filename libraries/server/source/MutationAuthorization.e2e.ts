@@ -517,8 +517,8 @@ describe('Graph mutation authorization', () => {
       expect(projects).toHaveLength(2)
       const [memberProject, otherProject] = projects
       if (!memberProject || !otherProject) throw new Error('Projects were not created')
-      await asActor(administrator, () => server.db.tx(async sql => {
-        await sql`
+      await asActor(administrator, () => server.db.tx(async tx => {
+        await tx.sql`
           INSERT INTO "WorkspaceMembership" ("workspace.id", "user.id", "role")
           VALUES (${memberProject.id}, ${worker}, ${MembershipRole.Owner})
         `
@@ -618,13 +618,13 @@ describe('Graph mutation authorization', () => {
         FROM "Article"
         WHERE "id" = ${id}
       `)
-      const caught = await asActor(worker, () => database.tx(async sql => {
-        const error = await sql.edit(
+      const caught = await asActor(worker, () => database.tx(async tx => {
+        const error = await tx.edit(
           'Article',
           compare('id', Operator.Comparison.Equal, id),
           { name: 'Caught failure' },
         ).catch((failure: unknown) => failure)
-        const rows = await sql<{ ctid: string, name: string }[]>`
+        const rows = await tx.sql<{ ctid: string, name: string }[]>`
           SELECT "article".ctid::TEXT AS ctid, "root"."name"
           FROM "Entity" "root"
           JOIN "Article" "article" ON "article"."id" = "root"."id"

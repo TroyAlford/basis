@@ -95,16 +95,16 @@ describe('Server database lifecycle', () => {
   })
 
   durableTest('commits and rolls back through pooled Bun transactions', async database => {
-    await database.tx(async sql => {
-      await sql`
+    await database.tx(async tx => {
+      await tx.sql`
         CREATE TABLE tx_probe (
           value TEXT
         )
       `
     })
 
-    const result = await database.tx(async sql => {
-      await sql`
+    const result = await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO tx_probe
         VALUES ('committed')
       `
@@ -113,8 +113,8 @@ describe('Server database lifecycle', () => {
     expect(result).toBe('callback-result')
 
     const count = async (): Promise<number | undefined> => (
-      await database.tx(async sql => {
-        const rows = await sql<{ count: number }[]>`
+      await database.tx(async tx => {
+        const rows = await tx.sql<{ count: number }[]>`
           SELECT COUNT(*)::INT AS count
           FROM tx_probe
         `
@@ -123,8 +123,8 @@ describe('Server database lifecycle', () => {
     )
     expect(await count()).toBe(1)
 
-    await expect(database.tx(async sql => {
-      await sql`
+    await expect(database.tx(async tx => {
+      await tx.sql`
         INSERT INTO tx_probe
         VALUES ('thrown')
       `
@@ -132,12 +132,12 @@ describe('Server database lifecycle', () => {
     })).rejects.toThrow('rollback')
     expect(await count()).toBe(1)
 
-    await expect(database.tx(async sql => {
-      await sql`
+    await expect(database.tx(async tx => {
+      await tx.sql`
         INSERT INTO tx_probe
         VALUES ('failed')
       `
-      await sql`
+      await tx.sql`
         SELECT *
         FROM basis_missing_tx_relation
       `
@@ -242,14 +242,14 @@ describe('Server database lifecycle', () => {
   fixtureTest('enforces Entity and User reference eligibility', async database => {
     const userId = randomUUID()
     const novelId = '123'
-    await database.tx(async sql => {
-      await sql`
+    await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES
           (${userId}, ${'User'}, ${'SystemUser'}),
           (${novelId}, ${'Novel'}, ${'Novel'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "SystemUser" ("id", "label", "email", "permissions", "favorite.id")
         VALUES (
           ${userId},
@@ -259,32 +259,32 @@ describe('Server database lifecycle', () => {
           ${novelId}
         )
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Book" ("id", "title")
         VALUES (${novelId}, ${'Book'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Novel" ("id", "genre")
         VALUES (${novelId}, ${'Genre'})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     })
 
-    expect(await database.tx(async sql => sql<{ email: string }[]>`
+    expect(await database.tx(async tx => tx.sql<{ email: string }[]>`
       SELECT "email"
       FROM "SystemUser"
       WHERE "id" = ${userId}
     `)).toEqual([{ email: 'user@example.test' }])
 
     const invalidId = randomUUID()
-    const invalid = await database.tx(async sql => {
-      await sql`
+    const invalid = await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${invalidId}, ${'Invalid user'}, ${'SystemUser'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "SystemUser" ("id", "label", "email", "permissions", "manager.id")
         VALUES (
           ${invalidId},
@@ -294,7 +294,7 @@ describe('Server database lifecycle', () => {
           ${randomUUID()}
         )
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     }).catch((error: unknown) => error)
@@ -339,12 +339,12 @@ describe('Server database lifecycle', () => {
         },
       ],
     }))
-    await database.tx(async sql => installSchema(sql, entities))
+    await database.tx(async tx => installSchema(tx.sql, entities))
     const systemUserId = randomUUID()
     const clientOwnerId = randomUUID()
     const clientManagerId = randomUUID()
-    await database.tx(async sql => {
-      await sql`
+    await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES
           (${systemUserId}, ${'System User'}, ${'SystemUser'}),
@@ -355,24 +355,24 @@ describe('Server database lifecycle', () => {
           (${'1003'}, ${'Article Three'}, ${'Article'}),
           (${'1004'}, ${'Article Four'}, ${'Article'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "User" ("id", "email")
         VALUES
           (${systemUserId}, ${'system@example.test'}),
           (${clientOwnerId}, ${'owner@example.test'}),
           (${clientManagerId}, ${'manager@example.test'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "SystemUser" ("id", "permissions", "status", "manager.id")
         VALUES (${systemUserId}, ${'admin'}, ${'active'}, ${clientManagerId})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Client" ("id", "company", "status")
         VALUES
           (${clientOwnerId}, ${'Acme'}, ${'inactive'}),
           (${clientManagerId}, ${'Manager Co'}, ${'active'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Article" ("id", "title", "owner.id", "favorite.id")
         VALUES
           (${'1001'}, ${'One'}, ${systemUserId}, ${systemUserId}),
@@ -382,13 +382,13 @@ describe('Server database lifecycle', () => {
       `
     })
 
-    expect(await database.tx(async sql => queryEntity<{
+    expect(await database.tx(async tx => queryEntity<{
       entity: string,
       id: string,
       name: string,
       permissions: string | null,
       status: string,
-    }>(sql, entities, 'User', {
+    }>(tx.sql, entities, 'User', {
       fields: ['id', 'name', 'entity', 'permissions', 'status'],
       limit: null,
       orderBy: 'name',
@@ -416,18 +416,18 @@ describe('Server database lifecycle', () => {
       },
     ])
 
-    expect(await database.tx(async sql => queryEntity<{
+    expect(await database.tx(async tx => queryEntity<{
       entity: string,
       id: string,
       permissions: string | null,
-    }>(sql, entities, 'User', {
+    }>(tx.sql, entities, 'User', {
       fields: ['id', 'entity', 'permissions'],
       limit: 1,
       offset: 1,
       orderBy: 'name',
     }))).toEqual([{ entity: 'Client', id: clientOwnerId, permissions: null }])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'User', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'User', {
       fields: ['id', 'entity', 'manager'],
       limit: null,
       orderBy: 'name',
@@ -441,7 +441,7 @@ describe('Server database lifecycle', () => {
       },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'title', 'owner'],
       limit: null,
       orderBy: 'id',
@@ -460,7 +460,7 @@ describe('Server database lifecycle', () => {
       { id: '1004', owner: null, title: 'Four' },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'owner.permissions'],
       limit: 1,
       offset: 1,
@@ -475,7 +475,7 @@ describe('Server database lifecycle', () => {
       },
     }])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'owner.permissions'],
       limit: null,
       orderBy: 'id',
@@ -502,7 +502,7 @@ describe('Server database lifecycle', () => {
       { id: '1004', owner: null },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'owner.manager.name'],
       limit: null,
       orderBy: 'id',
@@ -533,7 +533,7 @@ describe('Server database lifecycle', () => {
       { id: '1004', owner: null },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'favorite'],
       limit: null,
       orderBy: 'id',
@@ -553,7 +553,7 @@ describe('Server database lifecycle', () => {
       { favorite: null, id: '1004' },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'favorite.permissions'],
       limit: null,
       orderBy: 'id',
@@ -588,7 +588,7 @@ describe('Server database lifecycle', () => {
       { favorite: null, id: '1004' },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'favorite.permissions'],
       limit: 1,
       offset: 1,
@@ -603,7 +603,7 @@ describe('Server database lifecycle', () => {
       id: '1002',
     }])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'favorite.owner.name'],
       limit: null,
       orderBy: 'id',
@@ -638,7 +638,7 @@ describe('Server database lifecycle', () => {
       { favorite: null, id: '1004' },
     ])
 
-    expect(await database.tx(async sql => queryEntity<Record<string, unknown>>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<Record<string, unknown>>(tx.sql, entities, 'Article', {
       fields: ['id', 'owner.permissions'],
       limit: 1,
       orderBy: 'id',
@@ -653,19 +653,19 @@ describe('Server database lifecycle', () => {
       },
     }])
 
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: { 'owner.name': 'System User' },
     }))).toEqual([{ id: '1001' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: "owner.permissions = 'admin'",
     }))).toEqual([{ id: '1001' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: { 'owner.manager.name': 'Client Manager' },
     }))).toEqual([{ id: '1001' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: {
         filters: [
@@ -675,32 +675,32 @@ describe('Server database lifecycle', () => {
         operator: Operator.Logical.And,
       },
     }))).toEqual([{ id: '1001' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: { 'owner.manager': clientManagerId },
     }))).toEqual([{ id: '1001' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       orderBy: 'id',
       where: { owner: null },
     }))).toEqual([{ id: '1003' }, { id: '1004' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: { owner: systemUserId },
     }))).toEqual([{ id: '1001' }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'User', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'User', {
       fields: ['id'],
       where: "permissions = 'admin'",
     }))).toEqual([{ id: systemUserId }])
-    expect(await database.tx(async sql => queryEntity<{ id: string }>(sql, entities, 'Article', {
+    expect(await database.tx(async tx => queryEntity<{ id: string }>(tx.sql, entities, 'Article', {
       fields: ['id'],
       where: { 'owner.name': 'Missing' },
     }))).toEqual([])
 
-    await expect(database.tx(async sql => queryEntity(sql, entities, 'Article', {
+    await expect(database.tx(async tx => queryEntity(tx.sql, entities, 'Article', {
       fields: ['title.value'],
     }))).rejects.toThrow('Cannot traverse scalar field')
-    await database.tx(async sql => queryEntity(sql, entities, 'Article', {
+    await database.tx(async tx => queryEntity(tx.sql, entities, 'Article', {
       fields: ['owner.manager.manager.name'],
     }))
   })
@@ -712,14 +712,14 @@ describe('Server database lifecycle', () => {
         { fields: [], name: 'Broken' },
       ],
     }))
-    await database.tx(async sql => sql`
+    await database.tx(async tx => tx.sql`
       CREATE TABLE "Broken" (
         "marker" TEXT
       )
     `)
-    const failure = await database.tx(async sql => installSchema(sql, entities)).catch((error: unknown) => error)
+    const failure = await database.tx(async tx => installSchema(tx.sql, entities)).catch((error: unknown) => error)
     expect(failure).toMatchObject({ message: expect.stringContaining('Migration plan has blocking drift') })
-    expect(await database.tx(async sql => sql<{ entity: boolean, good: boolean }[]>`
+    expect(await database.tx(async tx => tx.sql<{ entity: boolean, good: boolean }[]>`
       SELECT to_regclass('"Entity"') IS NOT NULL AS entity, to_regclass('"Good"') IS NOT NULL AS good
     `)).toEqual([{ entity: false, good: false }])
   })
@@ -2406,58 +2406,58 @@ describe('Server database lifecycle', () => {
 
   fixtureTest('enforces MTI final-state integrity for direct SQL', async database => {
     const id = randomUUID()
-    await database.tx(async sql => {
-      await sql`
+    await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${id}, ${'Ada'}, ${'MtiSystemUser'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "MtiUser" ("id", "label", "email")
         VALUES (${id}, ${'Ada'}, ${'ada@example.test'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "MtiSystemUser" ("id", "permissions", "manager.id")
         VALUES (${id}, ${'admin'}, ${id})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     })
 
     const incompleteId = randomUUID()
-    const incomplete = await database.tx(async sql => {
-      await sql`
+    const incomplete = await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${incompleteId}, ${'Incomplete'}, ${'MtiSystemUser'})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     }).catch((error: unknown) => error)
     expect(incomplete).toMatchObject({ errno: 'P0001' })
 
     const missingParentId = randomUUID()
-    const missingParent = await database.tx(async sql => {
-      await sql`
+    const missingParent = await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${missingParentId}, ${'Missing parent'}, ${'MtiSystemUser'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "MtiSystemUser" ("id", "permissions", "manager.id")
         VALUES (${missingParentId}, ${'admin'}, ${missingParentId})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     }).catch((error: unknown) => error)
     expect(missingParent).toMatchObject({ errno: 'P0001' })
 
-    const deleteFailure = await database.tx(async sql => {
-      await sql`
+    const deleteFailure = await database.tx(async tx => {
+      await tx.sql`
         DELETE FROM "MtiSystemUser"
         WHERE "id" = ${id}
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     }).catch((error: unknown) => error)
@@ -2593,7 +2593,7 @@ describe('Server database lifecycle', () => {
   })
 
   fixtureTest('creates cyclic foreign keys and validates deferred references', async database => {
-    const constraints = await database.tx(async sql => sql<{
+    const constraints = await database.tx(async tx => tx.sql<{
       deferrable: boolean,
       deferred: boolean,
       definition: string,
@@ -2623,28 +2623,28 @@ describe('Server database lifecycle', () => {
 
     const userId = randomUUID()
     const carId = randomUUID()
-    await database.tx(async sql => {
-      await sql`
+    await database.tx(async tx => {
+      await tx.sql`
         SET constraints ALL deferred
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES
           (${userId}, ${'User'}, ${'CycleUser'}),
           (${carId}, ${'Car'}, ${'CycleCar'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "CycleUser" ("id", "car.id")
         VALUES (${userId}, ${carId})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "CycleCar" ("id", "user.id")
         VALUES (${carId}, ${userId})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
-      expect(await sql<{ count: number }[]>`
+      expect(await tx.sql<{ count: number }[]>`
         SELECT COUNT(*)::INT AS count
         FROM "CycleUser"
       `).toEqual([{ count: 1 }])
@@ -2652,25 +2652,25 @@ describe('Server database lifecycle', () => {
 
     const invalidCarId = randomUUID()
     const invalidUserId = randomUUID()
-    const invalid = await database.tx(async sql => {
-      await sql`
+    const invalid = await database.tx(async tx => {
+      await tx.sql`
         SET constraints ALL deferred
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES
           (${invalidUserId}, ${'Invalid user'}, ${'CycleUser'}),
           (${invalidCarId}, ${'Invalid car'}, ${'CycleCar'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "CycleUser" ("id", "car.id")
         VALUES (${invalidUserId}, ${invalidCarId})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "CycleCar" ("id", "user.id")
         VALUES (${invalidCarId}, ${randomUUID()})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     }).catch((error: unknown) => error)
@@ -2679,38 +2679,38 @@ describe('Server database lifecycle', () => {
 
   fixtureTest('enforces self-referential foreign keys', async database => {
     const nodeId = randomUUID()
-    await database.tx(async sql => {
-      await sql`
+    await database.tx(async tx => {
+      await tx.sql`
         SET constraints ALL deferred
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${nodeId}, ${'Node'}, ${'TreeNode'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "TreeNode" ("id", "parent.id")
         VALUES (${nodeId}, ${nodeId})
       `
     })
-    expect(await database.tx(async sql => sql<{ count: number }[]>`
+    expect(await database.tx(async tx => tx.sql<{ count: number }[]>`
       SELECT COUNT(*)::INT AS count
       FROM "TreeNode"
     `)).toEqual([{ count: 1 }])
 
     const invalidNodeId = randomUUID()
-    const invalid = await database.tx(async sql => {
-      await sql`
+    const invalid = await database.tx(async tx => {
+      await tx.sql`
         SET constraints ALL deferred
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${invalidNodeId}, ${'Invalid node'}, ${'TreeNode'})
       `
-      await sql`
+      await tx.sql`
         INSERT INTO "TreeNode" ("id", "parent.id")
         VALUES (${invalidNodeId}, ${randomUUID()})
       `
-      await sql`
+      await tx.sql`
         SET constraints ALL immediate
       `
     }).catch((error: unknown) => error)
@@ -3006,8 +3006,8 @@ describe('Server database lifecycle', () => {
     let schema = ''
     await expect(withDatabase('durable-failure', async database => {
       schema = database.schema
-      await database.tx(async sql => {
-        await sql`
+      await database.tx(async tx => {
+        await tx.sql`
           CREATE TABLE "DurableFailure" (
             "id" UUID PRIMARY KEY
           )

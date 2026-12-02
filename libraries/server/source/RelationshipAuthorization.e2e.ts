@@ -118,8 +118,8 @@ test('authorized relationship creation succeeds through the owner predicate', as
       role: 'viewer',
       user: member,
     })).toMatchObject({ project: projectId, role: 'viewer', user: member })
-    await database.tx(async sql => {
-      await sql.unsafe(
+    await database.tx(async tx => {
+      await tx.sql.unsafe(
         'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
         [projectId, nativeMember, 'viewer'],
       )
@@ -148,11 +148,11 @@ test('a proposed membership cannot satisfy its own admin authorization predicate
   const actor = randomUUID()
   const projectId = randomUUID()
   await withDatabase('relationship-self-authorization', actor, async database => {
-    await expect(database.tx(async sql => {
-      await sql.create('Membership', { project: projectId, role: 'admin', user: actor })
+    await expect(database.tx(async tx => {
+      await tx.create('Membership', { project: projectId, role: 'admin', user: actor })
     })).rejects.toThrow(/authoriz|row-level security/u)
-    await expect(database.tx(async sql => {
-      await sql.unsafe(
+    await expect(database.tx(async tx => {
+      await tx.sql.unsafe(
         'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
         [projectId, actor, 'admin'],
       )
@@ -182,11 +182,11 @@ test('an unauthorized relationship creation leaves no persisted change', async (
       fields: ['id'],
       where: { id: otherProjectId },
     })).toEqual([{ id: otherProjectId }])
-    await expect(database.tx(async sql => {
-      await sql.create('Membership', { project: projectId, role: 'viewer', user: stranger })
+    await expect(database.tx(async tx => {
+      await tx.create('Membership', { project: projectId, role: 'viewer', user: stranger })
     })).rejects.toThrow(/authoriz|row-level security/u)
-    await expect(database.tx(async sql => {
-      await sql.unsafe(
+    await expect(database.tx(async tx => {
+      await tx.sql.unsafe(
         'INSERT INTO "Membership" ("project.id", "user.id", "role") VALUES ($1, $2, $3)',
         [projectId, stranger, 'viewer'],
       )
