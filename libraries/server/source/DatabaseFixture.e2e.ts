@@ -5,7 +5,7 @@ import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { fixtureRows, useDatabaseFixture, withDatabase as withInternalDatabase, withOwnerDatabase } from '../testing/DatabaseFixture'
+import { fixtureRows, useDatabaseFixture, withDatabase as withInternalDatabase } from '../testing/DatabaseFixture'
 import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { runAsActor } from './ActorContext'
 import { installBasis } from './Schema'
@@ -185,7 +185,7 @@ test('resolves pooled fixture transaction results before validation', async () =
 
 test('rolls back rejected deferred owner results inside their savepoint', async () => {
   const label = `owner-deferred-${randomUUID()}`
-  await withOwnerDatabase('owner-deferred-result', async database => {
+  await withInternalDatabase('owner-deferred-result', async database => {
     await expect(database.tx(async sql => {
       await sql.create('Owner', { label: `${label}-before`, name: `${label}-before` })
       return [
