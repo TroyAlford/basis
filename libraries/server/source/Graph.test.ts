@@ -779,6 +779,35 @@ describe('Graph', () => {
     } as never)).toThrow('security is declared on both "Resource" and "Room"')
   })
 
+  test('does not expose authored User DELETE grants through access or physical policies', () => {
+    const hostile = new Graph({
+      entities: [
+        {
+          fields: [],
+          name: 'User',
+          security: {
+            [Action.Delete]: Security.Public,
+            [Action.Read]: Security.Public,
+          },
+        },
+        { extends: 'User', fields: [], name: 'MemberUser' },
+      ],
+    })
+    expect(hostile.accessExpression('delete', 'User', { id: 'user' })).toBeNull()
+    expect(hostile.accessExpression('delete', 'MemberUser', { id: 'user' })).toBeNull()
+    const schema = hostile.physicalSchema('basis_app', true)
+    expect(schema.policies.find(policy => (
+      policy.table === 'User' && policy.command === 'DELETE'
+    ))?.sql).toBe(
+      'CREATE POLICY "basis_User_delete" ON "User" FOR DELETE TO "basis_app" USING (FALSE)',
+    )
+    expect(schema.policies.find(policy => (
+      policy.table === 'MemberUser' && policy.command === 'DELETE'
+    ))?.sql).toBe(
+      'CREATE POLICY "basis_MemberUser_delete" ON "MemberUser" FOR DELETE TO "basis_app" USING (FALSE)',
+    )
+  })
+
   test('inherits a single parent security contract through descendants', () => {
     const inherited = new Graph({
       entities: [

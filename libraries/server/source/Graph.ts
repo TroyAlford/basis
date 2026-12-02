@@ -1497,9 +1497,7 @@ export class Graph {
           ? this.#entityRootExpression(action)
           : relationship
             ? this.#relationshipExpression(table, action, quoteIdentifier(table))
-            : action === Action.Delete && (table === 'User' || this.definitions.isA(table, 'User'))
-              ? null
-              : this.#entityTableExpression(table, action)
+            : this.#entityTableExpression(table, action)
         const condition = expression ?? 'FALSE'
         const using = command === 'INSERT' ? '' : ` USING (${condition})`
         const check = command === 'INSERT' || command === 'UPDATE'
@@ -1526,7 +1524,6 @@ export class Graph {
     const leaves = this.definitions.concreteDescendants('Entity').map(entity => entity.name)
     const conditions: string[] = []
     for (const leaf of leaves) {
-      if (action === Action.Delete && this.definitions.isA(leaf, 'User')) continue
       const row = quoteIdentifier('Entity')
       const alias = `__root_${conditions.length}`
       const expression = action === Action.Create
@@ -1579,6 +1576,9 @@ export class Graph {
   }
 
   #leafExpression(leaf: string, action: Action, alias: string, roleOnly: boolean): string | null {
+    if (action === Action.Delete && (leaf === 'User' || this.definitions.isA(leaf, 'User'))) {
+      return null
+    }
     return this.#grantExpression(leaf, action, alias, roleOnly, leaf)
   }
 

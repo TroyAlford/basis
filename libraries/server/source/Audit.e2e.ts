@@ -416,10 +416,14 @@ describe('Automatic entity audit metadata', () => {
         WHERE "id" = ${actorA}
       `
       expect(await auditRow(database, item.id)).toEqual(attributed)
+      const softAudit = await auditRow(database, actorA)
+      expect(softAudit).toMatchObject({ lastUpdatedBy: actorA })
+      expect(softAudit.lastUpdatedAt).not.toBeNull()
 
       expect(await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
         tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
       )))).toMatchObject({ deleted: 1 })
+      expect(await auditRow(database, actorA)).toEqual(softAudit)
       expect(await database.sql<{ deletedAt: string | null }[]>`
         SELECT "deletedAt"::TEXT AS "deletedAt"
         FROM "User"
@@ -454,12 +458,6 @@ describe('Automatic entity audit metadata', () => {
         FROM "User"
         WHERE "id" = ${blocked.id}
       `).toEqual([{ deletedAt: null }])
-
-      expect(await database.sql<{ qual: string }[]>`
-        SELECT qual
-        FROM pg_policies
-        WHERE tablename = 'User' AND cmd = 'DELETE'
-      `).toEqual([{ qual: 'false' }])
 
       const hard = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
         tx => tx.create('MemberUser', { label: 'Hard delete', name: 'Hard delete' }),

@@ -598,6 +598,7 @@ describe('Authorization RLS', () => {
             ],
           },
         },
+        { extends: 'User', fields: [], name: 'MemberUser' },
         {
           fields: [{ field: 'title', type: 'String' }],
           name: 'Item',
@@ -631,6 +632,16 @@ describe('Authorization RLS', () => {
       await runAsActor({ id: admin.userId }, () => authorization.assignRole(member, ADMIN_ROLE_ID))
       expect(await runAsActor({ id: member }, () => authorization.can('manage', 'UserRole')))
         .toBe(true)
+      expect(await runAsActor({ id: member }, () => authorization.can(
+        'delete',
+        'User',
+        { id: member },
+      ))).toBe(false)
+      expect(await runAsActor({ id: member }, () => authorization.can(
+        'delete',
+        'MemberUser',
+        { id: member },
+      ))).toBe(false)
 
       await expect(runAsActor({ id: member }, () => server.db.delete(
         'User',
@@ -645,6 +656,23 @@ describe('Authorization RLS', () => {
         name: 'Retained',
         title: 'Retained',
       }))
+      const session = new Identity({
+        provider: 'test',
+        public: 'client-id',
+        secret: 'client-secret',
+      })
+      server.identity(session)
+      server.api([HttpVerb.Get], 'lifecycle-identity', async (_params, context) => (
+        Response.json(context.identity)
+      ))
+      const sessionRequest = new Request('http://localhost/api/lifecycle-identity')
+      const sessionHeaders = new Headers()
+      session.set(sessionRequest, sessionHeaders, member)
+      const cookie = sessionHeaders.get('set-cookie')?.split(';')[0] ?? ''
+      const beforeRequest = new Request('http://localhost/api/lifecycle-identity')
+      beforeRequest.headers.set('cookie', cookie)
+      expect(await (await server.handle(beforeRequest))?.json()).toBe(member)
+
       await runAsActor({ id: member }, () => server.db.asOwner(owner => owner.delete(
         'User',
         { field: 'id', operator: '$eq', value: member },
@@ -663,12 +691,9 @@ describe('Authorization RLS', () => {
       })
       expect(retained?.createdBy).toBe(member)
 
-      server.identity({ get: () => member } as unknown as Identity)
-      server.api([HttpVerb.Get], 'deleted-identity', async (_params, context) => (
-        Response.json(context.identity)
-      ))
-      expect(await (await server.handle(new Request('http://localhost/api/deleted-identity')))?.json())
-        .toBeNull()
+      const afterRequest = new Request('http://localhost/api/lifecycle-identity')
+      afterRequest.headers.set('cookie', cookie)
+      expect(await (await server.handle(afterRequest))?.json()).toBeNull()
 
       await expect(runAsActor({ id: other }, () => server.db.asOwner(owner => owner.delete(
         'User',
@@ -680,7 +705,7 @@ describe('Authorization RLS', () => {
       )))).rejects.toThrow('Only the User or an administrator can delete a User')
 
       const hard = await runAsActor({ id: admin.userId }, () => server.db.asOwner(owner => owner.tx(
-        tx => tx.create('User', { email: 'hard@example.com', name: 'Hard delete' }),
+        tx => tx.create('MemberUser', { email: 'hard@example.com', name: 'Hard delete' }),
       )))
       await expect(runAsActor({ id: other }, () => server.db.asOwner(owner => owner.delete(
         'User',
@@ -698,12 +723,13 @@ describe('Authorization RLS', () => {
         FROM "User"
         WHERE "id" = ${hard.id}
       `)).toEqual([{ count: 0 }])
-      expect(await server.db.asOwner(owner => owner.sql<{ qual: string }[]>`
-        SELECT qual FROM pg_policies WHERE tablename = 'User' AND cmd = 'DELETE'
-      `)).toEqual([{ qual: 'false' }])
-
+      expect(await server.db.sql<{ qual: string }[]>`
+        SELECT qual
+        FROM pg_policies
+        WHERE schemaname = current_schema() AND tablename = 'User' AND cmd = 'DELETE'
+      `).toEqual([{ qual: 'false' }])
       const referenced = await runAsActor({ id: admin.userId }, () => server.db.asOwner(owner => owner.tx(
-        tx => tx.create('User', { email: 'referenced@example.com', name: 'Referenced' }),
+        tx => tx.create('MemberUser', { email: 'referenced@example.com', name: 'Referenced' }),
       )))
       const referencedItem = await runAsActor({ id: referenced.id }, () => server.db.create('Item', {
         name: 'Attribution',
