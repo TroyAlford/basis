@@ -19,6 +19,10 @@ The documentation site is the authoritative reference for every public surface. 
 
 Root, `consumer/`, and workspace READMEs are front doors. They describe the package and link to the site rather than duplicating its API inventory.
 
+## AI guidance
+
+[`libraries/ai`](./libraries/ai) ships neutral Markdown guidance and a stable manifest for coding-agent runtimes. It names the current server implementation owners and test idioms without coupling Basis to one agent runtime. Consumers adapt it from the pinned `basis/ai` export.
+
 ## Development
 
 ```bash

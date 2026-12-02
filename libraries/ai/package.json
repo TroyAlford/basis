@@ -1,0 +1,7 @@
+{
+  "name": "@basis/ai",
+  "description": "Neutral implementation guidance that coding-agent runtimes can adapt to their own instruction format.",
+  "exports": {
+    ".": "./index.ts"
+  }
+}
