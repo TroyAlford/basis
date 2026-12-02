@@ -1,12 +1,11 @@
 import { Logger } from 'basis/logger'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
-import type { OperationalDatabase } from '../server/source/Database'
+import type { DatabaseTransactionScope, OperationalDatabase } from '../server/source/Database'
 import { PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { Graph as GraphModel } from '../server/source/Graph'
 import type { Server } from '../server/source/Server'
-import { TEST_DATABASE, TEST_SCOPE } from '../server/source/Server'
+import { TEST_DATABASE } from '../server/source/Server'
 import { useDatabaseFixture } from '../server/testing/DatabaseFixture'
 import { registerRunCleanup } from './lifecycle'
 import type { WithDatabaseOptions } from './withDatabase'
@@ -34,122 +33,13 @@ export interface WithServerServices {
 /** The restricted fixture role installed by the shared database fixture. */
 const FIXTURE_APP_ROLE = 'basis_app'
 
-/** The active fixture scope in the current async call tree. */
-const activeScope = new AsyncLocalStorage<ServerScope>()
-
-/** One server's active test scope and request binding. */
-class ServerScope {
-  #active = false
-  #database: PostgresDatabase | null = null
-  #inflight = 0
-  #token: string | null = null
-  readonly origin: string
-
-  /**
-   * Create the request scope for one server.
-   * @param origin - Exact server origin allowed to carry scope tokens.
-   */
-  constructor(origin: string) {
-    this.origin = origin
-  }
-
-  /**
-   * The scoped database capability.
-   * @returns The active fixture database.
-   */
-  get database(): PostgresDatabase {
-    if (!this.#database) throw new Error('Test database scope is missing or expired')
-    return this.#database
-  }
-
-  /**
-   * Begin one test scope.
-   * @param database - Scoped fixture database capability.
-   * @returns The opaque test token.
-   */
-  begin(database: PostgresDatabase): string {
-    if (this.#active) throw new Error('withServer: the previous test scope is still active')
-    this.#active = true
-    this.#database = database
-    this.#inflight = 0
-    this.#token = randomUUID()
-    return this.#token
-  }
-
-  /**
-   * Run work under this scope, counting the request until it settles.
-   * @param work - Request work.
-   * @returns The work result.
-   */
-  async run<T>(work: () => T | Promise<T>): Promise<T> {
-    if (!this.#active) throw new Error('Test database scope is missing or expired')
-    this.#inflight += 1
-    try {
-      return await activeScope.run(this, work)
-    } finally {
-      this.#inflight -= 1
-    }
-  }
-
-  /** Mark the scope closed so late work fails closed. */
-  close(): void {
-    this.#active = false
-  }
-
-  /**
-   * Wait for every request already inside the scope to settle.
-   * @returns A promise that resolves once no work remains.
-   * @throws {Error} When work is still running after the drain timeout.
-   */
-  async drained(): Promise<void> {
-    const deadline = Date.now() + 5_000
-    while (this.#inflight > 0) {
-      if (Date.now() > deadline) throw new Error('withServer: test scope did not drain')
-      await Bun.sleep(5)
-    }
-  }
-
-  /**
-   * Bind one request to the active fixture scope.
-   * @param request - Incoming request.
-   * @param work - Dispatch work.
-   * @returns The dispatch result.
-   */
-  runRequest = async <T>(request: Request, work: () => T | Promise<T>): Promise<T> => {
-    try {
-      const current = activeScope.getStore()
-      if (current) {
-        if (!current.#active) throw new Error('Test database scope is missing or expired')
-        return await work()
-      }
-      const token = request.headers.get('x-basis-test-scope')
-      if (!token) throw new Error('Database-backed server request requires an active test scope')
-      let origin: string
-      try {
-        origin = new URL(request.url).origin
-      } catch {
-        throw new Error('Database-backed server request has an invalid origin')
-      }
-      if (origin !== this.origin) {
-        throw new Error('Test database scope token is only valid on the fixture origin')
-      }
-      if (token !== this.#token || !this.#active) {
-        throw new Error('Test database scope is missing or expired')
-      }
-      return await this.run(work)
-    } catch (error) {
-      return new Response(error instanceof Error ? error.message : String(error), {
-        status: 500,
-      }) as T
-    }
-  }
-}
+/** The fixture transaction active in the current async call tree. */
+const activeScope = new AsyncLocalStorage<DatabaseTransactionScope>()
 
 /** One started server shared by a factory for the run. */
 interface RunningServer {
   graph: Graph,
   queue: Promise<void>,
-  scope: ServerScope,
   server: Server,
   url: string,
 }
@@ -185,24 +75,39 @@ export async function withServer<T>(
   await previous
   try {
     return await withDatabase(label, async db => {
-      running.scope.begin(db as PostgresDatabase)
-      try {
-        return await work({
-          db,
-          request: async (path, init) => {
-            const target = new URL(path, running.url)
-            if (target.origin !== running.url) {
-              throw new Error('withServer: request path must stay on the fixture origin')
-            }
-            return await running.scope.run(() => running.server.handle(
-              new Request(target, init),
-            ) as Promise<Response>)
-          },
-        })
-      } finally {
-        running.scope.close()
-        await running.scope.drained()
+      const scope = (db as PostgresDatabase).scope
+      let pending = 0
+      const drain = async (): Promise<void> => {
+        const deadline = Date.now() + 5_000
+        while (pending > 0) {
+          if (Date.now() > deadline) throw new Error('withServer: request did not drain')
+          await Bun.sleep(5)
+        }
       }
+      return await activeScope.run(scope, async () => {
+        try {
+          const result = await work({
+            db,
+            request: async (path, init) => {
+              const target = new URL(path, running.url)
+              if (target.origin !== running.url) {
+                throw new Error('withServer: request path must stay on the fixture origin')
+              }
+              pending += 1
+              try {
+                return await running.server.handle(new Request(target, init)) as Response
+              } finally {
+                pending -= 1
+              }
+            },
+          })
+          await drain()
+          return result
+        } catch (error) {
+          await drain().catch(() => undefined)
+          throw error
+        }
+      })
     }, {
       actor: options.actor ?? null,
       graph: options.graph,
@@ -256,7 +161,7 @@ async function startServer(
     () => {
       const current = activeScope.getStore()
       if (!current) throw new Error('Database-backed server request requires an active test scope')
-      return current.database.scope
+      return current
     },
     graph.definitions,
     schema,
@@ -270,13 +175,10 @@ async function startServer(
   })
   await server.ready()
   const url = `http://127.0.0.1:${server.port ?? 0}`
-  const scope = new ServerScope(url)
-  server[TEST_SCOPE](scope.runRequest)
   registerRunCleanup(() => server.shutdown())
   return {
     graph,
     queue: Promise.resolve(),
-    scope,
     server,
     url,
   }

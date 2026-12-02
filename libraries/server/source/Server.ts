@@ -143,15 +143,6 @@ export interface ServerOptions {
 /** Package-internal seam that attaches a fixture-owned database before start. */
 export const TEST_DATABASE = Symbol('basis.server.testDatabase')
 
-/** Package-internal seam that binds the fixture-only request scope runner. */
-export const TEST_SCOPE = Symbol('basis.server.testScope')
-
-/** Runs one request inside an optional fixture test scope. */
-export type TestScopeRunner = <T>(
-  request: Request,
-  work: () => T | Promise<T>,
-) => T | Promise<T>
-
 /**
  * A server for building, serving, and (in development) hot reloading React
  * applications.
@@ -182,7 +173,6 @@ export class Server<
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
   #ownsDatabase = true
-  #testScope: TestScopeRunner | null = null
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
   #lifecycleStartup: LifecycleHandler[] = []
@@ -279,16 +269,6 @@ export class Server<
   [TEST_DATABASE](database: Database): this {
     this.#database = database
     this.#ownsDatabase = false
-    return this
-  }
-
-  /**
-   * Bind the fixture-only request scope seam.
-   * @param runner - The fixture request scope runner.
-   * @returns The server.
-   */
-  [TEST_SCOPE](runner: TestScopeRunner): this {
-    this.#testScope = runner
     return this
   }
 
@@ -1681,11 +1661,7 @@ export class Server<
    * @param request - The incoming request.
    * @returns The response, or `undefined` when a WebSocket upgrade is handled.
    */
-  handle = async (request: Request): Promise<Response | undefined> => (
-    this.#testScope
-      ? await this.#testScope(request, () => this.#handleRequest(request))
-      : await this.#handleRequest(request)
-  )
+  handle = async (request: Request): Promise<Response | undefined> => await this.#handleRequest(request)
 
   /**
    * Dispatch one request inside its optional test scope.
