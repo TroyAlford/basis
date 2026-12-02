@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { currentActor, runAsActor } from './ActorContext'
+import { Constraint } from './EntityDefinitions'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 
 const actorA = '00000000-0000-4000-8000-000000000201'
@@ -19,6 +20,12 @@ const publicActions = {
 const graph = new Graph({
   entities: [
     {
+      constraints: [{
+        description: 'Blocked identities cannot be deactivated.',
+        name: 'activeBlocked',
+        type: Constraint.Validation,
+        where: "deletedAt = null or label != 'Blocked'",
+      }],
       fields: [
         { field: 'id', format: 'UUID' },
         { field: 'label', type: 'String' },
@@ -29,6 +36,7 @@ const graph = new Graph({
         [Action.Read]: Security.Public,
       },
     },
+    { extends: 'User', fields: [], name: 'MemberUser' },
     {
       fields: [
         { field: 'id', format: 'UUID' },
@@ -85,9 +93,9 @@ async function seedAudit(database: DatabaseContext): Promise<void> {
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
-      (${actorA}, 'Actor A', 'User'),
-      (${actorB}, 'Actor B', 'User'),
-      (${actorC}, 'Actor C', 'User')
+      (${actorA}, 'Actor A', 'MemberUser'),
+      (${actorB}, 'Actor B', 'MemberUser'),
+      (${actorC}, 'Actor C', 'MemberUser')
   `
   await database.sql`
     INSERT INTO "User" ("id", "label")
@@ -95,6 +103,10 @@ async function seedAudit(database: DatabaseContext): Promise<void> {
       (${actorA}, 'Actor A'),
       (${actorB}, 'Actor B'),
       (${actorC}, 'Actor C')
+  `
+  await database.sql`
+    INSERT INTO "MemberUser" ("id")
+    VALUES (${actorA}), (${actorB}), (${actorC})
   `
   await database.sql`
     INSERT INTO "UserRole" ("user.id", "role.id")
@@ -390,6 +402,10 @@ describe('Automatic entity audit metadata', () => {
       await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
         tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
       )))).rejects.toThrow('Only the User or an administrator can delete a User')
+      await expect(asActor(database, actorC, () => database.delete(
+        'User',
+        { field: 'id', operator: '$eq', value: actorA },
+      ))).rejects.toThrow('explicit owner-scoped transaction')
 
       expect(await asActor(database, actorA, () => database.asOwner(owner => owner.tx(
         tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
@@ -413,18 +429,41 @@ describe('Automatic entity audit metadata', () => {
         SELECT basis.resolve_identity(${database.schema}, ${actorA}) AS "id"
       `).toEqual([{ id: null }])
 
-      const hard = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-        tx => tx.create('User', { label: 'Hard delete', name: 'Hard delete' }),
+      const direct = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+        tx => tx.create('MemberUser', { label: 'Direct', name: 'Direct' }),
       )))
-      await asActor(database, actorB, () => database.sql`
-        DELETE FROM "User"
-        WHERE "id" = ${hard.id}
-      `)
-      expect(await database.sql<{ count: number }[]>`
-        SELECT COUNT(*)::INT AS "count"
+      expect(await asActor(database, actorC, () => database.asOwner(owner => owner.delete(
+        'User',
+        { field: 'id', operator: '$eq', value: direct.id },
+      )))).toMatchObject({ deleted: 1 })
+
+      const blocked = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+        tx => tx.create('MemberUser', { label: 'Blocked', name: 'Blocked' }),
+      )))
+      let blockedError: unknown
+      try {
+        await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+          tx => tx.delete('User', { field: 'id', operator: '$eq', value: blocked.id }),
+        )))
+      } catch (error) {
+        blockedError = error
+      }
+      expect(blockedError).toMatchObject({ code: 'constraint' })
+      expect(await database.sql<{ deletedAt: string | null }[]>`
+        SELECT "deletedAt"::TEXT AS "deletedAt"
         FROM "User"
-        WHERE "id" = ${hard.id}
-      `).toEqual([{ count: 1 }])
+        WHERE "id" = ${blocked.id}
+      `).toEqual([{ deletedAt: null }])
+
+      expect(await database.sql<{ qual: string }[]>`
+        SELECT qual
+        FROM pg_policies
+        WHERE tablename = 'User' AND cmd = 'DELETE'
+      `).toEqual([{ qual: 'false' }])
+
+      const hard = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
+        tx => tx.create('MemberUser', { label: 'Hard delete', name: 'Hard delete' }),
+      )))
       await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
         tx => tx.delete(
           'User',

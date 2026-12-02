@@ -337,6 +337,8 @@ interface IdentityTransition {
   readonly before: RecordIdentity,
   /** Whether the persisted row actually changed. */
   readonly changed: boolean,
+  /** Whether the row is retained as a written subject rather than physically removed. */
+  readonly retained?: boolean,
 }
 
 /** One applied target write and the identities whose values changed. */
@@ -721,7 +723,11 @@ async function removeTarget(
     return { deleted, snapshots }
   })
   for (const transition of outcome.deleted) {
-    recordSubject(options.sql, transition.before, 'deleted')
+    recordSubject(
+      options.sql,
+      transition.before,
+      transition.retained === true ? 'written' : 'deleted',
+    )
   }
   if (!collect) return { deleted: outcome.deleted.length }
   const snapshotByKey = new Map(matches.map((match, index) => (
@@ -1273,8 +1279,64 @@ async function deleteTarget(
   const deleted: IdentityTransition[] = []
   for (const [leaf, identities] of groupByIdentity(matches)) {
     if (options.entities.isA(leaf, 'User')) {
-      deleted.push(...await deleteUsers(options, leaf, identities, deleteOptions?.hard === true))
-      continue
+      const [authorization] = await options.sql<{
+        actor: string | null,
+        admin: boolean,
+        trusted: boolean,
+      }[]>`
+        WITH target AS (
+          SELECT n.nspname AS "schema"
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.oid = to_regclass('"User"')
+        )
+        SELECT
+          nullif(current_setting('actor.id', true), '') AS "actor",
+          basis.has_role(target."schema", ${ADMIN_ROLE_ID}) AS "admin",
+          EXISTS (
+            SELECT 1
+            FROM pg_roles r
+            WHERE r.rolname = current_user AND (r.rolsuper OR r.rolbypassrls)
+          ) AS "trusted"
+        FROM target
+      `
+      if (authorization?.trusted !== true) {
+        throw new MutationError(
+          'authorization',
+          'User deletion requires an explicit owner-scoped transaction',
+        )
+      }
+      const actor = authorization.actor
+      const admin = authorization.admin
+      const hard = deleteOptions?.hard === true
+      if (hard && !admin) {
+        throw new MutationError('authorization', 'Administrator required to hard-delete a User')
+      }
+      const allowed = identities.every(identity => admin || (
+        actor !== null && identity.keys[0] === actor
+      ))
+      if (!allowed) {
+        throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
+      }
+      if (!hard) {
+        const resolved = resolveTarget(options.entities, leaf)
+        if (resolved.kind !== 'entity') {
+          throw new MutationError('operation', `Unknown entity "${leaf}"`)
+        }
+        const userTarget: EntityPersistedTarget = { ...resolved, table: 'User' }
+        const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
+        const applied = await applyTarget(options, userTarget, identities, new Map(), [{
+          column: 'deletedAt',
+          compare: true,
+          expression: deletedAt,
+        }])
+        await verifyTarget(options, userTarget, identities)
+        deleted.push(...applied.transitions.map(transition => ({
+          ...transition,
+          retained: true,
+        })))
+        continue
+      }
     }
     const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
     const deletedIds = await deleteChain(
@@ -1289,71 +1351,6 @@ async function deleteTarget(
     }
   }
   return deleted
-}
-
-/**
- * Soft- or hard-delete one group of User identities.
- * @param options - Canonical definitions and transaction client.
- * @param leaf - Concrete User subtype.
- * @param identities - Selected identities.
- * @param hard - Whether to physically remove the identities.
- * @returns Deleted identity transitions.
- */
-async function deleteUsers(
-  options: MutationOptions,
-  leaf: string,
-  identities: readonly RecordIdentity[],
-  hard: boolean,
-): Promise<readonly IdentityTransition[]> {
-  const [authorization] = await options.sql<{ actor: string | null, admin: boolean }[]>`
-    SELECT
-      nullif(current_setting('actor.id', true), '') AS "actor",
-      basis.has_role(current_schema(), ${ADMIN_ROLE_ID}) AS "admin"
-  `
-  const actor = authorization?.actor ?? null
-  const admin = authorization?.admin === true
-  if (hard && !admin) {
-    throw new MutationError('authorization', 'Administrator required to hard-delete a User')
-  }
-  const allowed = identities.every(identity => admin || (
-    actor !== null && identity.keys[0] === actor
-  ))
-  if (!allowed) {
-    throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
-  }
-  if (hard) {
-    const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
-    const deletedIds = await deleteChain(
-      options.sql,
-      leaf,
-      ancestry,
-      identities.map(identity => identity.keys[0] as string),
-    )
-    if (deletedIds.length !== identities.length) {
-      throw new MutationError('authorization', 'The User row is not authorized for deletion')
-    }
-    return deletedIds.map(id => {
-      const identity = { keys: [id], target: leaf }
-      return { after: identity, before: identity, changed: true }
-    })
-  }
-  const user = requireEntity(options.entities, 'User')
-  const target: EntityPersistedTarget = {
-    definition: user,
-    keyColumns: ['id'],
-    keys: ['id'],
-    kind: 'entity',
-    name: 'User',
-    table: 'User',
-  }
-  const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
-  const applied = await applyTarget(options, target, identities, new Map(), [{
-    column: 'deletedAt',
-    compare: true,
-    expression: deletedAt,
-  }])
-  await verifyTarget(options, target, identities)
-  return applied.transitions
 }
 
 /**
