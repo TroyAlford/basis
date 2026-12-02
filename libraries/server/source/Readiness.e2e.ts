@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
-import { createDatabase, withTestAdmin } from './Database'
+import { createDatabase } from './Database'
 import { Graph } from './Graph'
 import type { MigrationArtifact } from './Schema'
 import { installBasis } from './Schema'
@@ -51,9 +51,8 @@ describe('Graph-backed production readiness', () => {
     })()
     try {
       await database.connect()
-      const admin = await withTestAdmin(database)
       let artifact: MigrationArtifact
-      try {
+      await database.asOwner(async admin => {
         await installBasis(admin.sql)
         artifact = await installSchema(admin.sql, graph, {
           appRole: 'basis_app',
@@ -61,9 +60,7 @@ describe('Graph-backed production readiness', () => {
           superuser: true,
           version: `readiness-${randomUUID()}`,
         })
-      } finally {
-        await admin.close()
-      }
+      })
       await database.close()
 
       const missing = await start(install, graph)
@@ -119,12 +116,9 @@ describe('Graph-backed production readiness', () => {
       })()
       try {
         await driftedDatabase.connect()
-        const driftedAdmin = await withTestAdmin(driftedDatabase)
-        try {
+        await driftedDatabase.asOwner(async driftedAdmin => {
           await driftedAdmin.sql.unsafe('ALTER TABLE "Note" ADD COLUMN "drift" text').simple()
-        } finally {
-          await driftedAdmin.close()
-        }
+        })
       } finally {
         await driftedDatabase.close()
       }

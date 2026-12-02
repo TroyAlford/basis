@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import { runAsActor } from './ActorContext'
-import { withTestAdmin } from './Database'
 import { Action, Graph } from './Graph'
 import { ManagedPostgresService } from './ManagedPostgresService'
 import { ManagedPostgresOperations } from './PostgresOperations'
@@ -121,8 +120,7 @@ async function start(
  * @returns The reviewed artifact.
  */
 async function installArtifact(server: Server): Promise<MigrationArtifact> {
-  const admin = await withTestAdmin(server.db)
-  try {
+  return await server.db.asOwner(async admin => {
     await installBasis(admin.sql)
     return await installSchema(admin.sql, graph, {
       appRole: 'basis_app',
@@ -130,9 +128,7 @@ async function installArtifact(server: Server): Promise<MigrationArtifact> {
       superuser: true,
       version: `operations-${randomUUID()}`,
     })
-  } finally {
-    await admin.close()
-  }
+  })
 }
 
 /**
@@ -143,8 +139,7 @@ async function installArtifact(server: Server): Promise<MigrationArtifact> {
  * @param owner - Owning canonical User id.
  */
 async function insertArticle(server: Server, id: string, title: string, owner: string): Promise<void> {
-  const admin = await withTestAdmin(server.db)
-  try {
+  await server.db.asOwner(async admin => {
     await admin.sql.begin(async tx => {
       await tx`
         INSERT INTO "Entity" ("id", "name", "entity")
@@ -155,9 +150,7 @@ async function insertArticle(server: Server, id: string, title: string, owner: s
         VALUES (${id}, ${title}, ${owner})
       `
     })
-  } finally {
-    await admin.close()
-  }
+  })
 }
 
 /**
@@ -240,17 +233,14 @@ describe('Managed PostgreSQL operations', () => {
       await insertArticle(source, foreign, 'Foreign article', other)
       await expectOwnArticle(source, user, { id: own, title: 'Own article' })
 
-      const adminConnection = await withTestAdmin(source.db)
-      try {
+      await source.db.asOwner(async adminConnection => {
         const [backupRole] = await adminConnection.sql<{ count: number }[]>`
           SELECT count(*)::int AS count
           FROM pg_roles
           WHERE rolname = 'basis_backup'
         `
         expect(backupRole?.count).toBe(0)
-      } finally {
-        await adminConnection.close()
-      }
+      })
 
       const operations = new ManagedPostgresOperations({ artifact })
       const backup = await operations.backup()

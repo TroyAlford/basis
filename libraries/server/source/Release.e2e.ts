@@ -5,7 +5,7 @@ import { mkdir, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
-import { createDatabase, withTestAdmin } from './Database'
+import { createDatabase } from './Database'
 import { Graph } from './Graph'
 import { DatabaseRelease, loadRelease, ReleaseError } from './Release'
 import type { MigrationArtifact } from './Schema'
@@ -31,8 +31,7 @@ async function nextArtifact(
   const database = createDatabase({ authorization: true, entities: current.definitions })
   try {
     await database.connect()
-    const admin = await withTestAdmin(database)
-    try {
+    return await database.asOwner(async admin => {
       await admin.sql.unsafe('SET search_path TO "public"').simple()
       const actual = await DDL.introspect(admin.sql)
       expect(actual.tables.map(table => table.name)).toContain('Note')
@@ -57,9 +56,7 @@ async function nextArtifact(
         superuser: true,
         version,
       })
-    } finally {
-      await admin.close()
-    }
+    })
   } finally {
     process.chdir(previous)
     await database.close()
@@ -124,12 +121,7 @@ async function sourceReady(
   const database = createDatabase({ authorization: true, entities: graph.definitions })
   try {
     await database.connect()
-    const admin = await withTestAdmin(database)
-    try {
-      return (await DDL.readiness(admin.sql, artifact)).ready
-    } finally {
-      await admin.close()
-    }
+    return await database.asOwner(async admin => (await DDL.readiness(admin.sql, artifact)).ready)
   } finally {
     process.chdir(previous)
     await database.close()
@@ -147,12 +139,9 @@ async function advanceTransientFault(install: string, graph: Graph): Promise<voi
   const database = createDatabase({ authorization: true, entities: graph.definitions })
   try {
     await database.connect()
-    const admin = await withTestAdmin(database)
-    try {
+    await database.asOwner(async admin => {
       await admin.sql`SELECT nextval('public.basis_fault_once')`
-    } finally {
-      await admin.close()
-    }
+    })
   } finally {
     process.chdir(previous)
     await database.close()
@@ -194,8 +183,7 @@ describe('versioned database releases', () => {
     let artifactA: MigrationArtifact
     try {
       await database.connect()
-      const admin = await withTestAdmin(database)
-      try {
+      await database.asOwner(async admin => {
         await installBasis(admin.sql)
         artifactA = await installSchema(admin.sql, graphA, {
           appRole: 'basis_app',
@@ -205,9 +193,7 @@ describe('versioned database releases', () => {
         })
         expect((await DDL.introspect(admin.sql)).tables.length).toBeGreaterThan(0)
         expect((await DDL.readiness(admin.sql, artifactA)).ready).toBe(true)
-      } finally {
-        await admin.close()
-      }
+      })
     } finally {
       process.chdir(previous)
       await database.close()
@@ -312,8 +298,7 @@ describe('versioned database releases', () => {
     let artifactA: MigrationArtifact
     try {
       await database.connect()
-      const admin = await withTestAdmin(database)
-      try {
+      await database.asOwner(async admin => {
         await installBasis(admin.sql)
         artifactA = await installSchema(admin.sql, graphA, {
           appRole: 'basis_app',
@@ -321,9 +306,7 @@ describe('versioned database releases', () => {
           superuser: true,
           version: '0001-initial',
         })
-      } finally {
-        await admin.close()
-      }
+      })
     } finally {
       process.chdir(previous)
       await database.close()
@@ -340,8 +323,7 @@ describe('versioned database releases', () => {
     let artifactC: MigrationArtifact
     try {
       await current.connect()
-      const admin = await withTestAdmin(current)
-      try {
+      await current.asOwner(async admin => {
         await admin.sql.unsafe('SET search_path TO "public"').simple()
         const plan = DDL.plan({
           actual: await DDL.introspect(admin.sql),
@@ -363,9 +345,7 @@ describe('versioned database releases', () => {
           superuser: true,
           version: '0003-third',
         })
-      } finally {
-        await admin.close()
-      }
+      })
     } finally {
       process.chdir(previous)
       await current.close()
@@ -436,8 +416,7 @@ describe('versioned database releases', () => {
     let artifactA: MigrationArtifact
     try {
       await database.connect()
-      const admin = await withTestAdmin(database)
-      try {
+      await database.asOwner(async admin => {
         await installBasis(admin.sql)
         artifactA = await installSchema(admin.sql, graphA, {
           appRole: 'basis_app',
@@ -446,9 +425,7 @@ describe('versioned database releases', () => {
           version: '0001-initial',
         })
         await admin.sql`CREATE SEQUENCE public.basis_fault_once START 1`
-      } finally {
-        await admin.close()
-      }
+      })
     } finally {
       process.chdir(previous)
       await database.close()

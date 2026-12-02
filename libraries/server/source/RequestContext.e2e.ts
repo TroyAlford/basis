@@ -10,7 +10,7 @@ import { mkdir, readdir, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installSchema } from '../testing/Schema'
 import { runAsActor } from './ActorContext'
-import { createDatabase, withTestAdmin } from './Database'
+import { createDatabase } from './Database'
 import { Action } from './Graph'
 import { Graph } from './Graph'
 import type { MigrationArtifact } from './Schema'
@@ -83,8 +83,7 @@ async function start(install: string, loads: { count: number }): Promise<Fixture
   let artifact: MigrationArtifact
   try {
     await database.connect()
-    const admin = await withTestAdmin(database)
-    try {
+    await database.asOwner(async admin => {
       await installBasis(admin.sql)
       artifact = await installSchema(admin.sql, graph, {
         appRole: 'basis_app',
@@ -92,9 +91,7 @@ async function start(install: string, loads: { count: number }): Promise<Fixture
         superuser: true,
         version: `context-${randomUUID()}`,
       })
-    } finally {
-      await admin.close()
-    }
+    })
   } finally {
     await database.close()
   }
@@ -131,8 +128,7 @@ async function start(install: string, loads: { count: number }): Promise<Fixture
   const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
   if (!alice || !bob) throw new Error('identity enrollment failed')
 
-  const adminConnection = await withTestAdmin(server.db)
-  try {
+  await server.db.asOwner(async adminConnection => {
     for (const [owner, title] of [[alice, 'Alice article'], [bob, 'Bob article']] as const) {
       const id = randomUUID()
       await adminConnection.sql.begin(async tx => {
@@ -146,9 +142,7 @@ async function start(install: string, loads: { count: number }): Promise<Fixture
         `
       })
     }
-  } finally {
-    await adminConnection.close()
-  }
+  })
 
   return {
     alice,

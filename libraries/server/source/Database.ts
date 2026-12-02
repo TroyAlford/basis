@@ -218,14 +218,6 @@ const READY_TIMEOUT_MS = 60_000
 /** How often to poll the managed container's readiness. */
 const READY_POLL_MS = 200
 
-/** One narrow privileged provisioning connection. */
-export interface TestAdminConnection {
-  /** Closes the privileged connection. */
-  close(): Promise<void>,
-  /** The privileged connection's SQL capability. */
-  readonly sql: SQL,
-}
-
 /** Options for a server-owned database capability. */
 export interface DatabaseOptions {
   /** Managed PostgreSQL image; defaults to `postgres:17-alpine`. */
@@ -336,20 +328,6 @@ export async function queryEntity<T = Record<string, unknown>>(
     [...prepared.query.values],
   )
   return rows.map(row => prepared.hydrate(row)) as T[]
-}
-
-const TEST_ADMIN_CONNECTIONS = new WeakMap<object, () => Promise<TestAdminConnection>>()
-
-/**
- * Open the explicit privileged provisioning connection registered for a database.
- * @param database - The restricted database capability.
- * @returns A short-lived administrative connection.
- * @throws {Error} When the database has no trusted provisioner.
- */
-export async function withTestAdmin(database: Database): Promise<TestAdminConnection> {
-  const opener = TEST_ADMIN_CONNECTIONS.get(database)
-  if (!opener) throw new Error('No administrative database connection is configured')
-  return opener()
 }
 
 /** The callback-facing database capability of one explicit owner scope. */
@@ -1140,11 +1118,6 @@ class ManagedDatabase implements Database {
   async #start(): Promise<void> {
     const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization)
     this.#ownerUrl = ownerUrl
-    TEST_ADMIN_CONNECTIONS.set(this, async () => {
-      const pool = new PoolDatabase(ownerUrl)
-      await pool.connect()
-      return { close: () => pool.close(), sql: pool.sql }
-    })
     await this.#connectWhenReady(this.#authorization ? appUrl as string : ownerUrl)
   }
 

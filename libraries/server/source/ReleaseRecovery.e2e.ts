@@ -6,7 +6,7 @@ import { rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
-import { createDatabase, withTestAdmin } from './Database'
+import { createDatabase } from './Database'
 import { Graph } from './Graph'
 import { ManagedPostgresService } from './ManagedPostgresService'
 import type { MigrationArtifact } from './Schema'
@@ -31,8 +31,7 @@ describe('interrupted database cutover recovery', () => {
       let artifact: MigrationArtifact
       try {
         await database.connect()
-        const admin = await withTestAdmin(database)
-        try {
+        await database.asOwner(async admin => {
           await installBasis(admin.sql)
           artifact = await installSchema(admin.sql, graph, {
             appRole: 'basis_app',
@@ -40,9 +39,7 @@ describe('interrupted database cutover recovery', () => {
             superuser: true,
             version: 'recovery-initial',
           })
-        } finally {
-          await admin.close()
-        }
+        })
       } finally {
         process.chdir(previous)
         await database.close()
