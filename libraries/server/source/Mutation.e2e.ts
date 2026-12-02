@@ -58,7 +58,6 @@ async function mutationFailure(work: () => Promise<unknown>): Promise<MutationEr
 describe('Graph mutations', () => {
   test('creates one object, finite batches, MTI chains, arrays, and JSON', async () => {
     await withDatabase('mutation-create', async database => {
-      await database.use(definitions)
       const user = await database.create('User', {
         email: 'ada@example.com',
         name: 'Ada',
@@ -117,12 +116,11 @@ describe('Graph mutations', () => {
         { payload: { kind: 'note' }, score: 5, tags: ['one', 'two'], title: 'First' },
         { payload: null, score: 0, tags: null, title: 'Second' },
       ])
-    })
+    }, { entities: definitions })
   })
 
   test('returns hydrated records for single mutations and counts only for sets', async () => {
     await withDatabase('mutation-records', async database => {
-      await database.use(definitions)
       const user = await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const userRecord = user as { id: string }
       expect(user).toMatchObject({ email: 'ada@example.com', entity: 'User', name: 'Ada' })
@@ -155,11 +153,14 @@ describe('Graph mutations', () => {
         title: 'Bulk',
       }])
       expect(bulk).toEqual({ created: 1 })
-      const invalid = await database.captureError(() => database.create('Article', {
-        name: 'Invalid',
-        owner: '00000000-0000-4000-8000-000000000099',
-        title: 'Invalid',
-      }))
+      const invalid = await database.tx(async tx => {
+        void tx
+        return database.create('Article', {
+          name: 'Invalid',
+          owner: '00000000-0000-4000-8000-000000000099',
+          title: 'Invalid',
+        })
+      }).catch((error: unknown) => error)
       expect(invalid).toBeInstanceOf(MutationError)
       expect((invalid as MutationError).code).toBe('constraint')
       expect(await database.query('Article', {
@@ -205,7 +206,7 @@ describe('Graph mutations', () => {
         edited: 1,
         record: { id: upsertCreate.record.id, score: 7, title: 'Upsert' },
       })
-    })
+    }, { entities: definitions })
   })
 
   test('hydrates full records beyond the public projection path budget', async () => {
@@ -223,7 +224,6 @@ describe('Graph mutations', () => {
       ],
     }))
     await withDatabase('mutation-wide-record', async database => {
-      await database.use(wide)
       const created = await database.create('WideThing', { name: 'Wide' })
       const createdRecord = created as unknown as { readonly field69: unknown, readonly id: string }
       expect(created).toMatchObject({ entity: 'WideThing', name: 'Wide' })
@@ -256,12 +256,11 @@ describe('Graph mutations', () => {
       expect(upsertEdited).toMatchObject({
         record: { field1: 'upserted', id: upsertCreated.record.id },
       })
-    })
+    }, { entities: wide })
   })
 
   test('validates payloads and rolls an entire batch back on a database constraint', async () => {
     await withDatabase('mutation-create-rollback', async database => {
-      await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
       if (!ada) throw new Error('Ada was not created')
@@ -284,20 +283,22 @@ describe('Graph mutations', () => {
         owner: { entity: 'User', id: ada.id, name: 'Ada' },
         title: 'Duplicate',
       })
-      const duplicate = await database.captureError(() => database.create('Article', [
-        { name: 'Third', owner: ada.id, title: 'Third' },
-        { id, name: 'Fourth', owner: ada.id, title: 'Fourth' },
-      ]))
+      const duplicate = await database.tx(async tx => {
+        void tx
+        return database.create('Article', [
+          { name: 'Third', owner: ada.id, title: 'Third' },
+          { id, name: 'Fourth', owner: ada.id, title: 'Fourth' },
+        ])
+      }).catch((error: unknown) => error)
       expect(duplicate).toBeInstanceOf(MutationError)
       expect((duplicate as MutationError).code).toBe('constraint')
       expect(await database.query('Article', { fields: ['title'], orderBy: 'title' }))
         .toEqual([{ title: 'Duplicate' }])
-    })
+    }, { entities: definitions })
   })
 
   test('edits zero-to-many frozen sets with string and structured filters', async () => {
     await withDatabase('mutation-edit', async database => {
-      await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
       if (!ada) throw new Error('Ada was not created')
@@ -361,12 +362,11 @@ describe('Graph mutations', () => {
       expect(nulls.path).toBe('/changes/title')
       expect(await database.edit('Article', 'title == \'Keep\'', { payload: null }))
         .toMatchObject({ edited: 1, record: { payload: null, title: 'Keep' } })
-    })
+    }, { entities: definitions })
   })
 
   test('deletes filtered sets and preserves references and inheritance integrity', async () => {
     await withDatabase('mutation-delete', async database => {
-      await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
       if (!ada) throw new Error('Ada was not created')
@@ -379,19 +379,21 @@ describe('Graph mutations', () => {
         name: 'Comment',
       })
 
-      const blocked = await database.captureError(() => database.delete('Article', 'title == \'A\''))
+      const blocked = await database.tx(async tx => {
+        void tx
+        return database.delete('Article', 'title == \'A\'')
+      }).catch((error: unknown) => error)
       expect(blocked).toBeInstanceOf(MutationError)
       expect((blocked as MutationError).code).toBe('constraint')
       expect(await database.query('Article', { fields: ['title'] })).toEqual([{ title: 'A' }])
       expect(await database.delete('Comment', 'body == \'First\'')).toEqual({ deleted: 1 })
       expect(await database.delete('Article', 'title == \'A\'')).toEqual({ deleted: 1 })
       expect(await database.delete('Article', 'title == \'A\'')).toEqual({ deleted: 0 })
-    })
+    }, { entities: definitions })
   })
 
   test('upserts with zero, one, and ambiguous authorized matches', async () => {
     await withDatabase('mutation-upsert', async database => {
-      await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
       if (!ada) throw new Error('Ada was not created')
@@ -431,12 +433,11 @@ describe('Graph mutations', () => {
         { score: 9, title: 'One' },
         { score: 0, title: 'Two' },
       ])
-    })
+    }, { entities: definitions })
   })
 
   test('requires upsert create values to satisfy the selector and repeat stably', async () => {
     await withDatabase('mutation-upsert-selector', async database => {
-      await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
       if (!ada) throw new Error('Ada was not created')
@@ -473,7 +474,7 @@ describe('Graph mutations', () => {
       })
       expect(await database.query('Article', { fields: ['score', 'title'] }))
         .toEqual([{ score: 8, title: 'Toby' }])
-    })
+    }, { entities: definitions })
   })
 
   test('serializes concurrent upserts for the same filter', async () => {
@@ -507,7 +508,6 @@ describe('Graph mutations', () => {
 
   test('shares one native transaction between SQL and mutation verbs', async () => {
     await withDatabase('mutation-transaction', async database => {
-      await database.use(definitions)
       await database.tx(async tx => installSchema(tx.sql, definitions))
       await database.tx(async tx => {
         await tx.create('User', { email: 'commit@example.com', name: 'Commit' })
@@ -554,12 +554,11 @@ describe('Graph mutations', () => {
         WHERE "email" = 'rollback@example.com'
       `)
       expect(rolledBack[0]?.count).toBe(0)
-    }, { fresh: true })
+    }, { entities: definitions, fresh: true })
   })
 
   test('queries canonical entities through the transaction client', async () => {
     await withDatabase('mutation-transaction-query', async database => {
-      await database.use(definitions)
       await database.tx(async tx => {
         const user = await tx.create('User', {
           email: 'transaction-query@example.com',
@@ -580,6 +579,6 @@ describe('Graph mutations', () => {
           orderBy: 'title',
         })).toEqual([{ title: 'First' }, { title: 'Second' }])
       })
-    })
+    }, { entities: definitions })
   })
 })

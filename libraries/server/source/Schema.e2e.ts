@@ -148,7 +148,8 @@ describe('DDL schema planning', () => {
       )
       expect(rows).toEqual([{ access: 'owner', fallback: null }])
 
-      const invalid = await database.captureError(async () => {
+      const invalid = await database.tx(async tx => {
+        void tx
         await database.sql.unsafe(
           'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
           [randomUUID(), 'Invalid', 'EnumRecord'],
@@ -157,7 +158,7 @@ describe('DDL schema planning', () => {
           'INSERT INTO "EnumRecord" ("id", "access") VALUES ($1, $2)',
           [randomUUID(), 'not-a-level'],
         )
-      })
+      }).catch((error: unknown) => error)
       expect(String(invalid)).toContain('EnumRecord_access_enum_check')
     }, { fresh: true })
   })
@@ -247,12 +248,13 @@ describe('DDL schema planning', () => {
         'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
         [id, 'Removed', 'EnumRecord'],
       )
-      const invalid = await database.captureError(async () => {
+      const invalid = await database.tx(async tx => {
+        void tx
         await database.sql.unsafe(
           'INSERT INTO "EnumRecord" ("id", "access") VALUES ($1, $2)',
           [randomUUID(), 'editor'],
         )
-      })
+      }).catch((error: unknown) => error)
       expect(String(invalid)).toContain('EnumRecord_access_enum_check')
 
       await database.sql.unsafe(
@@ -642,10 +644,13 @@ describe('DDL schema planning', () => {
       `
       const duplicateId = randomUUID()
       await insertEntity(duplicateId, 'Duplicate Membership', 'Membership')
-      await expect(database.captureError(async () => database.sql`
-        INSERT INTO "Membership" ("id", "userId.id", "campaignId.id")
-        VALUES (${duplicateId}, ${userId}, ${campaignId})
-      `)).resolves.toBeInstanceOf(Error)
+      await expect(database.tx(async tx => {
+        void tx
+        return database.sql`
+          INSERT INTO "Membership" ("id", "userId.id", "campaignId.id")
+          VALUES (${duplicateId}, ${userId}, ${campaignId})
+        `
+      }).catch((error: unknown) => error)).resolves.toBeInstanceOf(Error)
       const distinctId = randomUUID()
       await insertEntity(distinctId, 'Distinct Membership', 'Membership')
       await database.sql`

@@ -27,7 +27,6 @@ const graph = new Graph({
 describe('Codegen output contracts', () => {
   test('match hydrated nullable and non-nullable PostgreSQL values', async () => {
     await withDatabase('codegen-output-contract', async database => {
-      await database.use(graph.definitions)
       await database.create('User', { email: 'owner@example.com', name: 'Owner' })
       const [owner] = await database.query<{ id: string }>('User', { fields: ['id'] })
       if (!owner) throw new Error('Owner was not created')
@@ -94,6 +93,6 @@ describe('Codegen output contracts', () => {
       }
       expect(validate({ ...rows[0], requiredJSON: null })).toBe(false)
       expect(validate({ ...rows[0], requiredOwner: null })).toBe(false)
-    })
+    }, { entities: graph.definitions })
   })
 })

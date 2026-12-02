@@ -85,12 +85,12 @@ describe('Server database lifecycle', () => {
     expect(rows[0]?.text).toBe(injected)
     expect(rows[0]?.value).toBe(7)
 
-    const failure = await database.captureError(async db => {
-      await db.sql`
+    const failure = await database.tx(async tx => {
+      await tx.sql`
         SELECT *
         FROM basis_missing_relation
       `
-    })
+    }).catch((error: unknown) => error)
     expect(failure).toMatchObject({ errno: '42P01' })
   })
 
@@ -760,12 +760,12 @@ describe('Server database lifecycle', () => {
         ('-9223372036854775808', 'Minimum', 'Note'),
         ('9223372036854775807', 'Maximum', 'Note')
     `
-    expect(await database.captureError(async db => {
-      await db.sql`
+    expect(await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES ('42', 'Abstract', 'User')
       `
-    })).toMatchObject({ errno: '23514' })
+    }).catch((error: unknown) => error)).toMatchObject({ errno: '23514' })
   })
 
   isolatedTest('uses the entity model selected by use for queries', async database => {
@@ -939,18 +939,18 @@ describe('Server database lifecycle', () => {
       FROM "Entity"
       WHERE "entity" = 'Membership'
     `).toEqual([{ count: 0 }])
-    expect(await database.captureError(async db => {
-      await db.sql`
+    expect(await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
         VALUES (${ada}, ${campaign}, 'Duplicate', 'none')
       `
-    })).toMatchObject({ errno: '23505' })
-    expect(await database.captureError(async db => {
-      await db.sql`
+    }).catch((error: unknown) => error)).toMatchObject({ errno: '23505' })
+    expect(await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
         VALUES (${randomUUID()}, ${campaign}, 'Dangling', 'none')
       `
-    })).toMatchObject({ errno: '23503' })
+    }).catch((error: unknown) => error)).toMatchObject({ errno: '23503' })
 
     expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
       fields: ['id', 'name', 'articles'],
@@ -1728,16 +1728,16 @@ describe('Server database lifecycle', () => {
         (${petTwo}, ${personOne}, ${null}),
         (${petThree}, ${personTwo}, ${personTwo})
     `
-    expect(await database.captureError(async db => {
-      await db.sql`
+    expect(await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${'00000000-0000-4000-8000-000000000014'}, 'Duplicate', 'Pet')
       `
-      await db.sql`
+      await tx.sql`
         INSERT INTO "Pet" ("id", "owner.id", "guardian.id")
         VALUES (${'00000000-0000-4000-8000-000000000014'}, ${personOne}, ${personOne})
       `
-    })).toMatchObject({ errno: '23505' })
+    }).catch((error: unknown) => error)).toMatchObject({ errno: '23505' })
 
     expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Person', {
       fields: ['id', 'pet', 'pets{$limit:1}'],
@@ -2571,20 +2571,20 @@ describe('Server database lifecycle', () => {
       INSERT INTO "Entity" ("id", "name", "entity")
       VALUES (${invalidId}, ${'Invalid'}, ${'Post'})
     `
-    const invalidInsert = await database.captureError(async db => {
-      await db.sql`
+    const invalidInsert = await database.tx(async tx => {
+      await tx.sql`
         INSERT INTO "Post" ("id", "author.id", "title")
         VALUES (${invalidId}, ${'1'}, ${'Invalid'})
       `
-    })
+    }).catch((error: unknown) => error)
     expect(invalidInsert).toMatchObject({ errno: '23503' })
 
-    const blockedDelete = await database.captureError(async db => {
-      await db.sql`
+    const blockedDelete = await database.tx(async tx => {
+      await tx.sql`
         DELETE FROM "MtiUser"
         WHERE "id" = ${'9223372036854775807'}
       `
-    })
+    }).catch((error: unknown) => error)
     expect(blockedDelete).toMatchObject({ errno: '23503' })
     expect(await database.sql<{ count: number }[]>`
       SELECT COUNT(*)::INT AS count

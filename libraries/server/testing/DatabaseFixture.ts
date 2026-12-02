@@ -7,9 +7,8 @@ import { join, resolve } from 'node:path'
 import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
-import { runAsActor } from '../source/ActorContext'
 import type { Database, DatabaseTransactionScope } from '../source/Database'
-import { PoolDatabase, PostgresDatabase } from '../source/Database'
+import { PostgresDatabase } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
@@ -509,7 +508,7 @@ export type DatabaseContext = PostgresDatabase
 /** A started in-process database fixture. */
 export interface DatabaseFixture {
   /** The pooled test database connected to the one seeded container. */
-  readonly database: PoolDatabase,
+  readonly database: PostgresDatabase,
   /** Entity definitions attached to the shared database. */
   readonly entities: EntityDefinitions,
   /** Fixture schema installed once by this fixture. */
@@ -623,14 +622,14 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
   if (containers(install).length > 0) removeService(install)
 
   scope.pending = { install, service }
-  let database: PoolDatabase | null = null
+  let database: PostgresDatabase | null = null
   try {
     await ensureSeedImage()
     await startContainer(install)
     const [container] = containers(install)
     if (!container) throw new Error('The shared database fixture did not start a container')
     const port = await publishedPort(container)
-    database = new PoolDatabase(`postgres://basis@127.0.0.1:${port}/basis`, sharedEntities)
+    database = new PostgresDatabase(`postgres://basis@127.0.0.1:${port}/basis`, sharedEntities)
     await database.connect()
 
     const schemas = new Map<string, Promise<string>>()
@@ -641,7 +640,7 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
       const schema = assertTestSchema(fixtureSchemaName(entities, options.appRole, options.graph))
       let pending = schemas.get(schema)
       if (!pending) {
-        pending = ensureSchema(database as PoolDatabase, schema, entities, options)
+        pending = ensureSchema(database as PostgresDatabase, schema, entities, options)
         schemas.set(schema, pending)
         void pending.catch(() => schemas.delete(schema))
       }
@@ -1039,7 +1038,7 @@ export async function withDatabase<T>(
     : maybeOptions
   const owner = callbackOnly || options.owner === true
   const fixture = await useDatabaseFixture(label)
-  const custom = options.graph !== undefined
+  const custom = options.graph !== undefined || options.entities !== undefined
   const entities = options.entities ?? options.graph?.definitions ?? fixture.entities
   if (!custom) await ensureGraphSchema(fixture.database)
   const freshSchema = options.fresh ? committedSchemaName() : undefined
@@ -1048,32 +1047,45 @@ export async function withDatabase<T>(
       await tx.sql.unsafe(`create schema ${quoteIdentifier(freshSchema)}`).simple()
     })
   }
-  const schema = freshSchema ?? (custom
-    ? await fixture.schemaFor(entities, { appRole: FIXTURE_APP_ROLE, graph: options.graph })
-    : fixture.fixtureSchema)
+  let schema = fixture.fixtureSchema
+  if (freshSchema) {
+    schema = freshSchema
+  } else if (custom) {
+    schema = await fixture.schemaFor(
+      entities,
+      options.graph === undefined ? {} : { appRole: FIXTURE_APP_ROLE, graph: options.graph },
+    )
+  }
   try {
-    return await runAsActor({ id: actor }, () => fixture.database.testTransaction(async root => {
+    return await fixture.database.testTransaction(async root => {
       await root.sql.unsafe(
         `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
       ).simple()
-      const database = new PostgresDatabase(
+      const ownerDatabase = PostgresDatabase.scoped(
         root as DatabaseTransactionScope,
         entities,
         schema,
         nextEntities => fixture.schemaFor(nextEntities),
+        owner,
       )
+      ownerDatabase.setActor(actor)
       if (owner) {
         await root.sql.unsafe('reset role').simple()
-        return callback(database)
+        return callback(ownerDatabase)
       }
-      await options.setup?.(database)
+      await options.setup?.(ownerDatabase)
       await root.sql.unsafe(`set local role ${quoteIdentifier(FIXTURE_APP_ROLE)}`).simple()
-      database.markAppRole()
-      await root.sql`
-      SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
-    `
+      const database = PostgresDatabase.scoped(
+        root as DatabaseTransactionScope,
+        entities,
+        schema,
+        nextEntities => fixture.schemaFor(nextEntities),
+        false,
+        true,
+      )
+      database.setActor(actor)
       return callback(database)
-    }, entities))
+    }, entities)
   } finally {
     if (freshSchema) {
       await fixture.database.tx(async tx => {
@@ -1092,7 +1104,7 @@ export async function withDatabase<T>(
  * @returns The schema identifier once initialization is complete.
  */
 async function ensureSchema(
-  database: PoolDatabase,
+  database: PostgresDatabase,
   schema: string,
   entities: EntityDefinitions,
   options: FixtureSchemaOptions = {},

@@ -107,7 +107,6 @@ const printingTwo = '00000000-0000-4000-8000-000000000122'
  * @param database - Isolated PostgreSQL database.
  */
 async function seed(database: DatabaseContext): Promise<void> {
-  await database.use(definitions)
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
@@ -220,7 +219,7 @@ describe('Explicit collections', () => {
           quantity: 1,
         },
       ])
-    })
+    }, { entities: definitions })
   })
 
   test('projects only records satisfying the authored via predicate', async () => {
@@ -247,7 +246,7 @@ describe('Explicit collections', () => {
           quantity: 5,
         },
       ])
-    })
+    }, { entities: definitions })
   })
 
   test('deduplicates Entity projections by identity after filtering', async () => {
@@ -265,7 +264,7 @@ describe('Explicit collections', () => {
       expect(cards?.$total).toBe(2)
       expect(cards?.$matched).toBe(2)
       expect(cards?.items.map(card => card.title)).toEqual(['Card One', 'Card Two'])
-    })
+    }, { entities: definitions })
   })
 
   test('counts distinct Entity identities rather than authored edges', async () => {
@@ -282,7 +281,7 @@ describe('Explicit collections', () => {
         { 'cards.$total': 1, 'id': deckB },
         { 'cards.$total': 0, 'id': deckC },
       ])
-    })
+    }, { entities: definitions })
   })
 
   test('applies target and edge predicates to the same qualifying edge', async () => {
@@ -301,7 +300,7 @@ describe('Explicit collections', () => {
           "cards $contains (title = 'Card Two' $and deckCardPrinting.quantity > 4)",
       })
       expect(split).toEqual([])
-    })
+    }, { entities: definitions })
   })
 
   test('filters records and reports matched counts before paging', async () => {
@@ -316,7 +315,7 @@ describe('Explicit collections', () => {
       expect(entries?.$total).toBe(3)
       expect(entries?.$matched).toBe(1)
       expect(entries?.items.map(item => item.quantity)).toEqual([5])
-    })
+    }, { entities: definitions })
   })
 
   test('supports record emptiness and membership predicates', async () => {
@@ -335,7 +334,7 @@ describe('Explicit collections', () => {
         where: 'entries $contains (quantity > 4)',
       })
       expect(large.map(row => row.id)).toEqual([deckA, deckB])
-    })
+    }, { entities: definitions })
   })
 
   test('agrees between root count predicates and projected envelopes', async () => {
@@ -361,7 +360,7 @@ describe('Explicit collections', () => {
         where: "cards[title = 'Missing'].$matched = 0",
       })
       expect(filteredEmpty.map(row => row.id)).toEqual([deckA, deckB, deckC])
-    })
+    }, { entities: definitions })
   })
 
   test('counts record identities and ignores member filters for totals', async () => {
@@ -394,7 +393,7 @@ describe('Explicit collections', () => {
         where: 'entries[quantity > 100].$total = 1',
       })
       expect(ignoredFilter.map(row => row.id)).toEqual([deckB])
-    })
+    }, { entities: definitions })
   })
 
   test('agrees between record and Entity collection membership predicates', async () => {
@@ -411,7 +410,7 @@ describe('Explicit collections', () => {
         where: 'cards $contains (deckCardPrinting.quantity > 4)',
       })
       expect(entities).toEqual(records)
-    })
+    }, { entities: definitions })
   })
 
   test('filters Entity projections through qualifying edges', async () => {
@@ -450,7 +449,7 @@ describe('Explicit collections', () => {
       )
       expect(mixedNegative?.$matched).toBe(0)
       expect(mixedNegative?.$total).toBe(2)
-    })
+    }, { entities: definitions })
   })
 
   test('applies authored ordering and paging with query-time overrides', async () => {
@@ -499,7 +498,7 @@ describe('Explicit collections', () => {
       expect(() => compileEntityQuery(definitions, 'Deck', {
         fields: ['id', 'pagedEntries{$orderBy:missing}'],
       })).toThrow('Unknown collection record field')
-    })
+    }, { entities: definitions })
   })
 
   test('composes authored and query values in one member query', async () => {
@@ -515,7 +514,7 @@ describe('Explicit collections', () => {
       expect(rows[0]?.largeEntries.$matched).toBe(1)
       expect(rows[0]?.largeEntries.$total).toBe(1)
       expect(rows[0]?.largeEntries.items.map(item => item.quantity)).toEqual([5])
-    })
+    }, { entities: definitions })
   })
 
   test('binds an authored via predicate once for $contains', async () => {
@@ -527,7 +526,7 @@ describe('Explicit collections', () => {
         where: 'largeEntries $contains (quantity < 10)',
       })
       expect(rows.map(row => row.id)).toEqual([deckA, deckB])
-    })
+    }, { entities: definitions })
   })
 
   test('keeps adversarial values bound through authored and query predicates', async () => {
@@ -582,7 +581,7 @@ describe('Explicit collections', () => {
         FROM "Deck"
       `
       expect(count[0]?.count).toBe(3)
-    })
+    }, { entities: definitions })
   })
 
   test('keeps one authored meaning across projection and collection operators', async () => {
@@ -642,7 +641,7 @@ describe('Explicit collections', () => {
       expect(cards[0]?.cards.$total).toBe(2)
       expect(cards[0]?.cards.$matched).toBe(1)
       expect(cards[0]?.cards.items.map(item => item.title)).toEqual(['Card One'])
-    })
+    }, { entities: definitions })
   })
 
   test('runs multiline collection predicates against PostgreSQL', async () => {
@@ -665,6 +664,6 @@ describe('Explicit collections', () => {
       })
       expect(multiline).toEqual(single)
       expect(multiline.map(row => row.id)).toEqual([deckA, deckB])
-    })
+    }, { entities: definitions })
   })
 })

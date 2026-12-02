@@ -3,7 +3,7 @@ import type { DatabaseContext, DatabaseTestOptions } from '../server/testing/Dat
 import { withDatabase as withInternalDatabase } from '../server/testing/DatabaseFixture'
 
 /** The public database context, including explicit owner elevation. */
-export type WithDatabaseContext = Omit<DatabaseContext, 'captureError' | 'schema' | 'use'>
+export type WithDatabaseContext = Omit<DatabaseContext, 'schema' | 'use'>
 
 /** Public options for a consumer database test. */
 export interface WithDatabaseOptions {
