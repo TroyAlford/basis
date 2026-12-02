@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { withDatabase } from '../testing/DatabaseFixture'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { installSchema } from '../testing/Schema'
 import { EntityDefinitions } from './EntityDefinitions'
 import { MutationError } from './Mutation'
@@ -58,7 +57,7 @@ async function mutationFailure(work: () => Promise<unknown>): Promise<MutationEr
 
 describe('Graph mutations', () => {
   test('creates one object, finite batches, MTI chains, arrays, and JSON', async () => {
-    await withLifecycleDatabase('mutation-create', async database => {
+    await withDatabase('mutation-create', async database => {
       await database.use(definitions)
       const user = await database.create('User', {
         email: 'ada@example.com',
@@ -122,7 +121,7 @@ describe('Graph mutations', () => {
   })
 
   test('returns hydrated records for single mutations and counts only for sets', async () => {
-    await withLifecycleDatabase('mutation-records', async database => {
+    await withDatabase('mutation-records', async database => {
       await database.use(definitions)
       const user = await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const userRecord = user as { id: string }
@@ -223,7 +222,7 @@ describe('Graph mutations', () => {
         },
       ],
     }))
-    await withLifecycleDatabase('mutation-wide-record', async database => {
+    await withDatabase('mutation-wide-record', async database => {
       await database.use(wide)
       const created = await database.create('WideThing', { name: 'Wide' })
       const createdRecord = created as unknown as { readonly field69: unknown, readonly id: string }
@@ -261,7 +260,7 @@ describe('Graph mutations', () => {
   })
 
   test('validates payloads and rolls an entire batch back on a database constraint', async () => {
-    await withLifecycleDatabase('mutation-create-rollback', async database => {
+    await withDatabase('mutation-create-rollback', async database => {
       await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -297,7 +296,7 @@ describe('Graph mutations', () => {
   })
 
   test('edits zero-to-many frozen sets with string and structured filters', async () => {
-    await withLifecycleDatabase('mutation-edit', async database => {
+    await withDatabase('mutation-edit', async database => {
       await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -366,7 +365,7 @@ describe('Graph mutations', () => {
   })
 
   test('deletes filtered sets and preserves references and inheritance integrity', async () => {
-    await withLifecycleDatabase('mutation-delete', async database => {
+    await withDatabase('mutation-delete', async database => {
       await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -391,7 +390,7 @@ describe('Graph mutations', () => {
   })
 
   test('upserts with zero, one, and ambiguous authorized matches', async () => {
-    await withLifecycleDatabase('mutation-upsert', async database => {
+    await withDatabase('mutation-upsert', async database => {
       await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -436,7 +435,7 @@ describe('Graph mutations', () => {
   })
 
   test('requires upsert create values to satisfy the selector and repeat stably', async () => {
-    await withLifecycleDatabase('mutation-upsert-selector', async database => {
+    await withDatabase('mutation-upsert-selector', async database => {
       await database.use(definitions)
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -559,7 +558,7 @@ describe('Graph mutations', () => {
   })
 
   test('queries canonical entities through the transaction client', async () => {
-    await withLifecycleDatabase('mutation-transaction-query', async database => {
+    await withDatabase('mutation-transaction-query', async database => {
       await database.use(definitions)
       await database.tx(async tx => {
         const user = await tx.create('User', {

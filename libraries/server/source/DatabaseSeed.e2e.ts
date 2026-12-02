@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { withSeedDatabase } from '../testing/DatabaseSeed'
+import { SEED_SCHEMA } from '../../../testing/database/seed/image'
+import { useDatabaseFixture } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Operator } from './Operator'
@@ -32,7 +33,10 @@ test('queries prebuilt polymorphic descendants with indexed names', async () => 
       },
     ],
   }))
-  await withSeedDatabase(async ({ sql }) => {
+  const fixture = await useDatabaseFixture('database-seed')
+  await fixture.database.testTransaction(async tx => {
+    await tx.sql.unsafe(`set local search_path to "${SEED_SCHEMA}"`).simple()
+    const sql = tx.sql
     const options = {
       fields: ['id', 'name', 'entity', 'nickname'],
       limit: 10,
