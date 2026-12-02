@@ -14,7 +14,7 @@ const definitions = EntityDefinitions.load(JSON.stringify({
     fields: [
       { field: 'id', format: 'UUID' },
       { field: 'active', type: 'Boolean' },
-      { field: 'createdAt', type: 'Timestamp' },
+      { field: 'publishedAt', type: 'Timestamp' },
       { field: 'dueOn', type: 'Date' },
       { field: 'externalId', type: 'Number' },
       { field: 'favoriteIds', items: { format: 'UUID', type: 'ID' }, type: 'Array' },
@@ -456,11 +456,11 @@ describe('SQL.where', () => {
       values: ['2026-01-02', '2026-01-03'],
     })
     expect(SQL.where(definitions, entity, {
-      field: 'createdAt',
+      field: 'publishedAt',
       operator: Operator.Comparison.In,
       value: ['2026-01-02T03:04:05.000Z'],
     })).toEqual({
-      sql: 'WHERE "createdAt" IN ($1)',
+      sql: 'WHERE "publishedAt" IN ($1)',
       values: ['2026-01-02T03:04:05.000Z'],
     })
   })
@@ -511,7 +511,7 @@ describe('SQL.where', () => {
 
   test('supports ranges only for ordered scalar field types', () => {
     for (const [field, value] of [
-      ['createdAt', '2026-01-02T03:04:05.000Z'],
+      ['publishedAt', '2026-01-02T03:04:05.000Z'],
       ['dueOn', '2026-01-02'],
       ['externalId', 7],
       ['score', 3],
@@ -555,7 +555,7 @@ describe('SQL.where', () => {
     expect(() => SQL.where(definitions, entity, { externalId: '01' })).toThrow('not a valid number value')
     expect(() => SQL.where(definitions, entity, { dueOn: '' })).toThrow('not a valid date value')
     expect(() => SQL.where(definitions, entity, {
-      createdAt: new Date('invalid'),
+      publishedAt: new Date('invalid'),
     })).toThrow('not a valid timestamp value')
   })
 

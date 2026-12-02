@@ -25,7 +25,7 @@ const document = {
         { field: 'tags', items: { type: FieldType.String as const }, type: FieldType.Array as const },
         { field: 'metadata', type: FieldType.JSON as const },
         { field: 'dueOn', type: FieldType.Date as const },
-        { field: 'createdAt', type: FieldType.Timestamp as const },
+        { field: 'publishedAt', type: FieldType.Timestamp as const },
         { field: 'subject', target: 'Entity', type: FieldType.Entity as const },
       ],
       name: 'Note',

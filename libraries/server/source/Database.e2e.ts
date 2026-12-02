@@ -188,7 +188,7 @@ describe('Server database lifecycle', () => {
       { columnName: 'active', dataType: 'boolean', isNullable: 'NO', tableName: 'Note' },
       { columnName: 'score', dataType: 'double precision', isNullable: 'NO', tableName: 'Note' },
       { columnName: 'dueOn', dataType: 'date', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'NO', tableName: 'Note' },
+      { columnName: 'publishedAt', dataType: 'timestamp with time zone', isNullable: 'NO', tableName: 'Note' },
       { columnName: 'id', dataType: 'text', isNullable: 'NO', tableName: 'Account' },
       { columnName: 'label', dataType: 'text', isNullable: 'NO', tableName: 'Account' },
     ])
@@ -212,7 +212,7 @@ describe('Server database lifecycle', () => {
         (${accountId}, ${'Troy'}, ${'Account'})
     `
     await database.sql`
-      INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "createdAt")
+      INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
       VALUES (${keptId}, 'kept', TRUE, 1.5, '2026-01-02', NOW())
     `
     await database.sql`
@@ -738,8 +738,10 @@ describe('Server database lifecycle', () => {
       { columnName: 'id', dataType: 'text', isNullable: 'NO' },
       { columnName: 'name', dataType: 'text', isNullable: 'NO' },
       { columnName: 'entity', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
+      { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+      { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
       { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+      { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
     ])
     expect(await database.sql<{ indexName: string }[]>`
       SELECT indexname AS "indexName"
@@ -862,6 +864,10 @@ describe('Server database lifecycle', () => {
       { columnName: 'campaign.id', dataType: 'text', isNullable: 'NO' },
       { columnName: 'role', dataType: 'text', isNullable: 'NO' },
       { columnName: 'favorites', dataType: 'text', isNullable: 'NO' },
+      { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+      { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
+      { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+      { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
     ])
     expect(await database.sql<{ definition: string }[]>`
       SELECT PG_GET_CONSTRAINTDEF(oid) AS definition
@@ -875,6 +881,8 @@ describe('Server database lifecycle', () => {
       ORDER BY conname
     `).toEqual([
       { definition: 'FOREIGN KEY ("campaign.id") REFERENCES "Campaign"(id) DEFERRABLE' },
+      { definition: 'FOREIGN KEY ("createdBy.id") REFERENCES "User"(id) DEFERRABLE' },
+      { definition: 'FOREIGN KEY ("lastUpdatedBy.id") REFERENCES "User"(id) DEFERRABLE' },
       { definition: 'FOREIGN KEY ("user.id") REFERENCES "User"(id) DEFERRABLE' },
     ])
     expect((await database.sql<{ indexName: string }[]>`

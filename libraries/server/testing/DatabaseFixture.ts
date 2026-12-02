@@ -15,7 +15,7 @@ import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
 import { managedDatabaseIdentity } from '../source/ManagedPostgresService'
-import type { CreateResult, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationValues, UpsertResult } from '../source/Mutation'
+import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationValues, UpsertResult } from '../source/Mutation'
 import { MutationLifecycle, mutationRunner, validateTransactionState } from '../source/Mutation'
 import { installBasis } from '../source/Schema'
 import { ensureSeedImage } from './DatabaseImage'
@@ -48,7 +48,7 @@ export const noteDefinition = {
     { field: 'active', type: 'Boolean' },
     { field: 'score', type: 'Number' },
     { field: 'dueOn', type: 'Date' },
-    { field: 'createdAt', type: 'Timestamp' },
+    { field: 'publishedAt', type: 'Timestamp' },
   ],
   name: 'Note',
 }
@@ -1301,7 +1301,7 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
       (${row.bob}, 'Bob', 'bob@example.com')
   `
   await sql`
-    INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "createdAt")
+    INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
     VALUES (${row.note}, 'Fixture note', TRUE, 3, '2030-01-01', '2020-01-01T00:00:00Z')
   `
   await sql`
@@ -1511,8 +1511,12 @@ export async function withDatabase<T>(
       const createInput = (target: string, values: MutationValues | Iterable<MutationValues>) => (
         tx(savepoint => savepoint.create(target, values as MutationValues))
       ) as Promise<MutationRecord | CreateResult>
-      const deleteEntity = ((entity: string, filter: MutationFilter) => (
-        tx(savepoint => savepoint.delete(entity, filter))
+      const deleteEntity = ((
+        entity: string,
+        filter: MutationFilter,
+        deleteOptions?: DeleteOptions,
+      ) => (
+        tx(savepoint => savepoint.delete(entity, filter, deleteOptions))
       )) as Database['delete']
       const editEntity = ((entity: string, filter: MutationFilter, changes: MutationValues) => (
         tx(savepoint => savepoint.edit(entity, filter, changes))
@@ -1568,9 +1572,9 @@ export async function withDatabase<T>(
               assertLive()
               return createInput(target, values)
             }) as OwnerDatabase['create'],
-            delete: (entity, filter) => {
+            delete: (entity, filter, deleteOptions) => {
               assertLive()
-              return deleteEntity(entity, filter)
+              return deleteEntity(entity, filter, deleteOptions)
             },
             edit: (entity, filter, changes) => {
               assertLive()
@@ -1617,9 +1621,9 @@ export async function withDatabase<T>(
             assertRestricted()
             return createInput(target, values)
           }) as Database['create'],
-          delete: (entity, filter) => {
+          delete: (entity, filter, deleteOptions) => {
             assertRestricted()
-            return deleteEntity(entity, filter)
+            return deleteEntity(entity, filter, deleteOptions)
           },
           edit: (entity, filter, changes) => {
             assertRestricted()

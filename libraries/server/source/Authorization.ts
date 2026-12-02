@@ -164,13 +164,18 @@ export class Authorization {
   ): Promise<string | null> {
     return sql.begin(async tx => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`${provider}:${subject}`}, 0))`
-      const [existing] = await tx<{ id: string, revoked: boolean }[]>`
-        SELECT e."user.id" AS id, e."revoked"
+      const [existing] = await tx<{
+        deletedAt: string | null,
+        id: string,
+        revoked: boolean,
+      }[]>`
+        SELECT e."user.id" AS id, e."revoked", u."deletedAt" AS "deletedAt"
         FROM "ExternalIdentity" e
+        JOIN "User" u ON u."id" = e."user.id"
         WHERE e."provider" = ${provider} AND e."subject" = ${subject}
         FOR UPDATE
       `
-      if (existing?.revoked) return null
+      if (existing && (existing.revoked || existing.deletedAt !== null)) return null
       if (existing?.id) return existing.id
 
       const leaves = this.graph.definitions.concreteDescendants('User')

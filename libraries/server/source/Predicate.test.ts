@@ -9,7 +9,7 @@ const definitions = EntityDefinitions.load(JSON.stringify({
     fields: [
       { field: 'id', format: 'UUID' },
       { field: 'active', type: 'Boolean' },
-      { field: 'createdAt', type: 'Timestamp' },
+      { field: 'publishedAt', type: 'Timestamp' },
       { field: 'dueOn', type: 'Date' },
       { field: 'kind', type: 'String' },
       { enum: 'Kind', field: 'label', type: 'Enum' },
@@ -216,11 +216,11 @@ describe('Predicate.normalize', () => {
   })
 
   test('treats Date values as scalar equality operands', () => {
-    const createdAt = new Date('2026-01-02T03:04:05.000Z')
-    expect(normalize({ createdAt })).toEqual({
-      field: 'createdAt',
+    const publishedAt = new Date('2026-01-02T03:04:05.000Z')
+    expect(normalize({ publishedAt })).toEqual({
+      field: 'publishedAt',
       operator: Operator.Comparison.Equal,
-      value: createdAt,
+      value: publishedAt,
     })
   })
 
@@ -564,11 +564,11 @@ describe('Predicate.normalize', () => {
       value: ['2026-01-02', '2026-01-03'],
     })
     expect(normalize({
-      field: 'createdAt',
+      field: 'publishedAt',
       operator: Operator.Comparison.In,
       value: ['2026-01-02T03:04:05.000Z'],
     })).toEqual({
-      field: 'createdAt',
+      field: 'publishedAt',
       operator: Operator.Comparison.In,
       value: ['2026-01-02T03:04:05.000Z'],
     })

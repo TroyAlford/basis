@@ -79,6 +79,7 @@ export type {
   CollectionMutationResult,
   CollectionMutationTarget,
   CreateResult,
+  DeleteOptions,
   DeleteResult,
   EditResult,
   MutationDatabase,
@@ -94,6 +95,7 @@ export { SortDirection } from './source/SortDirection'
 export {
   Constraint,
   FieldType,
+  relationshipRecordFields,
   SNOWFLAKE_IDENTITY_PATTERN,
   UUID_IDENTITY_PATTERN,
 } from './source/EntityDefinitions'
@@ -122,6 +124,7 @@ export type {
   RelationshipDefinition,
   RelationshipDerivedCollectionDefinition,
   RelationshipEndpointDefinition,
+  RelationshipRecordFieldDefinition,
   RelationshipFieldDefinition,
   ScalarArrayElementDefinition,
   ScalarFieldDefinition,

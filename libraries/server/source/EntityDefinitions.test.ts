@@ -59,8 +59,10 @@ function rootDdl(leaves: readonly string[]): readonly string[] {
       "id" text primary key,
       "name" text not null,
       "entity" text not null,
-      "lastUpdatedBy.id" text,
+      "createdAt" timestamptz,
+      "createdBy.id" text,
       "lastUpdatedAt" timestamptz,
+      "lastUpdatedBy.id" text,
       constraint "Entity_id_format_check" check (${identityExpression('id')}),
       constraint "Entity_entity_check" check ("entity" in (${leaves.map(name => `'${name}'`).join(', ')}))
     )`,
@@ -230,7 +232,7 @@ describe('EntityDefinitions', () => {
     expect(root.name).toBe('Entity')
     expect(root.collections).toEqual([])
     expect(root.effectiveFields.map(field => field.name))
-      .toEqual(['id', 'name', 'entity', 'lastUpdatedBy', 'lastUpdatedAt'])
+      .toEqual(['id', 'name', 'entity', 'createdAt', 'createdBy', 'lastUpdatedAt', 'lastUpdatedBy'])
     expect(root.effectiveFields.every(field => field.owner === 'Entity')).toBe(true)
   })
 
@@ -542,6 +544,16 @@ describe('EntityDefinitions', () => {
         ],
       }],
     })).toThrow('unknown target entity "Missing"')
+    expect(() => load({
+      ...base,
+      relationships: [{
+        ...base.relationships[0],
+        between: [
+          { field: 'createdBy', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+      }],
+    })).toThrow('reserved for intrinsic audit metadata')
     expect(() => load({
       ...base,
       relationships: [{
@@ -886,7 +898,7 @@ describe('EntityDefinitions', () => {
         fields: [
           { field: 'id', format: 'UUID' },
           { field: 'retiredAt', nullable: true, type: 'Timestamp' },
-          { field: 'createdAt', type: 'Timestamp' },
+          { field: 'publishedAt', type: 'Timestamp' },
           { field: 'tags', items: { type: 'String' }, nullable: true, type: 'Array' },
           { field: 'payload', nullable: true, type: 'JSON' },
           { field: 'owner', nullable: false, target: 'User', type: 'Entity' },
@@ -900,7 +912,7 @@ describe('EntityDefinitions', () => {
     const ddl = entities.ddl.join('\n')
     expect(ddl).toContain('"retiredAt" timestamptz')
     expect(ddl).not.toMatch(/"retiredAt" timestamptz not null/u)
-    expect(ddl).toContain('"createdAt" timestamptz not null')
+    expect(ddl).toContain('"publishedAt" timestamptz not null')
     expect(ddl).toContain('"tags" text[]')
     expect(ddl).not.toMatch(/"tags" text\[\] not null/u)
     expect(ddl).toContain('"payload" jsonb')
@@ -924,7 +936,7 @@ describe('EntityDefinitions', () => {
           { default: true, field: 'enabled', type: 'Boolean' },
           { default: 1.5, field: 'score', type: 'Number' },
           { default: "it's", field: 'label', type: 'String' },
-          { default: '2020-01-01T00:00:00.000Z', field: 'createdAt', type: 'Timestamp' },
+          { default: '2020-01-01T00:00:00.000Z', field: 'publishedAt', type: 'Timestamp' },
           { default: ['a', 'b'], field: 'tags', items: { type: 'String' }, type: 'Array' },
           { default: { active: true }, field: 'payload', type: 'JSON' },
         ],
@@ -935,7 +947,7 @@ describe('EntityDefinitions', () => {
     expect(ddl).toContain('"enabled" boolean not null default true')
     expect(ddl).toContain('"score" double precision not null default 1.5')
     expect(ddl).toContain('"label" text not null default \'it\'\'s\'')
-    expect(ddl).toContain('"createdAt" timestamptz not null default \'2020-01-01T00:00:00.000Z\'::timestamptz')
+    expect(ddl).toContain('"publishedAt" timestamptz not null default \'2020-01-01T00:00:00.000Z\'::timestamptz')
     expect(ddl).toContain('"tags" text[] not null default ARRAY[\'a\', \'b\']')
     expect(ddl).toContain('"payload" jsonb not null default \'{"active":true}\'::jsonb')
   })
@@ -1015,10 +1027,20 @@ describe('EntityDefinitions', () => {
       .toThrow('length bounds are only valid on String fields')
   })
 
-  test('adds update tracking fields to every entity', () => {
+  test('adds automatic audit fields to every entity', () => {
     const entities = load({ entities: [{ fields: [], name: 'Note' }] })
     const note = entities.entity('Note')
-    expect(note?.effectiveFields.slice(-2)).toMatchObject([
+    expect(note?.effectiveFields.slice(-4)).toMatchObject([
+      { name: 'createdAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
+      {
+        column: 'createdBy.id',
+        name: 'createdBy',
+        nullable: true,
+        owner: 'Entity',
+        target: 'User',
+        type: FieldType.Entity,
+      },
+      { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
       {
         column: 'lastUpdatedBy.id',
         name: 'lastUpdatedBy',
@@ -1027,10 +1049,24 @@ describe('EntityDefinitions', () => {
         target: 'User',
         type: FieldType.Entity,
       },
-      { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
     ])
-    expect(entities.ddl.join('\n')).toContain('"lastUpdatedBy.id" text')
-    expect(entities.ddl.join('\n')).toContain('"lastUpdatedAt" timestamptz')
+    expect(entities.ddl.find(sql => sql.startsWith('create table "Entity"'))).toMatchSQL(`
+create table "Entity" (
+  "id" text primary key,
+  "name" text not null,
+  "entity" text not null,
+  "createdAt" timestamptz,
+  "createdBy.id" text,
+  "lastUpdatedAt" timestamptz,
+  "lastUpdatedBy.id" text,
+  constraint "Entity_id_format_check" check (("id" ~
+    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case
+      when "id" ~ '^(0|-?[1-9][0-9]*)$' and length("id") <= 20
+        then "id"::numeric between -9223372036854775808 and 9223372036854775807
+      else false
+    end)),
+  constraint "Entity_entity_check" check ("entity" in ('Note'))
+)`)
   })
 
   test('normalizes field and named uniqueness constraints into unique indexes', () => {
@@ -1331,11 +1367,22 @@ describe('EntityDefinitions', () => {
         target: 'SystemUser',
         type: FieldType.Inverse,
       },
+      { name: 'deletedAt', nullable: true, type: FieldType.Timestamp },
     ])
     expect(systemUser?.effectiveFields).toEqual([
       { format: 'UUID', name: 'id', owner: 'Entity', type: FieldType.ID },
       { name: 'name', owner: 'Entity', type: FieldType.String },
       { name: 'entity', owner: 'Entity', type: FieldType.String },
+      { name: 'createdAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
+      {
+        column: 'createdBy.id',
+        name: 'createdBy',
+        nullable: true,
+        owner: 'Entity',
+        target: 'User',
+        type: FieldType.Entity,
+      },
+      { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
       {
         column: 'lastUpdatedBy.id',
         name: 'lastUpdatedBy',
@@ -1344,8 +1391,8 @@ describe('EntityDefinitions', () => {
         target: 'User',
         type: FieldType.Entity,
       },
-      { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
       { name: 'email', owner: 'User', type: FieldType.String },
+      { name: 'deletedAt', nullable: true, owner: 'User', type: FieldType.Timestamp },
       { name: 'permissions', owner: 'SystemUser', type: FieldType.String },
       {
         column: 'manager.id',
@@ -1377,7 +1424,7 @@ describe('EntityDefinitions', () => {
           { field: 'dueOn', type: 'Date' },
           { field: 'score', type: 'Number' },
           { field: 'title', type: 'String' },
-          { field: 'createdAt', type: 'Timestamp' },
+          { field: 'publishedAt', type: 'Timestamp' },
         ],
         name: 'Note',
       }],
@@ -1414,6 +1461,12 @@ describe('EntityDefinitions', () => {
     })).toThrow('reserved for the universal identity root')
     expect(() => load({
       entities: [{ fields: [{ field: 'entity', type: 'String' }], name: 'User' }],
+    })).toThrow('reserved for the universal identity root')
+    expect(() => load({
+      entities: [{ fields: [{ field: 'createdAt', type: 'Timestamp' }], name: 'User' }],
+    })).toThrow('reserved for the universal identity root')
+    expect(() => load({
+      entities: [{ fields: [{ field: 'createdBy', target: 'User', type: 'Entity' }], name: 'User' }],
     })).toThrow('reserved for the universal identity root')
   })
 
@@ -1481,6 +1534,7 @@ describe('EntityDefinitions', () => {
       `create table "User" (
         "id" text primary key,
         "email" text not null,
+        "deletedAt" timestamptz,
         constraint "User_id_format_check" check (${identityExpression('id', 'UUID')})
       )`,
       `create table "SystemUser" (
@@ -1495,6 +1549,9 @@ describe('EntityDefinitions', () => {
         "company" text not null,
         constraint "Client_id_format_check" check (${identityExpression('id', 'UUID')})
       )`,
+      `alter table "Entity" add constraint "Entity_createdBy_fkey"
+        foreign key ("createdBy.id") references "User" ("id")
+        deferrable initially immediate`,
       `alter table "Entity" add constraint "Entity_lastUpdatedBy_fkey"
         foreign key ("lastUpdatedBy.id") references "User" ("id")
         deferrable initially immediate`,
@@ -1536,7 +1593,9 @@ describe('EntityDefinitions', () => {
   })
 
   test('emits lowercase SQL keywords', () => {
-    const sql = load(ontology).ddl.join('\n').replaceAll("'UPDATE'", '')
+    const sql = load(ontology).ddl.join('\n')
+      .replaceAll("'INSERT'", '')
+      .replaceAll("'UPDATE'", '')
     const keywords = [
       'ALTER', 'AND', 'CASE', 'CHECK', 'CONSTRAINT', 'CREATE', 'DEFERRABLE',
       'ELSE', 'END', 'FALSE', 'FOREIGN', 'GIN', 'IF', 'INDEX', 'INSERT', 'KEY',

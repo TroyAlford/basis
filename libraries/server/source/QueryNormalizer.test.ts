@@ -9,7 +9,7 @@ const definitions = EntityDefinitions.load(JSON.stringify({
     fields: [
       { field: 'id', format: 'UUID' },
       { field: 'active', type: 'Boolean' },
-      { field: 'createdAt', type: 'Timestamp' },
+      { field: 'publishedAt', type: 'Timestamp' },
       { field: 'dueOn', type: 'Date' },
       { field: 'externalId', type: 'Number' },
       { field: 'score', type: 'Number' },

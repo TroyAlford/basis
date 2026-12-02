@@ -5,13 +5,14 @@ import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { withDatabase as withInternalDatabase } from '../testing/DatabaseFixture'
+import { fixtureRows, withDatabase as withInternalDatabase } from '../testing/DatabaseFixture'
 import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { installBasis } from './Schema'
 
 const owner = '00000000-0000-4000-8000-000000000201'
 const viewer = '00000000-0000-4000-8000-000000000202'
 const workspace = '00000000-0000-4000-8000-000000000203'
+const publicActor = fixtureRows.alice
 
 const graph = new Graph({
   entities: [
@@ -47,12 +48,40 @@ const ownerProofGraph = new Graph({
   }],
 })
 
+const ownerProofOptions = {
+  graph: ownerProofGraph,
+  setup: async database => {
+    await database.sql`
+      INSERT INTO "Entity" ("id", "name", "entity")
+      VALUES (${publicActor}, 'Public actor', 'User')
+      ON CONFLICT DO NOTHING
+    `
+    await database.sql`
+      INSERT INTO "User" ("id")
+      VALUES (${publicActor})
+      ON CONFLICT DO NOTHING
+    `
+  },
+}
+
 const options = {
   graph,
   setup: async database => {
-    await database.create('User', { id: owner, name: 'Owner' })
-    await database.create('User', { id: viewer, name: 'Viewer' })
-    await database.create('Workspace', { id: workspace, name: 'Workspace' })
+    await database.sql`
+      INSERT INTO "Entity" ("id", "name", "entity")
+      VALUES
+        (${owner}, 'Owner', 'User'),
+        (${viewer}, 'Viewer', 'User'),
+        (${workspace}, 'Workspace', 'Workspace')
+    `
+    await database.sql`
+      INSERT INTO "User" ("id")
+      VALUES (${owner}), (${viewer})
+    `
+    await database.sql`
+      INSERT INTO "Workspace" ("id")
+      VALUES (${workspace})
+    `
     await database.sql`
       INSERT INTO "WorkspaceMembership" ("workspace.id", "user.id", "role")
       VALUES
@@ -149,7 +178,7 @@ describe('Public database fixture isolation', () => {
 
   test('owner work commits within the fixture boundary and restores restricted access', async () => {
     const id = randomUUID()
-    await withDatabase('public-owner-context', viewer, async database => {
+    await withDatabase('public-owner-context', publicActor, async database => {
       expect(typeof database.asOwner).toBe('function')
       await expect(database.create('OwnerProof', { id, name: 'ordinary' }))
         .rejects.toThrow(/authoriz|row-level security/i)
@@ -159,7 +188,7 @@ describe('Public database fixture isolation', () => {
           const [actor] = await sql<{ actor: string }[]>`
             SELECT current_setting('actor.id', TRUE) AS actor
           `
-          expect(actor?.actor).toBe(viewer)
+          expect(actor?.actor).toBe(publicActor)
           await sql.create('OwnerProof', { id, name: 'owner' })
         })
       })
@@ -183,11 +212,11 @@ describe('Public database fixture isolation', () => {
         SELECT current_role AS role
       `
       expect(role?.role).toBe('basis_app')
-    }, { graph: ownerProofGraph })
+    }, ownerProofOptions)
   })
 
   test('owner elevation guards ordinary access and restores after failure', async () => {
-    await withDatabase('public-owner-guard', viewer, async database => {
+    await withDatabase('public-owner-guard', publicActor, async database => {
       const cachedSql = database.sql
       let escaped: OwnerDatabase | undefined
       let escapedSql: OwnerDatabase['sql'] | undefined
@@ -226,12 +255,12 @@ describe('Public database fixture isolation', () => {
         fields: ['id'],
         where: { id: randomUUID() },
       })).toEqual([])
-    }, { graph: ownerProofGraph })
+    }, ownerProofOptions)
   })
 
   test('owner writes remain inside the consumer test boundary', async () => {
     const id = randomUUID()
-    await withDatabase('public-owner-isolation-write', viewer, async database => {
+    await withDatabase('public-owner-isolation-write', publicActor, async database => {
       await database.asOwner(ownerDatabase => ownerDatabase.tx(
         sql => sql.create('OwnerProof', { id, name: 'isolated' }),
       ))
@@ -239,14 +268,14 @@ describe('Public database fixture isolation', () => {
         fields: ['id'],
         where: { id },
       })).toEqual([{ id }])
-    }, { graph: ownerProofGraph })
+    }, ownerProofOptions)
 
-    await withDatabase('public-owner-isolation-read', viewer, async database => {
+    await withDatabase('public-owner-isolation-read', publicActor, async database => {
       expect(await database.query('OwnerProof', {
         fields: ['id'],
         where: { id },
       })).toEqual([])
-    }, { graph: ownerProofGraph })
+    }, ownerProofOptions)
   })
 
   test('rolls back owner setup before the next consumer test', async () => {

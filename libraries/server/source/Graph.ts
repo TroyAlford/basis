@@ -1576,6 +1576,9 @@ export class Graph {
   }
 
   #leafExpression(leaf: string, action: Action, alias: string, roleOnly: boolean): string | null {
+    if (action === Action.Delete && (leaf === 'User' || this.definitions.isA(leaf, 'User'))) {
+      return null
+    }
     return this.#grantExpression(leaf, action, alias, roleOnly, leaf)
   }
 

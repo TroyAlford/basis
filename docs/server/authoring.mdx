@@ -74,7 +74,7 @@ The Graph-root `enums` dictionary maps each persisted string value directly to i
 
 `Constraint.Validation` adds one named, described positive valid-state predicate. Its `where` uses the canonical predicate grammar, including field-to-field paths such as `revision.owner`, and is evaluated against the transaction-final state of Graph-native `create`/`edit`/`upsert`/`delete` writes before `db.tx` commits. `TRUE` passes; `FALSE` or `UNKNOWN` fails and rolls back the whole transaction. This is application-authored Graph validation, not a generated trigger, database-side predicate runtime, or a second transaction manager. Entity constraints apply to affected Graph-native records and their descendants; relationship constraints use the same paths but have no Graph-native edge-write boundary to enforce today.
 
-Every entity inherits the update-tracking fields `lastUpdatedBy` and `lastUpdatedAt` in addition to the universal `id`, `name`, and `entity` fields. The constructed `graph.definitions` is the canonical model. Its narrow ontology queries are intentionally public: `ancestry(name)` returns the entity through its ancestors to `Entity`, `isA(name, ancestor)` includes identity, and `concreteDescendants(name)` returns concrete leaves in declaration order. A concrete entity is its own concrete descendant; abstract names are never returned as leaves; `Entity` covers every concrete leaf. Consumers use these queries instead of walking parent links themselves.
+Every entity inherits the automatic audit fields `createdAt`, `createdBy`, `lastUpdatedAt`, and `lastUpdatedBy` in addition to the universal `id`, `name`, and `entity` fields. Basis Graph writes maintain them from the verified transaction actor context, so applications neither declare nor populate them. Actor ids resolve through persisted `User` rows; an unknown actor id is recorded as null rather than violating the attribution foreign key. Independently persisted relationship records carry the same four fields on their own table. Existing historical values are not inferred or backfilled. The constructed `graph.definitions` is the canonical model. Its narrow ontology queries are intentionally public: `ancestry(name)` returns the entity through its ancestors to `Entity`, `isA(name, ancestor)` includes identity, and `concreteDescendants(name)` returns concrete leaves in declaration order. A concrete entity is its own concrete descendant; abstract names are never returned as leaves; `Entity` covers every concrete leaf. Consumers use these queries instead of walking parent links themselves.
 
 ## Generated products
 
@@ -100,7 +100,7 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
 `basis emit` writes beneath `generated/`; `basis typecheck`, `basis lint`, and `basis compliance` run the same lifecycle automatically. No configuration lists emitters, and no custom bundle stage is required.
 
 - Built-in `TypeScriptEmitter` writes `generated/typescript/index.ts`; `JsonSchemaEmitter` writes `generated/json-schema/schemas.json`. Application emitters own their extension, folder, file names, and content. The TypeScript emitter keeps the canonical entity data interfaces and additionally emits transaction-bound mutation record types, named relationship record interfaces, declared Collection navigators, and a generated `MutationTargets` augmentation that connects target names to those records.
-- `basis/codegen` also exports the pure content generators `generateTypes(graph)` and `generateJSONSchemas(graph)` for consumers that own their own file emission.
+- `basis/codegen` also exports the pure content generators `generateTypes(graph)` and `generateJSONSchemas(graph)` for consumers that own their own file emission. The canonical `relationshipRecordFields(relationship)` helper exposes the same endpoint, owned, and intrinsic audit field metadata used by generated relationship records.
 - The JSON Schema emitter describes canonical entities only: one `$defs` entry per entity with properties, types, nullability, numeric/string bounds, identity formats, identity-only entity references, and one reusable `$defs` entry per named Graph enum with its persisted values and per-value descriptions. Every stored field is required in the full-entity representation; `null` is expressed through the property value, not by omitting the property. Inheritance composes through `allOf`/`$ref`. It does not emit mutation-operation variants or express authorization and runtime business rules; Basis mutation validation and PostgreSQL RLS remain the authorities for those decisions. Consumers can use `Partial<T>`, `Pick<T, ...>`, or an application-owned projection type.
 - `basis/visualization` emits logical and physical Mermaid ERD source. Render it with a `mermaid` fence in the docs setup; visualization never becomes a server runtime dependency.
 
@@ -127,6 +127,8 @@ export interface Reference {
 }
 
 export interface Entity extends Reference {
+  readonly createdAt: string | null
+  readonly createdBy: Reference | null
   readonly lastUpdatedAt: string | null
   readonly lastUpdatedBy: Reference | null
 }
@@ -186,10 +188,12 @@ The JSON Schema emitter produces one standards-compliant Draft 2020-12 entity do
     "Entity": {
       "allOf": [{ "$ref": "#/$defs/Reference" }],
       "properties": {
+        "createdAt": { "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }] },
+        "createdBy": { "anyOf": [{ "allOf": [{ "$ref": "#/$defs/Reference" }, { "properties": { "entity": { "const": "User" } }, "type": "object" }] }, { "type": "null" }] },
         "lastUpdatedAt": { "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }] },
         "lastUpdatedBy": { "anyOf": [{ "allOf": [{ "$ref": "#/$defs/Reference" }, { "properties": { "entity": { "const": "User" } }, "type": "object" }] }, { "type": "null" }] }
       },
-      "required": ["lastUpdatedAt", "lastUpdatedBy"],
+      "required": ["createdAt", "createdBy", "lastUpdatedAt", "lastUpdatedBy"],
       "type": "object"
     },
     "Note": {

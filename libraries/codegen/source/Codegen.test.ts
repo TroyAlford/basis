@@ -35,7 +35,7 @@ const document = {
         { field: 'tags', items: { type: FieldType.String as const }, type: FieldType.Array as const },
         { field: 'metadata', type: FieldType.JSON as const },
         { field: 'dueOn', type: FieldType.Date as const },
-        { field: 'createdAt', type: FieldType.Timestamp as const },
+        { field: 'publishedAt', type: FieldType.Timestamp as const },
         { field: 'subject', target: 'Entity', type: FieldType.Entity as const },
       ],
       name: 'Note',
@@ -196,7 +196,8 @@ describe('codegen', () => {
     const validate = compileEntity(schemas, 'Note')
     const id = '00000000-0000-4000-8000-000000000001'
     expect(validate({
-      createdAt: '2020-01-01T00:00:00.000Z',
+      createdAt: null,
+      createdBy: null,
       dueOn: '2020-01-01',
       entity: 'Note',
       id,
@@ -205,12 +206,14 @@ describe('codegen', () => {
       metadata: { kind: 'note' },
       name: 'Note',
       owner: { entity: 'User', id, name: 'Owner' },
+      publishedAt: '2020-01-01T00:00:00.000Z',
       subject: null,
       tags: ['a'],
       title: 'Title',
     })).toBe(true)
     expect(validate({
-      createdAt: '2020-01-01T00:00:00.000Z',
+      createdAt: null,
+      createdBy: null,
       dueOn: '2020-01-01',
       entity: 'Note',
       id,
@@ -219,6 +222,7 @@ describe('codegen', () => {
       metadata: { kind: 'note' },
       name: 'Note',
       owner: { entity: 'Note', id, name: 'Wrong target' },
+      publishedAt: '2020-01-01T00:00:00.000Z',
       subject: null,
       tags: ['a'],
       title: 'Title',
@@ -300,6 +304,8 @@ describe('codegen', () => {
     const childRepresentation = {
       base: 'base',
       child: 'child',
+      createdAt: null,
+      createdBy: null,
       entity: 'Grandchild',
       grandchild: 'grandchild',
       id,
@@ -312,6 +318,8 @@ describe('codegen', () => {
     expect(compileEntity(schemas, 'Grandchild')({ child: 'child', entity: 'Grandchild', id, name: 'Grandchild' }))
       .toBe(false)
     expect(compileEntity(schemas, 'Holder')({
+      createdAt: null,
+      createdBy: null,
       entity: 'Holder',
       id,
       lastUpdatedAt: null,
@@ -321,6 +329,8 @@ describe('codegen', () => {
       requiredChild: childIdentity,
     })).toBe(true)
     expect(compileEntity(schemas, 'Holder')({
+      createdAt: null,
+      createdBy: null,
       entity: 'Holder',
       id,
       lastUpdatedAt: null,
@@ -330,6 +340,8 @@ describe('codegen', () => {
     })).toBe(false)
     const nodeSchema = compileEntity(schemas, 'Node')
     expect(nodeSchema({
+      createdAt: null,
+      createdBy: null,
       entity: 'Node',
       id,
       label: 'Root',
@@ -339,6 +351,8 @@ describe('codegen', () => {
       parent: null,
     })).toBe(true)
     expect(nodeSchema({
+      createdAt: null,
+      createdBy: null,
       entity: 'Node',
       id,
       label: 'Child',
@@ -370,12 +384,14 @@ describe('codegen', () => {
     const uuid = compileEntity(schemas, 'UuidThing')
     const snowflake = compileEntity(schemas, 'SnowThing')
     const id = '00000000-0000-4000-8000-000000000001'
-    const identityBase = { lastUpdatedAt: null, lastUpdatedBy: null }
+    const identityBase = { createdAt: null, createdBy: null, lastUpdatedAt: null, lastUpdatedBy: null }
     expect(uuid({ ...identityBase, entity: 'UuidThing', id, name: 'Uuid' })).toBe(true)
     expect(uuid({ ...identityBase, entity: 'UuidThing', id: 'not-a-uuid', name: 'Uuid' })).toBe(false)
     expect(snowflake({ ...identityBase, entity: 'SnowThing', id, name: 'Snow' })).toBe(false)
     expect(snowflake({ ...identityBase, entity: 'SnowThing', id: '123456789', name: 'Snow' })).toBe(true)
     const thing = {
+      createdAt: null,
+      createdBy: null,
       entity: 'Thing',
       id,
       lastUpdatedAt: null,
@@ -510,6 +526,8 @@ ${generateTypes(graph)}
 const foo: Foo = {
   entity: $BasisEntities.Foo,
   id: '1',
+  createdAt: null,
+  createdBy: null,
   lastUpdatedAt: null,
   lastUpdatedBy: null,
   name: 'Foo',
@@ -518,6 +536,8 @@ const foo: Foo = {
 const bar: Bar = {
   entity: $BasisEntities.Bar,
   id: '2',
+  createdAt: null,
+  createdBy: null,
   lastUpdatedAt: null,
   lastUpdatedBy: null,
   name: 'Bar',
@@ -583,6 +603,8 @@ const owner: Note['owner'] = { entity: $BasisEntities.AdminUser, id: '1', name: 
     expect(createValidator().validateSchema(schemas)).toBe(true)
     const validate = compileEntity(schemas, 'EnumDocument')
     const base = {
+      createdAt: null,
+      createdBy: null,
       entity: 'EnumDocument',
       id: '00000000-0000-4000-8000-000000000001',
       lastUpdatedAt: null,

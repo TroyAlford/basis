@@ -535,8 +535,21 @@ const SNOWFLAKE_MAX_TEXT = '9223372036854775807'
 
 /** Root-owned field names that ordinary entities cannot redeclare. */
 const ROOT_FIELD_NAMES = new Set<string>([
+  'createdAt',
+  'createdBy',
+  'deletedAt',
   'entity',
+  'lastUpdatedAt',
+  'lastUpdatedBy',
   'name',
+])
+
+/** Intrinsic audit names reserved from relationship endpoint fields. */
+const AUDIT_FIELD_NAMES = new Set<string>([
+  'createdAt',
+  'createdBy',
+  'lastUpdatedAt',
+  'lastUpdatedBy',
 ])
 
 /** Formats accepted by canonical `id` refinements. */
@@ -631,15 +644,7 @@ function rootFields(format: IdentityFormat | undefined): readonly EffectiveField
     { ...(format ? { format } : {}), name: 'id', owner: 'Entity', type: FieldType.ID },
     { name: 'name', owner: 'Entity', type: FieldType.String },
     { name: 'entity', owner: 'Entity', type: FieldType.String },
-    {
-      column: 'lastUpdatedBy.id',
-      name: 'lastUpdatedBy',
-      nullable: true,
-      owner: 'Entity',
-      target: 'User',
-      type: FieldType.Entity,
-    },
-    { name: 'lastUpdatedAt', nullable: true, owner: 'Entity', type: FieldType.Timestamp },
+    ...intrinsicAuditFields('Entity'),
   ]
 }
 
@@ -684,8 +689,10 @@ function identityRoot(entities: readonly EntityDefinition[]): TableDefinition {
       { name: 'id', primaryKey: true, type: FieldType.ID },
       { name: 'name', type: FieldType.String },
       { name: 'entity', type: FieldType.String },
-      { name: 'lastUpdatedBy.id', nullable: true, type: FieldType.String },
+      { name: 'createdAt', nullable: true, type: FieldType.Timestamp },
+      { name: 'createdBy.id', nullable: true, type: FieldType.String },
       { name: 'lastUpdatedAt', nullable: true, type: FieldType.Timestamp },
+      { name: 'lastUpdatedBy.id', nullable: true, type: FieldType.String },
     ],
     indexes: [
       { columns: ['name', 'id'], name: 'Entity_name_id_idx' },
@@ -903,8 +910,21 @@ export class EntityDefinitions {
       rowSecurity: false,
       sql: createTable(table),
     }))
-    const updateOwnerConstraint = this.entities.some(entity => entity.name === 'User')
+    const hasUser = this.entities.some(entity => entity.name === 'User')
+    const auditOwnerConstraints = hasUser
       ? [{
+        column: 'createdBy.id',
+        definition: constraintDefinition(
+          'alter table "Entity" add constraint "Entity_createdBy_fkey" ' +
+            'foreign key ("createdBy.id") references "User" ("id") deferrable initially immediate',
+        ),
+        name: 'Entity_createdBy_fkey',
+        sql: 'alter table "Entity" add constraint "Entity_createdBy_fkey" ' +
+            'foreign key ("createdBy.id") references "User" ("id") deferrable initially immediate',
+        table: 'Entity',
+        target: 'User',
+        targetColumn: 'id',
+      }, {
         column: 'lastUpdatedBy.id',
         definition: constraintDefinition(
           'alter table "Entity" add constraint "Entity_lastUpdatedBy_fkey" ' +
@@ -919,7 +939,7 @@ export class EntityDefinitions {
       }] satisfies PhysicalConstraint[]
       : []
     const constraints: PhysicalConstraint[] = [
-      ...updateOwnerConstraint,
+      ...auditOwnerConstraints,
       ...this.entities.map(entity => ({
         column: 'id',
         definition: constraintDefinition(addParentConstraint(entity)),
@@ -940,16 +960,18 @@ export class EntityDefinitions {
           target: field.target,
           targetColumn: 'id',
         }))),
-      ...this.relationships.flatMap(relationship => relationshipForeignKeyDefinitions(relationship)
-        .map(definition => ({
-          column: definition.column,
-          definition: constraintDefinition(definition.statement),
-          name: definition.name,
-          sql: definition.statement,
-          table: relationship.name,
-          target: definition.target,
-          targetColumn: 'id',
-        }))),
+      ...this.relationships.flatMap(relationship => [
+        ...relationshipForeignKeyDefinitions(relationship),
+        ...(hasUser ? relationshipAuditForeignKeyDefinitions(relationship) : []),
+      ].map(definition => ({
+        column: definition.column,
+        definition: constraintDefinition(definition.statement),
+        name: definition.name,
+        sql: definition.statement,
+        table: relationship.name,
+        target: definition.target,
+        targetColumn: 'id',
+      }))),
     ]
     const lifecycle = lifecycleDefinitions(this.entities)
     return {
@@ -1177,7 +1199,16 @@ function parseEntityDocument(value: unknown): ParsedEntityDocument {
   }
 
   const enums = parseEnums(value.enums)
-  const seeds = value.entities.map(candidate => parseEntity(candidate, enums))
+  const seeds = value.entities.map(candidate => parseEntity(candidate, enums)).map(seed => {
+    if (seed.name !== 'User' || seed.fields.some(field => field.name === 'deletedAt')) return seed
+    return {
+      ...seed,
+      fields: [
+        ...seed.fields,
+        { name: 'deletedAt', nullable: true, type: FieldType.Timestamp as const },
+      ],
+    }
+  })
   const byName = new Map<string, EntitySeed>()
   for (const seed of seeds) {
     if (byName.has(seed.name)) throw invalid(`duplicate entity "${seed.name}"`)
@@ -1290,6 +1321,40 @@ export function relationshipRecordFields(
         projection: owned,
       }
     }),
+    ...intrinsicAuditFields(relationship.name).map(field => ({
+      column: fieldColumn(field),
+      field,
+      name: field.name,
+      projection: field,
+    })),
+  ]
+}
+
+/**
+ * Build the intrinsic audit fields for one record owner.
+ * @param owner - Entity or relationship owning the fields.
+ * @returns Audit field metadata in canonical order.
+ */
+function intrinsicAuditFields(owner: string): readonly EffectiveFieldDefinition[] {
+  return [
+    { name: 'createdAt', nullable: true, owner, type: FieldType.Timestamp },
+    {
+      column: 'createdBy.id',
+      name: 'createdBy',
+      nullable: true,
+      owner,
+      target: 'User',
+      type: FieldType.Entity,
+    },
+    { name: 'lastUpdatedAt', nullable: true, owner, type: FieldType.Timestamp },
+    {
+      column: 'lastUpdatedBy.id',
+      name: 'lastUpdatedBy',
+      nullable: true,
+      owner,
+      target: 'User',
+      type: FieldType.Entity,
+    },
   ]
 }
 
@@ -1802,6 +1867,12 @@ function parseRelationshipEndpoint(
   assertKnownKeys(value, ['field', 'inverse', 'target'], 'relationship endpoint')
   if (typeof value.field !== 'string' || !/^[a-z][A-Za-z0-9]*$/.test(value.field)) {
     throw invalid(`relationship "${relationshipName}" endpoint field must be a camelCase identifier`)
+  }
+  if (AUDIT_FIELD_NAMES.has(value.field)) {
+    throw invalid(
+      `relationship "${relationshipName}" endpoint field "${value.field}" ` +
+      'is reserved for intrinsic audit metadata',
+    )
   }
   if (
     value.inverse !== undefined
@@ -3700,7 +3771,11 @@ function relationshipTable(
       ...boundChecks(relationship.name, relationship.fields),
       ...enumChecks(relationship.name, relationship.fields, enums),
     ],
-    columns: [...endpointColumns, ...relationship.fields.map(fieldTableColumn)],
+    columns: [
+      ...endpointColumns,
+      ...relationship.fields.map(fieldTableColumn),
+      ...intrinsicAuditFields(relationship.name).map(fieldTableColumn),
+    ],
     indexes: validatedIndexes(relationship.name, indexes),
     name: relationship.name,
     primaryKey: endpointColumns.map(column => column.name),
@@ -3718,6 +3793,28 @@ function relationshipForeignKeyDefinitions(
   return relationship.between.map(endpoint => (
     relationshipForeignKey(relationship, endpoint)
   ))
+}
+
+/**
+ * Build audit-actor foreign-key metadata for one relationship table.
+ * @param relationship - Named relationship definition.
+ * @returns Audit reference foreign-key definitions.
+ */
+function relationshipAuditForeignKeyDefinitions(
+  relationship: RelationshipDefinition,
+): readonly RelationshipForeignKeyDefinition[] {
+  return ['createdBy', 'lastUpdatedBy'].map(name => {
+    const column = `${name}.id`
+    const constraint = `${relationship.name}_${name}_fkey`
+    return {
+      column,
+      name: constraint,
+      statement: `alter table ${quoteIdentifier(relationship.name)} ` +
+        `add constraint ${quoteIdentifier(constraint)} foreign key (${quoteIdentifier(column)}) ` +
+        'references "User" ("id") deferrable initially immediate',
+      target: 'User',
+    }
+  })
 }
 
 /**

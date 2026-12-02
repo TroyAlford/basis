@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { useDatabaseFixture } from '../testing/DatabaseFixture'
 import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { EntityDefinitions } from './EntityDefinitions'
-import { Action, Graph, Security } from './Graph'
+import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 import { DDL } from './Schema'
 
 /**
@@ -184,6 +184,126 @@ describe('Reviewed schema evolution', () => {
       const readiness = await DDL.readiness(database.sql, artifact)
       expect(readiness.ready).toBe(true)
       expect(readiness.discrepancies).toEqual([])
+    }, { fresh: true })
+  })
+
+  test('refreshes substrate identity denials through a reviewed upgrade', async () => {
+    const appRole = `basis_identity_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+    await withLifecycleDatabase('migration-identity-upgrade', async database => {
+      await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
+      const firstGraph = new Graph({
+        entities: [{ fields: [{ field: 'email', type: 'String' }], name: 'User' }],
+        schema: database.schema,
+      })
+      const first = DDL.review(DDL.plan({
+        actual: await DDL.introspect(database.sql),
+        appRole,
+        desired: { physicalSchema: () => firstGraph.physicalSchema(appRole, false) },
+      }), {
+        appRole,
+        schema: database.schema,
+        version: migrationVersion('001-identity'),
+      })
+      await DDL.apply(database.sql, first)
+
+      const user = randomUUID()
+      const external = randomUUID()
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${user}, 'Deleted user', 'User'),
+          (${ADMIN_ROLE_ID}, 'Administrator', 'Role'),
+          (${external}, 'test:deleted', 'ExternalIdentity')
+        ON CONFLICT DO NOTHING
+      `
+      await database.sql`
+        INSERT INTO "User" ("id", "email")
+        VALUES (${user}, 'deleted@example.com')
+      `
+      await database.sql`
+        INSERT INTO "Role" ("id", "description")
+        VALUES (${ADMIN_ROLE_ID}, 'Administrator')
+        ON CONFLICT DO NOTHING
+      `
+      await database.sql`
+        INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
+        VALUES (${external}, 'test', 'deleted', FALSE, ${user})
+      `
+      await database.sql`
+        INSERT INTO "UserRole" ("user.id", "role.id")
+        VALUES (${user}, ${ADMIN_ROLE_ID})
+      `
+      await database.sql`
+        UPDATE "User"
+        SET "deletedAt" = statement_timestamp()
+        WHERE "id" = ${user}
+      `
+      await database.sql.unsafe(`
+        CREATE OR REPLACE FUNCTION basis.resolve_identity(target_schema text, candidate text)
+        RETURNS text
+        LANGUAGE plpgsql STABLE SECURITY DEFINER AS $$
+        DECLARE
+          present text;
+        BEGIN
+          EXECUTE format(
+            'SELECT u."id" FROM %I.%I u ' ||
+              'WHERE u."id" = $1 AND EXISTS (' ||
+                'SELECT 1 FROM %I.%I e ' ||
+                'WHERE e."user.id" = u."id" AND e."revoked" = false' ||
+              ') LIMIT 1',
+            target_schema, 'User', target_schema, 'ExternalIdentity'
+          ) INTO present USING candidate;
+          RETURN present;
+        END $$;
+
+        CREATE OR REPLACE FUNCTION basis.has_role(target_schema text, role_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql STABLE SECURITY DEFINER AS $$
+        DECLARE
+          present boolean;
+        BEGIN
+          EXECUTE format(
+            'SELECT EXISTS (SELECT 1 FROM %I.%I ur ' ||
+              'JOIN %I.%I u ON u."id" = ur."user.id" WHERE ur."role.id" = $1 ' ||
+              'AND ur."user.id" = current_setting(%L, true))',
+            target_schema, 'UserRole', target_schema, 'User', 'actor.id'
+          ) INTO present USING role_id;
+          RETURN present;
+        END $$;
+      `).simple()
+      await database.sql`
+        SELECT set_config('actor.id', ${user}, TRUE)
+      `
+      expect(await database.sql<{ id: string | null, role: boolean }[]>`
+        SELECT
+          basis.resolve_identity(${database.schema}, ${user}) AS "id",
+          basis.has_role(${database.schema}, ${ADMIN_ROLE_ID}) AS "role"
+      `).toEqual([{ id: user, role: true }])
+
+      const secondGraph = new Graph({
+        entities: [
+          { fields: [{ field: 'email', type: 'String' }], name: 'User' },
+          { fields: [{ field: 'title', type: 'String' }], name: 'Tag' },
+        ],
+        schema: database.schema,
+      })
+      const second = DDL.review(DDL.plan({
+        actual: await DDL.introspect(database.sql),
+        appRole,
+        desired: { physicalSchema: () => secondGraph.physicalSchema(appRole, false) },
+        previous: firstGraph.definitions,
+        previousPhysical: firstGraph.physicalSchema(appRole, false),
+      }), {
+        appRole,
+        schema: database.schema,
+        version: migrationVersion('002-tag'),
+      })
+      await DDL.apply(database.sql, second)
+      expect(await database.sql<{ id: string | null, role: boolean }[]>`
+        SELECT
+          basis.resolve_identity(${database.schema}, ${user}) AS "id",
+          basis.has_role(${database.schema}, ${ADMIN_ROLE_ID}) AS "role"
+      `).toEqual([{ id: null, role: false }])
     }, { fresh: true })
   })
 

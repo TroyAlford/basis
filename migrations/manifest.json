@@ -4,7 +4,8 @@
     "0002-release.json",
     "0003-release.json",
     "0004-release.json",
-    "0005-release.json"
+    "0005-release.json",
+    "0006-release.json"
   ],
-  "version": "1.4.0"
+  "version": "1.5.0"
 }
