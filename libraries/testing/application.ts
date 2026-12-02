@@ -303,9 +303,13 @@ async function startApplicationOnce(
 /**
  * Build the deterministic page visitor for one running application.
  * @param url - Base application URL.
+ * @param headers - Extra same-origin headers for every request.
  * @returns The visit function.
  */
-export function createVisit(url: string): ApplicationHandle['visit'] {
+export function createVisit(
+  url: string,
+  headers: Readonly<Record<string, string>> = {},
+): ApplicationHandle['visit'] {
   return async <T>(
     path: string,
     optionsOrFn: VisitOptions | VisitCallback<T>,
@@ -316,6 +320,7 @@ export function createVisit(url: string): ApplicationHandle['visit'] {
 
     return await withPage(async page => {
       await installNetwork(page, visitOptions)
+      if (Object.keys(headers).length > 0) await page.setExtraHTTPHeaders(headers)
       if (visitOptions.init) await visitOptions.init(page)
       await page.goto(`${url}${path}`, { waitUntil: 'load' })
       return await callback(page)

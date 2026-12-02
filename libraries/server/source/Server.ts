@@ -46,6 +46,7 @@ import { createSocket, normalizeSocketTemplate } from './Sockets'
 import { sseResponse } from './Sse'
 import type { StaticMount } from './StaticMount'
 import { internalStateRoot, isInternalStatePath, isWithinPath, normalizeMountPrefix, publicStaticFile, serveMount } from './StaticMount'
+import { runTestScope } from './TestScope'
 import type { VendorBuild } from './Vendor'
 import { buildVendorBundle, discoverVendorSpecifiers } from './Vendor'
 
@@ -1658,7 +1659,17 @@ export class Server<
    * @param request - The incoming request.
    * @returns The response, or `undefined` when a WebSocket upgrade is handled.
    */
-  handle = async (request: Request): Promise<Response | undefined> => {
+  handle = async (request: Request): Promise<Response | undefined> => runTestScope(
+    request.headers.get('x-basis-test-scope'),
+    () => this.#dispatch(request),
+  )
+
+  /**
+   * Dispatch one request inside its optional test scope.
+   * @param request - The incoming request.
+   * @returns The response, or `undefined` when a WebSocket upgrade is handled.
+   */
+  #dispatch = async (request: Request): Promise<Response | undefined> => {
     // Every WebSocket upgrade is dispatched to a registered socket route.
     if (request.headers.get('upgrade') === 'websocket') {
       const uri = parseURI(request.url)

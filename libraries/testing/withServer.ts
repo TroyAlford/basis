@@ -1,7 +1,12 @@
 import { Logger } from 'basis/logger'
+import { randomUUID } from 'node:crypto'
+import type { Page } from 'playwright'
+import type { Database, DatabaseTransaction, OwnerDatabase, QueryOptions } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
+import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationFilter, MutationRecord, MutationValues, UpsertResult } from '../server/source/Mutation'
 import type { Server } from '../server/source/Server'
-import type { ApplicationHandle } from './application'
+import { currentTestScope, registerTestScope, runTestScope } from '../server/source/TestScope'
+import type { VisitOptions } from './application'
 import { createVisit } from './application'
 import { registerRunCleanup } from './lifecycle'
 import type { WithDatabaseContext, WithDatabaseOptions } from './withDatabase'
@@ -25,7 +30,10 @@ export interface WithServerServices {
   /** Dispatch one request through the real server routing stack. */
   readonly request: (path: string, init?: RequestInit) => Promise<Response>,
   /** Visit one path with the shared deterministic browser fixture. */
-  readonly visit: ApplicationHandle['visit'],
+  readonly visit: {
+    <T>(path: string, work: (page: Page) => Promise<T> | T): Promise<T>,
+    <T>(path: string, options: VisitOptions, work: (page: Page) => Promise<T> | T): Promise<T>,
+  },
 }
 
 /** One started server shared by a factory for the run. */
@@ -33,7 +41,6 @@ interface RunningServer {
   queue: Promise<void>,
   server: Server,
   url: string,
-  visit: ApplicationHandle['visit'],
 }
 
 const servers = new WeakMap<ServerFactory, Promise<RunningServer>>()
@@ -61,14 +68,20 @@ export async function withServer<T>(
   await previous
   try {
     return await withDatabase(label, async db => {
-      running.server.testDatabase(db)
-      return work({
-        db,
-        request: async (path, init) => running.server.handle(
-          new Request(new URL(path, running.url), init),
-        ) as Promise<Response>,
-        visit: running.visit,
-      })
+      const token = randomUUID()
+      const unregister = registerTestScope(token, db)
+      const visit = createVisit(running.url, { 'x-basis-test-scope': token })
+      try {
+        return await runTestScope(token, () => work({
+          db,
+          request: (path, init) => runTestScope(token, () => running.server.handle(
+            new Request(new URL(path, running.url), init),
+          ) as Promise<Response>),
+          visit,
+        }))
+      } finally {
+        unregister()
+      }
     }, options)
   } finally {
     release()
@@ -95,17 +108,74 @@ async function serverFor(factory: ServerFactory): Promise<RunningServer> {
  * @returns The running server handle.
  */
 async function startServer(factory: ServerFactory): Promise<RunningServer> {
-  const server = factory().start({
+  const database = new ServerDatabase()
+  const server = factory().testDatabase(database).start({
     hostname: '127.0.0.1',
     logger: new Logger({ silent: true }),
     port: 0,
   })
-  const running: RunningServer = {
+  await server.ready()
+  const url = `http://127.0.0.1:${server.port ?? 0}`
+  registerRunCleanup(() => server.shutdown())
+  return {
     queue: Promise.resolve(),
     server,
-    url: `http://127.0.0.1:${server.port ?? 0}`,
-    visit: createVisit(`http://127.0.0.1:${server.port ?? 0}`),
+    url,
   }
-  registerRunCleanup(() => server.shutdown())
-  return running
+}
+
+/** Stable server database identity delegating to the active per-test scope. */
+class ServerDatabase implements Database {
+  get closed(): boolean {
+    return false
+  }
+
+  get sql(): Database['sql'] {
+    return this.#current().sql
+  }
+
+  asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
+    return (this.#current() as unknown as Database).asOwner(work)
+  }
+
+  close(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  connect(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  create<RecordShape extends MutationRecord = MutationRecord>(
+    target: string,
+    values: MutationValues | Iterable<MutationValues>,
+  ): Promise<RecordShape | CreateResult> {
+    return this.#current().create(target, values as MutationValues) as Promise<RecordShape | CreateResult>
+  }
+
+  delete(entity: string, filter: MutationFilter, options?: DeleteOptions): Promise<DeleteResult> {
+    return this.#current().delete(entity, filter, options)
+  }
+
+  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
+    return this.#current().edit(entity, filter, changes)
+  }
+
+  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
+    return this.#current().query<T>(entity, options)
+  }
+
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+    return this.#current().tx(callback)
+  }
+
+  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
+    return this.#current().upsert(entity, filter, values)
+  }
+
+  #current(): OwnerDatabase {
+    const database = currentTestScope()
+    if (!database) throw new Error('Database-backed server request requires an active test scope')
+    return database
+  }
 }
