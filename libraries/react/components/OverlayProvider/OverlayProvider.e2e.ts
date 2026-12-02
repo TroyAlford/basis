@@ -1,7 +1,8 @@
 import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
-import type { ApplicationHandle } from '../../../testing'
-import { describe, test, useApplication } from '../../../testing'
+import { describe, test } from '../../../testing'
+import type { ApplicationHandle } from '../../../testing/application'
+import { acquireApplication } from '../../../testing/application'
 import { getBrowser } from '../../../testing/browser'
 
 setDefaultTimeout(30_000)
@@ -19,7 +20,7 @@ describe('overlay real browser', () => {
   let app: ApplicationHandle
 
   beforeAll(async () => {
-    app = await useApplication(options)
+    app = await acquireApplication(options)
     await getBrowser()
   })
 

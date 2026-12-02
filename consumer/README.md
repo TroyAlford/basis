@@ -19,7 +19,7 @@ import { Environment } from 'basis/configuration'
 import { run, runAsync } from 'basis/utilities'
 import { Logger } from 'basis/logger'
 import { Identity } from 'basis/oauth'
-import { matchScreenshot, test, useApplication } from 'basis/testing'
+import { matchScreenshot, test, withApplication } from 'basis/testing'
 ```
 
 Supported surfaces are `basis/cli`, `basis/configuration`, `basis/eslint`, `basis/logger`, `basis/markdown`, `basis/oauth`, `basis/react`, `basis/react/icons`, `basis/review`, `basis/serve`, `basis/server`, `basis/stylelint`, `basis/testing`, `basis/testing/bun`, and `basis/tsconfig/*`. Internal workspaces are not consumer imports; see [Reference](../docs/reference.mdx).
@@ -70,7 +70,7 @@ Add the preload to `bunfig.toml`:
 preload = ["basis/testing/bun"]
 ```
 
-A test file's suffix selects its lane: `*.test.ts(x)` runs by default; `*.screenshot.tsx` and `*.e2e.ts` are opt-in lanes run by the repository scripts. `basis/testing` provides `render`, `Simulate`, `waitFor`, `matchScreenshot`, and `useApplication`. See [Testing & Visual Snapshots](../docs/testing.md).
+A test file's suffix selects its lane: `*.test.ts(x)` runs by default; `*.screenshot.tsx` and `*.e2e.ts` are opt-in lanes run by the repository scripts. `basis/testing` provides `render`, `Simulate`, `waitFor`, `matchScreenshot`, and `withApplication`. See [Testing & Visual Snapshots](../docs/testing.md).
 
 ## Documentation
 

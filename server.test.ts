@@ -1,9 +1,11 @@
-import { useApplication } from 'basis/testing'
+/* eslint-disable @basis/no-direct-testing-internals */
+// Process lifecycle proof uses the internal application acquisition.
 import { describe, expect, test } from 'bun:test'
+import { acquireApplication } from './libraries/testing/application'
 
 describe('docs server entrypoint', () => {
   test('starts from the repository root and serves the documentation application', async () => {
-    const application = await useApplication({
+    const application = await acquireApplication({
       cwd: import.meta.dir,
       entry: './server.ts',
       env: { NODE_ENV: 'development' },

@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noDirectBrowserLifecycle')
-  expect(messages[0]?.message).toContain('useApplication')
+  expect(messages[0]?.message).toContain('withApplication')
 }
 
 describe('noDirectBrowserLifecycle', () => {
@@ -77,8 +77,8 @@ describe('noDirectBrowserLifecycle', () => {
 
   test('allows the Basis application fixture', () => {
     expect(lint([
-      'import { useApplication } from \'basis/testing\'',
-      'await useApplication({ visit: async ({ page }) => page.goto(\'/\') })',
+      'import { withApplication } from \'basis/testing\'',
+      'await withApplication({ visit: async ({ page }) => page.goto(\'/\') })',
     ].join('\n'))).toHaveLength(0)
   })
 })

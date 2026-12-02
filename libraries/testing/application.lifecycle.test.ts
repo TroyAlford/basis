@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tempDirectory } from './tempDirectory'
 
 /*
- * Lifecycle proof for `useApplication`.
+ * Lifecycle proof for `acquireApplication`.
  *
  * These run real child `bun test` processes so the process-wide registry is
  * exercised across Bun's per-file module registry, and the preload teardown runs
@@ -50,7 +50,7 @@ process.on('SIGINT', stop)
  */
 const suite = (body: string): string => `
 import { expect, test } from 'bun:test'
-import { stopApplications, useApplication } from '${application}'
+import { stopApplications, acquireApplication } from '${application}'
 
 ${body}
 `.trim()
@@ -61,7 +61,7 @@ ${body}
  * @returns The test module source.
  */
 const bootSuite = (name: string): string => suite(
-  `test('${name}', async () => {\n  await useApplication({ entry: './app.ts' })\n})`,
+  `test('${name}', async () => {\n  await acquireApplication({ entry: './app.ts' })\n})`,
 )
 
 /**
@@ -75,8 +75,8 @@ function eagerPreload(entry: string, timeoutMs?: number): string {
     ? `{ entry: '${entry}' }`
     : `{ entry: '${entry}', timeoutMs: ${timeoutMs} }`
   return `
-import { useApplication } from '${application}'
-await useApplication(${options})
+import { acquireApplication } from '${application}'
+await acquireApplication(${options})
 
   `.trim()
 }
@@ -220,7 +220,7 @@ async function run(
   }
 }
 
-describe('useApplication lifecycle', () => {
+describe('acquireApplication lifecycle', () => {
   test('boots once and stops once across several files sharing an entry', async () => {
     const target = fixture({
       'a.test.ts': bootSuite('a'),
@@ -237,9 +237,9 @@ describe('useApplication lifecycle', () => {
       'a.test.ts': suite(
         "test('identities', async () => {\n" +
         '  const [first, second, third] = await Promise.all([\n' +
-        "    useApplication({ entry: './app.ts', env: { MODE: 'a' } }),\n" +
-        "    useApplication({ entry: './app.ts', env: { MODE: 'b' } }),\n" +
-        "    useApplication({ entry: './app.ts', env: { MODE: 'a' } }),\n" +
+        "    acquireApplication({ entry: './app.ts', env: { MODE: 'a' } }),\n" +
+        "    acquireApplication({ entry: './app.ts', env: { MODE: 'b' } }),\n" +
+        "    acquireApplication({ entry: './app.ts', env: { MODE: 'a' } }),\n" +
         '  ])\n' +
         '  expect(first).not.toBe(second)\n' +
         '  expect(first).toBe(third)\n' +
@@ -257,8 +257,8 @@ describe('useApplication lifecycle', () => {
       'a.test.ts': suite(
         "test('distinct', async () => {\n" +
         '  const [first, second] = await Promise.all([\n' +
-        "    useApplication({ entry: './app.ts' }),\n" +
-        "    useApplication({ entry: './app2.ts' }),\n" +
+        "    acquireApplication({ entry: './app.ts' }),\n" +
+        "    acquireApplication({ entry: './app2.ts' }),\n" +
         '  ])\n' +
         '  expect(first.url).not.toBe(second.url)\n' +
         '})',
@@ -276,8 +276,8 @@ describe('useApplication lifecycle', () => {
       'a.test.ts': suite(
         "test('concurrent', async () => {\n" +
         '  const [first, second] = await Promise.all([\n' +
-        "    useApplication({ entry: './app.ts' }),\n" +
-        "    useApplication({ entry: './app.ts' }),\n" +
+        "    acquireApplication({ entry: './app.ts' }),\n" +
+        "    acquireApplication({ entry: './app.ts' }),\n" +
         '  ])\n' +
         '  expect(first).toBe(second)\n' +
         '})',
@@ -293,9 +293,9 @@ describe('useApplication lifecycle', () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('reuse', async () => {\n" +
-        "  const first = await useApplication({ entry: './app.ts' })\n" +
+        "  const first = await acquireApplication({ entry: './app.ts' })\n" +
         '  await first.stop()\n' +
-        "  const second = await useApplication({ entry: './app.ts' })\n" +
+        "  const second = await acquireApplication({ entry: './app.ts' })\n" +
         '  expect(second).not.toBe(first)\n' +
         '  await second.stop()\n' +
         '})',
@@ -311,7 +311,7 @@ describe('useApplication lifecycle', () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('fails', async () => {\n" +
-        "  await useApplication({ entry: './app.ts' })\n" +
+        "  await acquireApplication({ entry: './app.ts' })\n" +
         '  expect(1).toBe(2)\n' +
         '})',
       ),
@@ -326,7 +326,7 @@ describe('useApplication lifecycle', () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('throws', async () => {\n" +
-        "  await useApplication({ entry: './app.ts' })\n" +
+        "  await acquireApplication({ entry: './app.ts' })\n" +
         "  throw new Error('boom')\n" +
         '})',
       ),
@@ -352,7 +352,7 @@ describe('useApplication lifecycle', () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('waits', async () => {\n" +
-        "  await useApplication({ entry: './app.ts' })\n" +
+        "  await acquireApplication({ entry: './app.ts' })\n" +
         '  await Bun.sleep(10_000)\n' +
         '})',
       ),
@@ -369,7 +369,7 @@ describe('useApplication lifecycle', () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('waits', async () => {\n" +
-        "  await useApplication({ entry: './app.ts' })\n" +
+        "  await acquireApplication({ entry: './app.ts' })\n" +
         '  await Bun.sleep(10_000)\n' +
         '})',
       ),
@@ -386,7 +386,7 @@ describe('useApplication lifecycle', () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('idempotent', async () => {\n" +
-        "  await useApplication({ entry: './app.ts' })\n" +
+        "  await acquireApplication({ entry: './app.ts' })\n" +
         '  await Promise.all([stopApplications(), stopApplications()])\n' +
         '  await stopApplications()\n' +
         '})',
@@ -404,7 +404,7 @@ describe('useApplication lifecycle', () => {
       {
         'a.test.ts': suite(
           "test('reuses the eager boot', async () => {\n" +
-          "  const app = await useApplication({ entry: './app.ts' })\n" +
+          "  const app = await acquireApplication({ entry: './app.ts' })\n" +
           "  expect(app.url).toContain('http://')\n" +
           '})',
         ),
@@ -442,9 +442,9 @@ describe('useApplication lifecycle', () => {
       'a.test.ts': suite(
         "test('spellings', async () => {\n" +
         '  const [relative, dotted, absolute] = await Promise.all([\n' +
-        "    useApplication({ entry: './app.ts' }),\n" +
-        "    useApplication({ cwd: '.', entry: 'app.ts' }),\n" +
-        '    useApplication({ cwd: process.cwd(), entry: `${process.cwd()}/app.ts` }),\n' +
+        "    acquireApplication({ entry: './app.ts' }),\n" +
+        "    acquireApplication({ cwd: '.', entry: 'app.ts' }),\n" +
+        '    acquireApplication({ cwd: process.cwd(), entry: `${process.cwd()}/app.ts` }),\n' +
         '  ])\n' +
         '  expect(relative).toBe(dotted)\n' +
         '  expect(relative).toBe(absolute)\n' +
@@ -457,13 +457,13 @@ describe('useApplication lifecycle', () => {
     expect(activity.stops).toBe(1)
   })
 
-  test('rejects useApplication after teardown instead of leaking a server', async () => {
+  test('rejects acquireApplication after teardown instead of leaking a server', async () => {
     const target = fixture({
       'a.test.ts': suite(
         "test('post-stop', async () => {\n" +
-        "  await useApplication({ entry: './app.ts' })\n" +
+        "  await acquireApplication({ entry: './app.ts' })\n" +
         '  await stopApplications()\n' +
-        "  await expect(useApplication({ entry: './app.ts' })).rejects.toThrow('stopped')\n" +
+        "  await expect(acquireApplication({ entry: './app.ts' })).rejects.toThrow('stopped')\n" +
         '})',
       ),
     })

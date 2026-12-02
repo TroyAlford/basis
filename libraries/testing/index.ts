@@ -1,9 +1,10 @@
-export { startApplication, useApplication } from './application'
+export { withApplication } from './application'
 export type {
-  ApplicationHandle,
-  StartApplicationOptions,
+  ApplicationFactory,
   VisitCallback,
   VisitOptions,
+  WithApplicationOptions,
+  WithApplicationServices,
 } from './application'
 export type { StubResponse } from './network'
 export { registerRunCleanup } from './lifecycle'
@@ -21,7 +22,5 @@ export type { ScreenshotComparison, ScreenshotOptions } from './snapshots'
 
 export { withDatabase } from './withDatabase'
 export type { WithDatabaseOptions } from './withDatabase'
-export { withServer } from './withServer'
-export type { ServerFactory, WithServerOptions, WithServerServices } from './withServer'
 export { compileEntityQuery } from '../server/source/Database'
 export type { CompiledEntityQuery } from '../server/source/Database'

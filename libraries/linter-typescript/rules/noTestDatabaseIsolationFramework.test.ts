@@ -61,9 +61,9 @@ describe('noTestDatabaseIsolationFramework', () => {
 
   test('allows the internal Basis fixture and lifecycle helpers', () => {
     expect(lint([
-      'import { useDatabaseFixture } from \'../testing/DatabaseFixture\'',
+      'import { withDatabase } from \'../testing/DatabaseFixture\'',
       'import { withLifecycleDatabase } from \'../testing/DatabaseLifecycle\'',
-      'await useDatabaseFixture(\'test\')',
+      'await withDatabase(\'test\')',
       'await withLifecycleDatabase(\'test\', () => undefined)',
     ].join('\n'))).toHaveLength(0)
   })

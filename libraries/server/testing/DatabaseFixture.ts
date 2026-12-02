@@ -1053,7 +1053,9 @@ export async function withDatabase<T>(
       ownerDatabase.setActor(actor)
       if (owner) {
         await scope.native.unsafe('reset role').simple()
-        value = await runAsActor({ id: actor }, () => callback(ownerDatabase))
+        value = actor === null
+          ? await callback(ownerDatabase)
+          : await runAsActor({ id: actor }, () => callback(ownerDatabase))
         throw rollback
       }
       await options.setup?.(ownerDatabase)
@@ -1068,7 +1070,9 @@ export async function withDatabase<T>(
         true,
       )
       database.setActor(actor)
-      value = await runAsActor({ id: actor }, () => callback(database))
+      value = actor === null
+        ? await callback(database)
+        : await runAsActor({ id: actor }, () => callback(database))
       throw rollback
     })
   } catch (error) {

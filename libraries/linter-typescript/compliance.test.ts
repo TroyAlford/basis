@@ -128,8 +128,8 @@ describe('createComplianceConfig', () => {
 
   test('allows application visits in test source', () => {
     const code = [
-      'import { useApplication } from \'basis/testing\'',
-      'const app = await useApplication({ entry: \'./serve.ts\' })',
+      'import { withApplication } from \'basis/testing\'',
+      'const app = await withApplication({ entry: \'./serve.ts\' })',
       'await app.visit(\'/workspace\', async page => page.click(\'button\'))',
     ].join('\n')
     expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])

@@ -2,7 +2,7 @@ import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 import type { ApplicationHandle } from './application'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 import { matchScreenshot } from './matchScreenshot'
 import { describe, test } from './test'
 
@@ -41,7 +41,7 @@ describe('testing/docs', () => {
   let app: ApplicationHandle
 
   beforeAll(async () => {
-    app = await useApplication({
+    app = await acquireApplication({
       cwd: root,
       entry: './testing/docs/serve.ts',
       timeoutMs: 120_000,

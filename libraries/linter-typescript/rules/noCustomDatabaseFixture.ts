@@ -79,7 +79,7 @@ export const noCustomDatabaseFixture: Rule.RuleModule = {
     messages: {
       noCustomDatabaseFixture: [
         'Consumer-owned database containers, clients, and fixtures are not allowed.',
-        ' Use `useDatabaseFixture` from `basis/testing` instead.',
+        ' Use `withDatabase` from `basis/testing` instead.',
       ].join(''),
     },
     schema: [],

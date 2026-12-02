@@ -22,6 +22,7 @@ import { tempDirectory } from './tempDirectory'
 const repoRoot = join(import.meta.dir, '..', '..')
 const preload = join(repoRoot, 'libraries', 'testing', 'bun.ts')
 const testing = join(repoRoot, 'libraries', 'testing', 'index.ts')
+const testingApplication = join(repoRoot, 'libraries', 'testing', 'application.ts')
 const react = join(repoRoot, 'libraries', 'react', 'index.ts')
 const applicationEntry = './testing/e2e/serve.ts'
 
@@ -73,9 +74,10 @@ test(${JSON.stringify(`${label} repeats`)}, async () => {
  */
 function applicationSuite(): string {
   return `
-import { matchScreenshot, test, useApplication } from ${JSON.stringify(testing)}
+import { matchScreenshot, test } from ${JSON.stringify(testing)}
+import { acquireApplication } from ${JSON.stringify(testingApplication)}
 
-const app = await useApplication({
+const app = await acquireApplication({
   cwd: ${JSON.stringify(repoRoot)},
   entry: ${JSON.stringify(applicationEntry)},
   timeoutMs: 120_000,

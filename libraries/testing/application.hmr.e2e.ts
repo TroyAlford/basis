@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test'
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -47,7 +47,7 @@ export class Application extends Component {
 
 test('serves updated browser source through native HMR without restarting', async () => {
   const directory = fixture()
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: directory,
     development: true,
     entry: './serve.ts',

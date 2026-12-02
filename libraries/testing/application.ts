@@ -1,12 +1,24 @@
-import { createHash } from 'node:crypto'
+import { Logger } from 'basis/logger'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { get } from 'node:http'
 import { join, resolve as resolvePath } from 'node:path'
 import type { Page } from 'playwright'
+import type { DatabaseTransactionScope, OperationalDatabase } from '../server/source/Database'
+import { PostgresDatabase } from '../server/source/Database'
+import type { Graph } from '../server/source/Graph'
+import { Graph as GraphModel } from '../server/source/Graph'
+import type { Server } from '../server/source/Server'
+import { TEST_DATABASE, TEST_SCOPE } from '../server/source/Server'
+import { useDatabaseFixture } from '../server/testing/DatabaseFixture'
 import type { Viewport } from './browser'
 import { withPage } from './browser'
+import { nativeGlobals } from './happydom'
 import type { NetworkOptions } from './network'
 import { installNetwork } from './network'
+import type { WithDatabaseOptions } from './withDatabase'
+import { withDatabase } from './withDatabase'
 
 /** Options for {@link startApplication}. */
 export interface StartApplicationOptions {
@@ -367,7 +379,7 @@ function applicationIdentityKey(identity: ApplicationIdentity): string {
 /*
  * Run-scoped application fixture.
  *
- * `startApplication` is the low-level primitive. `useApplication` memoises one
+ * `startApplication` is the low-level primitive. `acquireApplication` memoises one
  * handle per application identity for the whole Bun test process; the testing
  * preload stops every handle at teardown, including after failures and
  * `SIGINT`/`SIGTERM`. No application server outlives the run.
@@ -376,10 +388,342 @@ function applicationIdentityKey(identity: ApplicationIdentity): string {
 /** The `globalThis` property that holds the process-wide application registry. */
 const REGISTRY_PROPERTY = '__basisTestingApplications'
 
+/** One stable unstarted application factory receiving the installed Graph. */
+export type ApplicationFactory<AppContext extends object = Record<string, never>> = (
+  installedGraph: Graph,
+) => Server<AppContext>
+
+/** Options for one database-backed application test. */
+export interface WithApplicationOptions<
+  AppContext extends object = Record<string, never>,
+> extends Omit<WithDatabaseOptions, 'actor'> {
+  /** Verified actor identity for direct database access, or null for anonymous. */
+  readonly actor?: string | null,
+  /** Stable module-level application factory. */
+  readonly factory: ApplicationFactory<AppContext>,
+  /** Graph installed for the fixture database and application. */
+  readonly graph: Graph,
+}
+
+/** Services supplied to one application test callback. */
+export interface WithApplicationServices<AppContext extends object = Record<string, never>> {
+  /** The scoped fixture database backing the running application. */
+  readonly db: OperationalDatabase,
+  /** Dispatch one request through the real application listener. */
+  readonly request: (path: string, init?: RequestInit) => Promise<Response>,
+  /** The running application server. */
+  readonly server: Server<AppContext>,
+  /** Base URL of the running application. */
+  readonly url: string,
+  /** Visit one path with the shared deterministic browser fixture. */
+  readonly visit: {
+    <T>(path: string, work: (page: Page) => Promise<T> | T): Promise<T>,
+    <T>(path: string, options: VisitOptions, work: (page: Page) => Promise<T> | T): Promise<T>,
+  },
+}
+
+/** The fixture transaction active in the current async call tree. */
+const appScope = new AsyncLocalStorage<DatabaseTransactionScope>()
+
+/** Per-server binding for the active application test scope. */
+class ApplicationScope {
+  #active = false
+  #database: PostgresDatabase | null = null
+  #inflight = 0
+  #token: string | null = null
+  readonly origin: string
+
+  /**
+   * Create the request binding for one application listener.
+   * @param origin - Exact application origin.
+   */
+  constructor(origin: string) {
+    this.origin = origin
+  }
+
+  /**
+   * Begin one application test scope.
+   * @param database - Scoped fixture database capability.
+   * @returns The opaque request token.
+   */
+  begin(database: PostgresDatabase): string {
+    if (this.#active) throw new Error('withApplication: the previous scope is still active')
+    this.#active = true
+    this.#database = database
+    this.#inflight = 0
+    this.#token = randomUUID()
+    return this.#token
+  }
+
+  /** Mark the scope closed so late work fails closed. */
+  close(): void {
+    this.#active = false
+  }
+
+  /**
+   * Wait for every request already inside the scope to settle.
+   * @returns A promise that resolves once no work remains.
+   */
+  async drained(): Promise<void> {
+    const deadline = Date.now() + 5_000
+    while (this.#inflight > 0) {
+      if (Date.now() > deadline) throw new Error('withApplication: request did not drain')
+      await Bun.sleep(5)
+    }
+  }
+
+  /**
+   * Run work under this scope.
+   * @param work - Request work.
+   * @returns The work result.
+   */
+  async run<T>(work: () => T | Promise<T>): Promise<T> {
+    if (!this.#active || !this.#database) throw new Error('Test application scope is missing or expired')
+    this.#inflight += 1
+    try {
+      return await appScope.run(this.#database.scope, work)
+    } finally {
+      this.#inflight -= 1
+    }
+  }
+
+  /**
+   * Bind one listener request to the active scope.
+   * @param request - Incoming request.
+   * @param work - Dispatch work.
+   * @returns The dispatch result.
+   */
+  runRequest = async <T>(request: Request, work: () => T | Promise<T>): Promise<T> => {
+    try {
+      if (appScope.getStore()) return await work()
+      const token = request.headers.get('x-basis-test-scope')
+      if (!token) throw new Error('Database-backed application request requires an active test scope')
+      if (new URL(request.url).origin !== this.origin) {
+        throw new Error('Test application scope token is only valid on the fixture origin')
+      }
+      if (token !== this.#token || !this.#active) {
+        throw new Error('Test application scope is missing or expired')
+      }
+      return await this.run(work)
+    } catch (error) {
+      return new Response(error instanceof Error ? error.message : String(error), {
+        status: 500,
+      }) as T
+    }
+  }
+}
+
+/** One cached in-process database-backed application. */
+interface InProcessApplication {
+  /** Stable factory identity. */
+  readonly factory: ApplicationFactory,
+  /** Serialize callbacks against this shared application. */
+  queue: Promise<void>,
+  /** The active request scope. */
+  readonly scope: ApplicationScope,
+  /** The application listener. */
+  readonly server: Server,
+  /** Stop the application. */
+  readonly stop: () => Promise<void>,
+  /** Base URL of the running application. */
+  readonly url: string,
+}
+
+/** One cached application handle. */
+type CachedApplication = ApplicationHandle | InProcessApplication
+
+/**
+ * Run one database-backed application test against the shared fixture transaction.
+ * @param options - Factory, Graph, actor, and setup.
+ * @param work - Work receiving the database, request, and browser helpers.
+ * @returns The callback result after rollback.
+ */
+export async function withApplication<T, AppContext extends object = Record<string, never>>(
+  options: WithApplicationOptions<AppContext>,
+  work: (services: WithApplicationServices<AppContext>) => Promise<T>,
+): Promise<T> {
+  const fixture = await useDatabaseFixture('application')
+  const schema = await fixture.schemaFor(options.graph.definitions, {
+    appRole: 'basis_app',
+    graph: options.graph,
+  })
+  const installedGraph = new GraphModel({ ...options.graph.toJSON(), schema })
+  const app = await applicationFor(options.factory as unknown as ApplicationFactory, installedGraph, schema)
+  const previous = app.queue
+  let release!: () => void
+  app.queue = new Promise<void>(resolve => {
+    release = () => resolve()
+  })
+  await previous
+  const previousGlobals = {
+    Headers: globalThis.Headers,
+    Request: globalThis.Request,
+    Response: globalThis.Response,
+    fetch: globalThis.fetch,
+  }
+  Object.assign(globalThis, nativeGlobals)
+  try {
+    return await withDatabase(`application:${schema}`, async db => {
+      const token = app.scope.begin(db as PostgresDatabase)
+      let pending = 0
+      const drain = async (): Promise<void> => {
+        const deadline = Date.now() + 5_000
+        while (pending > 0) {
+          if (Date.now() > deadline) throw new Error('withApplication: request did not drain')
+          await Bun.sleep(5)
+        }
+      }
+      return await appScope.run((db as PostgresDatabase).scope, async () => {
+        try {
+          const result = await work({
+            db,
+            request: async (path, init) => {
+              const target = new URL(path, app.url)
+              if (target.origin !== app.url) {
+                throw new Error('withApplication: request path must stay on the fixture origin')
+              }
+              pending += 1
+              try {
+                return await nativeGlobals.fetch(target, {
+                  ...init,
+                  headers: { ...init?.headers, 'x-basis-test-scope': token },
+                })
+              } finally {
+                pending -= 1
+              }
+            },
+            server: app.server as Server<AppContext>,
+            url: app.url,
+            visit: createScopedVisit(app.url, token),
+          })
+          await drain()
+          return result
+        } catch (error) {
+          await drain().catch(() => undefined)
+          throw error
+        }
+      })
+    }, {
+      actor: options.actor ?? null,
+      graph: options.graph,
+      ...(options.setup === undefined ? {} : { setup: options.setup }),
+    })
+  } finally {
+    app.scope.close()
+    await app.scope.drained().catch(() => undefined)
+    Object.assign(globalThis, previousGlobals)
+    release()
+  }
+}
+
+/**
+ * Acquire one cached in-process application.
+ * @param factory - Stable application factory.
+ * @param graph - Installed Graph.
+ * @param schema - Installed schema name.
+ * @returns The cached application.
+ */
+async function applicationFor(
+  factory: ApplicationFactory,
+  graph: Graph,
+  schema: string,
+): Promise<InProcessApplication> {
+  const { handles } = registry()
+  const key = `in-process:${schema}`
+  const existing = handles.get(key) as Promise<InProcessApplication> | undefined
+  if (existing) {
+    const application = await existing
+    if (application.factory !== factory) {
+      throw new Error('withApplication: the same Graph is already running from a different factory')
+    }
+    return application
+  }
+  const booting = startInProcessApplication(factory, graph, schema)
+  handles.set(key, booting)
+  void booting.catch(() => handles.delete(key))
+  return await booting
+}
+
+/**
+ * Start one in-process application against the fixture transaction resolver.
+ * @param factory - Stable application factory.
+ * @param graph - Installed Graph.
+ * @param schema - Installed schema name.
+ * @returns The running application.
+ */
+async function startInProcessApplication(
+  factory: ApplicationFactory,
+  graph: Graph,
+  schema: string,
+): Promise<InProcessApplication> {
+  const database = PostgresDatabase.scoped(
+    () => {
+      const root = appScope.getStore()
+      if (!root) throw new Error('Database-backed application request requires an active test scope')
+      return root
+    },
+    graph.definitions,
+    schema,
+  )
+  const server = factory(graph)[TEST_DATABASE](database)
+  server.start({
+    hmr: false,
+    hostname: '127.0.0.1',
+    logger: new Logger({ silent: true }),
+    port: 0,
+  })
+  await server.ready()
+  const url = `http://127.0.0.1:${server.port ?? 0}`
+  const scope = new ApplicationScope(url)
+  server[TEST_SCOPE](scope.runRequest)
+  return {
+    factory,
+    queue: Promise.resolve(),
+    scope,
+    server,
+    stop: async () => {
+      await server.shutdown()
+    },
+    url,
+  }
+}
+
+/**
+ * Build a browser visitor that carries the test token only to the fixture origin.
+ * @param url - Base application URL.
+ * @param token - Test scope token.
+ * @returns The visit function.
+ */
+function createScopedVisit<AppContext extends object = Record<string, never>>(
+  url: string,
+  token: string,
+): WithApplicationServices<AppContext>['visit'] {
+  return async <T>(
+    path: string,
+    optionsOrFn: VisitOptions | VisitCallback<T>,
+    maybeFn?: VisitCallback<T>,
+  ): Promise<T> => {
+    const options = typeof optionsOrFn === 'function' ? {} : optionsOrFn
+    const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
+    return await withPage(async page => {
+      await installNetwork(page, options)
+      await page.route(`${url}/**`, route => route.continue({
+        headers: {
+          ...route.request().headers(),
+          'x-basis-test-scope': token,
+        },
+      }))
+      if (options.init) await options.init(page)
+      await page.goto(`${url}${path}`, { waitUntil: 'load' })
+      return await callback(page)
+    }, { viewport: options.viewport })
+  }
+}
+
 /** The process-local application registry. */
 interface ApplicationRegistry {
   /** Handles being booted or already running, keyed by application identity. */
-  handles: Map<string, Promise<ApplicationHandle>>,
+  handles: Map<string, Promise<CachedApplication>>,
   /** Whether teardown has run; guards the idempotent stop and post-stop boots. */
   stopped: boolean,
 }
@@ -412,13 +756,13 @@ function registry(): ApplicationRegistry {
  *   stopped, so a post-teardown caller cannot create a server the preload will
  *   not own.
  */
-export async function useApplication(
+export async function acquireApplication(
   options: StartApplicationOptions,
 ): Promise<ApplicationHandle> {
   const { handles, stopped } = registry()
   if (stopped) {
     throw new Error(
-      'useApplication cannot boot after the process-local applications were stopped',
+      'acquireApplication cannot boot after the process-local applications were stopped',
     )
   }
 
@@ -427,7 +771,7 @@ export async function useApplication(
   const identity = applicationIdentity(options, cwd, entry)
   const key = applicationIdentityKey(identity)
   const existing = handles.get(key)
-  if (existing) return await existing
+  if (existing) return await existing as ApplicationHandle
 
   const booting = startApplication({
     ...options,
@@ -439,7 +783,7 @@ export async function useApplication(
     handle.stop = async () => {
       const code = await stop()
       /*
-       * A stopped handle must not satisfy a later useApplication call. Test
+       * A stopped handle must not satisfy a later acquireApplication call. Test
        * files commonly share one application identity and can stop it before
        * another file asks for it in the same process.
        */
@@ -469,5 +813,7 @@ export async function stopApplications(): Promise<void> {
 
   const pending = [...scope.handles.values()]
   scope.handles.clear()
-  await Promise.allSettled(pending.map(handle => handle.then(app => app.stop(), () => undefined)))
+  await Promise.allSettled(pending.map(handle => handle.then(async app => {
+    await app.stop()
+  }, () => undefined)))
 }

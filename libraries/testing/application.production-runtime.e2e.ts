@@ -1,7 +1,7 @@
 import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 import { tempDirectory } from './tempDirectory'
 
 setDefaultTimeout(30_000)
@@ -58,7 +58,7 @@ export class Application extends Component {
 
 test('production application boots from TypeScript source', async () => {
   const directory = fixture('boot')
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -109,7 +109,7 @@ test('production application boots from TypeScript source', async () => {
 
 test('does not enable HMR in production', async () => {
   const directory = fixture('hmr')
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: directory,
     development: false,
     entry: './serve.ts',

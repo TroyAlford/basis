@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 
 const fixture = new URL('../../testing/native-production/basic', import.meta.url).pathname
 
@@ -8,7 +8,7 @@ const fixture = new URL('../../testing/native-production/basic', import.meta.url
  * @param entry - Fixture server entrypoint.
  */
 async function verify(entry: string): Promise<void> {
-  const app = await useApplication({ cwd: fixture, entry, timeoutMs: 15_000 })
+  const app = await acquireApplication({ cwd: fixture, entry, timeoutMs: 15_000 })
 
   try {
     const sockets: string[] = []

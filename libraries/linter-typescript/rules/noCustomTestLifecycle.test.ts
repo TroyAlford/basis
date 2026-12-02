@@ -52,15 +52,15 @@ describe('noCustomTestLifecycle', () => {
 
   test('allows the Basis application fixture', () => {
     expect(lint([
-      'import { useApplication } from \'basis/testing\'',
-      'await useApplication(() => undefined)',
+      'import { withApplication } from \'basis/testing\'',
+      'await withApplication(() => undefined)',
     ].join('\n'))).toHaveLength(0)
   })
 
   test('allows the Basis database fixture', () => {
     expect(lint([
-      'import { useDatabaseFixture } from \'basis/testing\'',
-      'await useDatabaseFixture(\'test\')',
+      'import { withDatabase } from \'basis/testing\'',
+      'await withDatabase(\'test\')',
     ].join('\n'))).toHaveLength(0)
   })
 

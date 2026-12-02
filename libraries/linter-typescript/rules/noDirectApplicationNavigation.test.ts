@@ -41,8 +41,8 @@ describe('noDirectApplicationNavigation', () => {
 
   test('allows app.visit', () => {
     expect(lint([
-      'import { useApplication } from \'basis/testing\'',
-      'const app = await useApplication({ entry: \'./serve.ts\' })',
+      'import { withApplication } from \'basis/testing\'',
+      'const app = await withApplication({ entry: \'./serve.ts\' })',
       'await app.visit(\'/workspace\', async page => page.click(\'button\'))',
     ].join('\n'))).toHaveLength(0)
   })

@@ -14,7 +14,7 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ----------------- |
 | `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`       |
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual-regression contracts via `matchScreenshot`; no application mount             | No                  | `test:unit`       |
-| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `useApplication().visit()` journeys in a real browser; may capture screenshots        | No                  | `test:e2e`        |
+| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `withApplication`/`withDatabase` journeys in a real browser; may capture screenshots  | No                  | `test:e2e`        |
 
 The end-to-end suffix is partitioned into a database suite and a browser suite. A `*.e2e.ts` file is not automatically a database test; its lane is the command that names it. There are four test jobs: unit/screenshots, database, browser e2e, and lifecycle.
 
@@ -73,22 +73,25 @@ Components whose meaningful state only exists after mount — the resolved `Awai
 
 ## Application captures
 
-`useApplication({ entry })` starts one development server per application identity on a free loopback port, waits for readiness, and shares it across the run. The preload stops it at teardown. `app.visit(path, options?, fn)` opens a fresh browser context on the shared browser, applies the deterministic network policy, navigates, and runs the callback. Contexts are cheap: they keep server and browser state from leaking between visits without paying for a new browser.
-
-`startApplication` is the low-level primitive behind `useApplication`. Its `stop()` returns the child exit code, so a framework lifecycle test can assert a clean shutdown. `readyStatus` can accept an expected error-state response, such as a fixture's deliberate 503 health result, without bypassing the application fixture.
+`withApplication({ factory, graph }, work)` runs the real application in-process against the shared fixture transaction. The `factory` is a stable module-level function receiving the installed Graph and returning an unstarted `Server`. The callback receives the scoped database, a real HTTP `request`, and the browser `visit` helper. Every request, browser navigation, Graph write, authorization check, and direct database operation shares one transaction that rolls back when the callback settles.
 
 ```tsx
 // Deck.e2e.ts
-import { matchScreenshot, test, useApplication } from 'basis/testing'
+import { matchScreenshot, test, withApplication } from 'basis/testing'
 
-test('renders the application', async () => {
-  const app = await useApplication({ entry: './src/serve.ts' })
+const application = (graph: Graph) => new Server()
+  .graph(graph)
+  .api([HttpVerb.Get], 'deck', async (_params, context) =>
+    Response.json(await context.db.query('Card', { fields: ['id'] })))
 
-  await app.visit('/deck', async page => {
+test('renders the application', async () => withApplication({ factory: application, graph }, async ({ visit }) => {
+  await visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
   })
-})
+}))
 ```
+
+Application process lifecycle proofs use the internal `acquireApplication`/`startApplication` helpers; they are not a public testing idiom.
 
 Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`. Docs highlighting is locally pinned through `shiki` and Mermaid uses the local SSR-capable renderer, so visual journeys do not fetch a CDN. Component appearance belongs in `*.screenshot.tsx` and runs in the unit lane; neither lane is part of the default `bun test` discovery.
 
@@ -113,7 +116,7 @@ const rows = await database.sql.unsafe(compiled.sql, compiled.values)
 
 ## Consumer database fixtures
 
-`withDatabase` is the only consumer database fixture exported by `basis/testing`. It acquires the single run-scoped PostgreSQL fixture — the same lifecycle model as `useApplication` — and runs one test transaction that always rolls back. Use it for ordinary data tests, custom Graphs, actor-scoped RLS, explicit `asOwner()` elevation, owner-run setup, savepoints, and expected failures. The public options are `graph`, `actor`, and `setup`; committed writes, fresh schemas, and internal entity definitions are not part of the consumer type.
+`withDatabase` is the only consumer database fixture exported by `basis/testing`. It acquires the single run-scoped PostgreSQL fixture — the same run-scoped lifecycle model as `withApplication` — and runs one test transaction that always rolls back. Use it for ordinary data tests, custom Graphs, actor-scoped RLS, explicit `asOwner()` elevation, owner-run setup, savepoints, and expected failures. The public options are `graph`, `actor`, and `setup`; committed writes, fresh schemas, and internal entity definitions are not part of the consumer type.
 
 ```ts
 import { Graph } from 'basis/server'
@@ -149,23 +152,26 @@ A custom Graph is installed once per exact Graph identity in a cached disposable
 
 Do not create a second database, schema, container, or committed-write path. Basis's own lifecycle and recovery proofs may use internal primitives, but those are not part of the consumer surface.
 
-## Database-backed servers
+## Application fixtures
 
-`withServer(label, factory, work, options?)` runs a real server against the same shared fixture transaction. `factory` is a stable module-level function returning an unstarted `Server`; one running server is reused per factory for the run, while each test receives the scoped database, a real `request` dispatcher, and the shared `visit` browser helper. The server's routes, identity resolution, context loader, authorization checks, and database operations all use the same per-test rollback scope. Server tests on one factory are serialized so a request cannot attach to another test's scope.
+`withApplication` is the only application testing idiom exported by `basis/testing`. It runs one real `Server` per stable factory and installed Graph identity, in-process, against the same PostgreSQL fixture instance and the same per-test rollback transaction used by `withDatabase`. The callback receives `{ db, request, visit, server, url }`; `request` is actual HTTP, and `visit` is the existing browser visitor. The application's identity, authorization, context loader, routes, Graph operations, and owner work all see the same uncommitted state.
 
 ```ts
-import { withServer } from 'basis/testing'
+import { withApplication } from 'basis/testing'
 
-const application = () => new Server().graph(graph)
+const application = (graph: Graph) => new Server().graph(graph)
 
-await withServer('notes-api', application, async ({ request, db }) => {
+await withApplication({ factory: application, graph }, async ({ db, request, visit }) => {
   await db.create('ConsumerNote', { label: 'request' })
   const response = await request('/api/notes')
   expect(await response.json()).toHaveLength(1)
-}, { graph })
+  await visit('/notes', async page => {
+    await expect(page.locator('.note')).toHaveCount(1)
+  })
+})
 ```
 
-Do not start a second server lifecycle per test for database-backed journeys. The existing `useApplication` subprocess remains for process, build, HMR, and non-database browser proofs.
+Do not start a second server, pool, schema, or container per test. The subprocess mechanism remains an internal implementation detail for process, build, HMR, release, and recovery proofs only.
 
 ## Database isolation
 

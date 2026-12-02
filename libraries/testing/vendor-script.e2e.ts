@@ -1,6 +1,6 @@
-import { useApplication } from 'basis/testing'
 import { expect, setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
+import { acquireApplication } from './application'
 import { describe, test } from './test'
 
 setDefaultTimeout(60_000)
@@ -10,7 +10,7 @@ const fixture = './testing/vendor/serve.ts'
 
 describe('testing/vendor-script', () => {
   test('proves direct pre-scripts fail while the server marker injects the vendor request', async () => {
-    const directApplication = await useApplication({ cwd: root, entry: fixture })
+    const directApplication = await acquireApplication({ cwd: root, entry: fixture })
 
     /*
      * Bun's HTML bundler resolves a direct local `/assets/vendor/vendor.js`
@@ -28,7 +28,7 @@ describe('testing/vendor-script', () => {
     })
     await directApplication.stop()
 
-    const application = await useApplication({ cwd: root, entry: './testing/server/serve.ts' })
+    const application = await acquireApplication({ cwd: root, entry: './testing/server/serve.ts' })
     const html = await Bun.fetch(`${application.url}/`).then(response => response.text())
     expect(html).toContain('<script src="/assets/vendor/vendor.js"></script>')
     expect(html).not.toContain('document.write')

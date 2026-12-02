@@ -167,7 +167,7 @@ export const noCustomTestServer: Rule.RuleModule = {
       ].join(''),
       noCustomTestServer: [
         'Tests must not start or own an application server.',
-        ' Use `useApplication` from `basis/testing` and drive the app through `visit()` instead.',
+        ' Use `withApplication` from `basis/testing` and drive the app through `visit()` instead.',
       ].join(''),
     },
     schema: [],

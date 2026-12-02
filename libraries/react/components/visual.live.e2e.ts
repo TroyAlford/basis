@@ -1,6 +1,7 @@
 import { setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
-import { matchScreenshot, test, useApplication } from '../../testing'
+import { matchScreenshot, test } from '../../testing'
+import { acquireApplication } from '../../testing/application'
 
 setDefaultTimeout(30_000)
 
@@ -22,7 +23,7 @@ const STAGES: [string, string][] = [
 ]
 
 test('captures mounted components', async () => {
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: join(import.meta.dir, '..', '..', '..'),
     development: true,
     entry: './testing/components/serve.ts',

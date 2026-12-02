@@ -33,7 +33,7 @@ function registry(): RunCleanupRegistry {
  *
  * The testing preload runs registered callbacks exactly once after the suite,
  * including after failures, and on `SIGINT`/`SIGTERM`. Use this for a resource
- * that cannot use the child-process `useApplication` lifecycle but still needs
+ * that cannot use the internal application process lifecycle but still needs
  * process-wide teardown.
  * @param cleanup - Idempotent cleanup callback.
  * @returns A function that unregisters the callback.

@@ -1,7 +1,8 @@
 import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
-import type { ApplicationHandle } from '../../../testing'
-import { matchScreenshot, test, useApplication } from '../../../testing'
+import { matchScreenshot, test } from '../../../testing'
+import type { ApplicationHandle } from '../../../testing/application'
+import { acquireApplication } from '../../../testing/application'
 
 setDefaultTimeout(30_000)
 
@@ -10,7 +11,7 @@ const ROOT = join(import.meta.dir, '..', '..', '..', '..')
 let app: ApplicationHandle
 
 beforeAll(async () => {
-  app = await useApplication({
+  app = await acquireApplication({
     cwd: ROOT,
     development: true,
     entry: './testing/components/serve.ts',

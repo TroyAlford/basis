@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test'
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -63,7 +63,7 @@ export class Application extends Component {
 test('serves an application directly from source with development disabled', async () => {
   const directory = fixture('baseline')
   const started = performance.now()
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -134,7 +134,7 @@ test('serves an application directly from source with development disabled', asy
 
 test('does not apply source edits until the native production server restarts', async () => {
   const directory = fixture('restart')
-  const first = await useApplication({
+  const first = await acquireApplication({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -175,7 +175,7 @@ test('does not apply source edits until the native production server restarts', 
     await first.stop()
   }
 
-  const second = await useApplication({
+  const second = await acquireApplication({
     cwd: directory,
     development: false,
     entry: './serve.ts',

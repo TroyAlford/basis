@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import { expect } from 'bun:test'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 
 const fixture = new URL('../../testing/native-production/shell', import.meta.url).pathname
 
@@ -10,7 +10,7 @@ const fixture = new URL('../../testing/native-production/shell', import.meta.url
  * @param warm - Shell warmup ordering.
  */
 async function runVariant(variant: 'A' | 'B' | 'C' | 'D', warm: 'concurrent' | 'sequential'): Promise<void> {
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: fixture,
     development: false,
     entry: './serve.ts',

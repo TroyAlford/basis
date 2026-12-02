@@ -3,7 +3,7 @@ import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
 setDefaultTimeout(60_000)
 import { join } from 'node:path'
 import type { ApplicationHandle, StartApplicationOptions } from './application'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 import { matchScreenshot } from './matchScreenshot'
 import { describe, test } from './test'
 
@@ -19,7 +19,7 @@ describe('testing/application', () => {
   let app: ApplicationHandle
 
   beforeAll(async () => {
-    app = await useApplication(options)
+    app = await acquireApplication(options)
   })
 
   test('serves the application under test', async () => {
@@ -30,8 +30,8 @@ describe('testing/application', () => {
 
   test('shares one application across concurrent callers', async () => {
     const [first, second] = await Promise.all([
-      useApplication(options),
-      useApplication(options),
+      acquireApplication(options),
+      acquireApplication(options),
     ])
 
     expect(first).toBe(second)

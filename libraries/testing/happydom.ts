@@ -1,6 +1,14 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { beforeEach } from 'bun:test'
 
+/** Native server primitives captured before happy-dom replaces the globals. */
+export const nativeGlobals = {
+  Headers: globalThis.Headers,
+  Request: globalThis.Request,
+  Response: globalThis.Response,
+  fetch: globalThis.fetch,
+} as const
+
 GlobalRegistrator.register()
 
 beforeEach(() => {

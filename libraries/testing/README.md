@@ -21,7 +21,7 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ----------------- |
 | `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`       |
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `test:unit`       |
-| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `useApplication().visit()` journeys in a real browser; may capture screenshots        | No                  | `test:e2e`        |
+| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `withApplication`/`withDatabase` journeys in a real browser; may capture screenshots  | No                  | `test:e2e`        |
 
 The consumer scripts follow the same shape:
 
@@ -122,47 +122,34 @@ Import `test`, `it`, and `describe` from `basis/testing` so the current test nam
 
 ## Application tests
 
-Boot the real server **once for the run** and drive it in Chromium:
+Run the real server in-process against the shared fixture transaction:
 
 ```tsx
 // Deck.e2e.ts
-import { matchScreenshot, test, useApplication } from 'basis/testing'
+import { matchScreenshot, test, withApplication } from 'basis/testing'
 
-test('renders the application', async () => {
-  const app = await useApplication({ entry: './src/serve.ts' })
+const application = (graph: Graph) => new Server()
+  .graph(graph)
+  .api([HttpVerb.Get], 'deck', async (_params, context) =>
+    Response.json(await context.db.query('Card', { fields: ['id'] })))
 
-  await app.visit('/deck', async page => {
+test('renders the application', async () => withApplication({
+  factory: application,
+  graph,
+}, async ({ visit }) => {
+  await visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
   })
-})
+}))
 ```
 
-Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`, not the default test command. Docs captures and mounted-component journeys run in the same browser lane. `useApplication({ entry })` starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run (concurrent callers await the same boot instead of racing). The preload stops it at run teardown. `startApplication` remains the dedicated per-call primitive.
+`withApplication` runs one real `Server` per stable factory and installed Graph identity, in-process, against the same PostgreSQL fixture and per-test rollback transaction as `withDatabase`. The callback receives `{ db, request, visit, server, url }`; HTTP requests, browser navigation, Graph operations, authorization, and direct database access all share one transaction that rolls back when the callback finishes. Server tests on one application identity are serialized.
 
-`startApplication({ entry })` is the low-level primitive behind it, with the same shape but a dedicated per-call lifecycle (`stop()` is idempotent). Use it only when a test needs a clean server of its own.
-
-### Eager startup
-
-`useApplication` is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
-
-```toml
-# bunfig.toml
-[test]
-preload = ["basis/testing/bun", "./testing/preload.ts"]
-```
-
-```ts
-// testing/preload.ts
-import { useApplication } from 'basis/testing'
-
-await useApplication({ entry: './src/serve.ts' })
-```
-
-Bun evaluates each preload once before the suite, so the awaited call boots the app up front; a boot failure rejects the preload and the run fails before any test runs. Lazy and eager callers share one handle, so a test that later calls `useApplication` with the same `(cwd, entry)` reuses the booted app.
+Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`, not the default test command. The subprocess machinery remains internal for process, build, HMR, release, and recovery proofs; it is not a second public testing idiom.
 
 ### Isolation
 
-The browser side stays deterministic: `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. **Server-side state is shared across the run**, so a test that needs a clean server must boot its own with `startApplication`.
+The browser side stays deterministic: `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. Database-backed tests use the `withApplication` transaction; a test never sees another test's writes.
 
 ### Run-scoped cleanup
 

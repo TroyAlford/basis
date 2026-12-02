@@ -1,4 +1,4 @@
-import { tempDirectory, useApplication, waitFor } from 'basis/testing'
+import { tempDirectory, waitFor } from 'basis/testing'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { RawSourceMap } from 'source-map-js'
 import { SourceMapConsumer } from 'source-map-js'
 import { pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { acquireApplication } from '../../testing/application'
 import type { VendorAsset, VendorBuild } from './Vendor'
 import { buildVendor, buildVendorBundle, discoverVendorSpecifiers } from './Vendor'
 
@@ -100,7 +101,7 @@ async function activeVendorSnapshot(base: string): Promise<ActiveVendorSnapshot>
  */
 async function isolatedVendorApplication(
   env: Record<string, string> = {},
-): Promise<{ readonly appRoot: string, readonly application: Awaited<ReturnType<typeof useApplication>> }> {
+): Promise<{ readonly appRoot: string, readonly application: Awaited<ReturnType<typeof acquireApplication>> }> {
   const appRoot = tempDirectory('basis-vendor-app-')
   try {
     await cp(join(repoRoot, 'testing', 'server', 'Application.tsx'), join(appRoot, 'Application.tsx'))
@@ -115,7 +116,7 @@ new Server()
   .assets(${JSON.stringify(join(repoRoot, 'testing', 'server', 'assets'))})
   .start()
 `.trim())
-    const application = await useApplication({
+    const application = await acquireApplication({
       cwd: repoRoot,
       development: true,
       entry: serve,
@@ -300,7 +301,7 @@ describe('vendor assets', () => {
       await mkdir(join(root, 'dist', 'vendor', '.basis'), { recursive: true })
       await writeFile(join(root, 'dist', 'vendor', '.basis', 'secret'), 'secret')
 
-      const application = await useApplication({
+      const application = await acquireApplication({
         cwd: repoRoot,
         entry: fixture,
         env: { APP_ROOT: root },
@@ -399,7 +400,7 @@ export class Application extends Component {
 
     let firstHash: string | undefined
     try {
-      const first = await useApplication({
+      const first = await acquireApplication({
         cwd: root,
         entry: './serve.ts',
         env: { VENDOR_PHASE: 'first' },
@@ -500,7 +501,7 @@ export class Application extends Component {
         await first.stop()
       }
 
-      const second = await useApplication({
+      const second = await acquireApplication({
         cwd: root,
         entry: './serve.ts',
         env: { VENDOR_PHASE: 'second' },
@@ -552,7 +553,7 @@ export class Application extends Component {
     `.trim())
 
     try {
-      const production = await useApplication({
+      const production = await acquireApplication({
         cwd: root,
         development: false,
         entry: './serve.ts',
@@ -570,7 +571,7 @@ export class Application extends Component {
         await production.stop()
       }
 
-      const development = await useApplication({
+      const development = await acquireApplication({
         cwd: root,
         development: true,
         entry: './serve.ts',

@@ -3,7 +3,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { acquireApplication } from './application'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -309,7 +309,7 @@ function digest(body: Uint8Array): string {
  */
 async function observe(root: string, entry: string, phase: string, expectedValue = 1, expectedLabel = 'Native vendor', expectedDefault = 'default-live', expectedNamed = 'named-live'): Promise<AssetSnapshot> {
   const started = performance.now()
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: root,
     entry,
     env: { NATIVE_PHASE: phase },
@@ -482,7 +482,7 @@ test('Experiment C: explicit vendor entrypoint built with the application', asyn
 }, 120_000)
 
 test('Current Basis vendor baseline (existing managed fixture)', async () => {
-  const app = await useApplication({
+  const app = await acquireApplication({
     cwd: repoRoot,
     entry: './testing/server/serve.ts',
     timeoutMs: 20_000,
