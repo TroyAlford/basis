@@ -8,13 +8,12 @@ import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { runAsActor } from '../source/ActorContext'
-import type { Database, DatabaseTransaction, DatabaseTransactionScope, OwnerDatabase, QueryOptions } from '../source/Database'
-import { PostgresDatabase } from '../source/Database'
+import type { Database, DatabaseTransactionScope } from '../source/Database'
+import { PoolDatabase, PostgresDatabase } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
 import { managedDatabaseIdentity } from '../source/ManagedPostgresService'
-import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from '../source/Mutation'
 import { installBasis } from '../source/Schema'
 import { ensureSeedImage } from './DatabaseImage'
 import { installSchema } from './Schema'
@@ -504,277 +503,13 @@ export interface DatabaseTestOptions {
   readonly setup?: (database: DatabaseContext) => Promise<void>,
 }
 
-/** The scoped operational database capability exposed by one fixture callback. */
-export class ScopedDatabase implements Omit<Database, 'close' | 'closed' | 'connect'> {
-  #appRoleActive = false
-  #entities: EntityDefinitions
-  #live = true
-  #owner: boolean
-  #ownerActive = false
-  #root: DatabaseTransactionScope
-  #schema: string
-  #schemaFor: (entities: EntityDefinitions) => Promise<string>
-
-  /**
-   * Create one scoped fixture database.
-   * @param root - Canonical transaction scope for this test.
-   * @param entities - Entity definitions selected for the scope.
-   * @param schema - Installed schema selected for the scope.
-   * @param schemaFor - Canonical schema resolver for internal definition switches.
-   * @param owner - Whether this capability is an elevated owner scope.
-   */
-  constructor(
-    root: DatabaseTransactionScope,
-    entities: EntityDefinitions,
-    schema: string,
-    schemaFor: (entities: EntityDefinitions) => Promise<string>,
-    owner = false,
-  ) {
-    this.#root = root
-    this.#entities = entities
-    this.#schema = schema
-    this.#schemaFor = schemaFor
-    this.#owner = owner
-  }
-
-  /**
-   * Entity definitions attached to the active scope.
-   * @returns The selected definitions.
-   */
-  get entities(): EntityDefinitions {
-    return this.#entities
-  }
-
-  /**
-   * Schema selected for the active scope.
-   * @returns The selected schema name.
-   */
-  get schema(): string {
-    return this.#schema
-  }
-
-  /**
-   * Transaction-scoped native SQL for this scope.
-   * @returns The native SQL client.
-   */
-  get sql(): DatabaseTransaction['sql'] {
-    this.#assertRestricted()
-    this.#assertLive()
-    const target = this.#root.sql
-    return new Proxy(target, {
-      apply: (callable, thisArg, args) => {
-        this.#assertRestricted()
-        this.#assertLive()
-        return Reflect.apply(callable, thisArg, args)
-      },
-      get: (source, property, receiver) => {
-        this.#assertRestricted()
-        this.#assertLive()
-        if (property === 'begin' || property === 'reserve' || property === 'transaction') {
-          throw new Error('Transaction control is owned by the fixture database capability')
-        }
-        const value = Reflect.get(source, property, receiver)
-        return typeof value === 'function' ? value.bind(source) : value
-      },
-    })
-  }
-
-  /**
-   * Run work with explicit owner privileges inside the same test transaction.
-   * @param work - Work using the elevated owner capability.
-   * @returns The callback result after the owner savepoint settles.
-   */
-  async asOwner<T>(work: (database: OwnerDatabase) => Promise<T>): Promise<T> {
-    if (this.#ownerActive) throw new Error('Nested fixture owner elevation is not supported')
-    this.#assertRestricted()
-    this.#assertLive()
-    this.#ownerActive = true
-    try {
-      return await this.#root.savepoint(async child => {
-        await child.sql.unsafe('reset role').simple()
-        const owner = new ScopedDatabase(
-          child as DatabaseTransactionScope,
-          this.#entities,
-          this.#schema,
-          this.#schemaFor,
-          true,
-        )
-        try {
-          const result = await work(owner as unknown as OwnerDatabase)
-          if (this.#appRoleActive) {
-            await child.sql.unsafe(`set local role ${quoteIdentifier(FIXTURE_APP_ROLE)}`).simple()
-          }
-          return result
-        } finally {
-          owner.invalidate()
-        }
-      })
-    } finally {
-      this.#ownerActive = false
-    }
-  }
-
-  /** Mark the restricted application role as active for owner restoration. */
-  markAppRole(): void {
-    this.#appRoleActive = true
-  }
-
-  /** Mark this capability and its transaction scope complete. */
-  invalidate(): void {
-    this.#live = false
-    this.#root.close()
-  }
-
-  /**
-   * Run one expected-failure savepoint unit.
-   * @param work - Work expected to reject.
-   * @returns The original failure.
-   */
-  async captureError(work: (database: ScopedDatabase) => Promise<unknown>): Promise<unknown> {
-    this.#assertRestricted()
-    try {
-      await this.tx(async () => {
-        await work(this)
-      })
-    } catch (error) {
-      return error
-    }
-    throw new Error('Expected database operation to fail')
-  }
-
-  /**
-   * Create one entity, relationship, or finite batch atomically.
-   * @returns The created record or count.
-   */
-  create<Target extends string>(
-    target: Target,
-    values: MutationValues,
-  ): Promise<MutationTargetRecord<Target>>
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues,
-  ): Promise<RecordShape>
-  create(target: string, values: Iterable<MutationValues>): Promise<CreateResult>
-  create(
-    target: string,
-    values: MutationValues | Iterable<MutationValues>,
-  ): Promise<MutationRecord | CreateResult> {
-    this.#assertRestricted()
-    this.#assertLive()
-    return this.tx(tx => tx.create(target, values as MutationValues)) as Promise<MutationRecord | CreateResult>
-  }
-
-  /**
-   * Delete every actor-authorized match.
-   * @param entity - Entity or relationship target.
-   * @param filter - Existing filter form.
-   * @param options - Identity deletion mode.
-   * @returns The deleted count.
-   */
-  delete(entity: string, filter: MutationFilter, options?: DeleteOptions): Promise<DeleteResult> {
-    this.#assertRestricted()
-    this.#assertLive()
-    return this.tx(tx => tx.delete(entity, filter, options))
-  }
-
-  /**
-   * Patch every actor-authorized match.
-   * @returns The edited count and optional record.
-   */
-  edit<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    changes: MutationValues,
-  ): Promise<EditResult<MutationTargetRecord<Target>>>
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
-  edit(target: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    this.#assertRestricted()
-    this.#assertLive()
-    return this.tx(tx => tx.edit(target, filter, changes))
-  }
-
-  /**
-   * Query one canonical entity.
-   * @param entity - Canonical entity name.
-   * @param options - Query options.
-   * @returns The selected rows.
-   */
-  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    this.#assertRestricted()
-    this.#assertLive()
-    return this.#root.query<T>(entity, options)
-  }
-
-  /**
-   * Run work inside one nested savepoint with transaction-final validation.
-   * @param callback - Transaction-scoped work.
-   * @returns The callback result after the savepoint settles.
-   */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    this.#assertRestricted()
-    this.#assertLive()
-    return this.#root.savepoint(async child => {
-      const result = await callback(child)
-      await (child as DatabaseTransactionScope).validate()
-      return result
-    })
-  }
-
-  /**
-   * Edit exactly one authorized match or create one.
-   * @returns Which branch ran and its record.
-   */
-  upsert<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    values: MutationValues,
-  ): Promise<UpsertResult<MutationTargetRecord<Target>>>
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult>
-  upsert(target: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    this.#assertRestricted()
-    this.#assertLive()
-    return this.tx(tx => tx.upsert(target, filter, values))
-  }
-
-  /**
-   * Select another installed definition set for internal engine proofs.
-   * @param entities - Definitions to install and select.
-   * @returns A promise that resolves after the scope switches.
-   */
-  async use(entities: EntityDefinitions): Promise<void> {
-    this.#assertLive()
-    const schema = await this.#schemaFor(entities)
-    if (schema !== this.#schema) {
-      await this.#root.sql.unsafe(
-        `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
-      ).simple()
-      this.#schema = schema
-    }
-    this.#entities = entities
-    this.#root = this.#root.rebind(entities)
-  }
-
-  /** Fail when ordinary access is attempted during owner elevation. */
-  #assertRestricted(): void {
-    if (this.#owner) return
-    if (this.#ownerActive) {
-      throw new Error('Ordinary database access is unavailable during fixture owner elevation')
-    }
-  }
-
-  /** Fail when this scoped capability has completed. */
-  #assertLive(): void {
-    if (!this.#live) throw new Error('Fixture database capability is no longer active')
-  }
-}
-
 /** The fixture callback capability. */
-export type DatabaseContext = ScopedDatabase
+export type DatabaseContext = PostgresDatabase
 
 /** A started in-process database fixture. */
 export interface DatabaseFixture {
   /** The pooled test database connected to the one seeded container. */
-  readonly database: PostgresDatabase,
+  readonly database: PoolDatabase,
   /** Entity definitions attached to the shared database. */
   readonly entities: EntityDefinitions,
   /** Fixture schema installed once by this fixture. */
@@ -888,14 +623,14 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
   if (containers(install).length > 0) removeService(install)
 
   scope.pending = { install, service }
-  let database: PostgresDatabase | null = null
+  let database: PoolDatabase | null = null
   try {
     await ensureSeedImage()
     await startContainer(install)
     const [container] = containers(install)
     if (!container) throw new Error('The shared database fixture did not start a container')
     const port = await publishedPort(container)
-    database = new PostgresDatabase(`postgres://basis@127.0.0.1:${port}/basis`, sharedEntities)
+    database = new PoolDatabase(`postgres://basis@127.0.0.1:${port}/basis`, sharedEntities)
     await database.connect()
 
     const schemas = new Map<string, Promise<string>>()
@@ -906,7 +641,7 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
       const schema = assertTestSchema(fixtureSchemaName(entities, options.appRole, options.graph))
       let pending = schemas.get(schema)
       if (!pending) {
-        pending = ensureSchema(database as PostgresDatabase, schema, entities, options)
+        pending = ensureSchema(database as PoolDatabase, schema, entities, options)
         schemas.set(schema, pending)
         void pending.catch(() => schemas.delete(schema))
       }
@@ -1321,7 +1056,7 @@ export async function withDatabase<T>(
       await root.sql.unsafe(
         `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
       ).simple()
-      const database = new ScopedDatabase(
+      const database = new PostgresDatabase(
         root as DatabaseTransactionScope,
         entities,
         schema,
@@ -1357,7 +1092,7 @@ export async function withDatabase<T>(
  * @returns The schema identifier once initialization is complete.
  */
 async function ensureSchema(
-  database: PostgresDatabase,
+  database: PoolDatabase,
   schema: string,
   entities: EntityDefinitions,
   options: FixtureSchemaOptions = {},
