@@ -558,7 +558,25 @@ export class ScopedDatabase implements Omit<Database, 'close' | 'closed' | 'conn
    * @returns The native SQL client.
    */
   get sql(): DatabaseTransaction['sql'] {
-    return this.#root.sql
+    this.#assertRestricted()
+    this.#assertLive()
+    const target = this.#root.sql
+    return new Proxy(target, {
+      apply: (callable, thisArg, args) => {
+        this.#assertRestricted()
+        this.#assertLive()
+        return Reflect.apply(callable, thisArg, args)
+      },
+      get: (source, property, receiver) => {
+        this.#assertRestricted()
+        this.#assertLive()
+        if (property === 'begin' || property === 'reserve' || property === 'transaction') {
+          throw new Error('Transaction control is owned by the fixture database capability')
+        }
+        const value = Reflect.get(source, property, receiver)
+        return typeof value === 'function' ? value.bind(source) : value
+      },
+    })
   }
 
   /**
@@ -582,11 +600,12 @@ export class ScopedDatabase implements Omit<Database, 'close' | 'closed' | 'conn
           true,
         )
         try {
-          return await work(owner as unknown as OwnerDatabase)
-        } finally {
+          const result = await work(owner as unknown as OwnerDatabase)
           if (this.#appRoleActive) {
             await child.sql.unsafe(`set local role ${quoteIdentifier(FIXTURE_APP_ROLE)}`).simple()
           }
+          return result
+        } finally {
           owner.invalidate()
         }
       })

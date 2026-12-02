@@ -51,11 +51,11 @@ export function withDatabase<T>(
   maybeOptions: Omit<WithDatabaseOptions, 'actor'> = {},
 ): Promise<T> {
   const callbackOnly = typeof actorOrCallback === 'function'
-  const actor = callbackOnly ? null : actorOrCallback
   const callback = callbackOnly ? actorOrCallback : callbackOrOptions as WithDatabaseCallback<T>
   const options = callbackOnly
     ? (callbackOrOptions as WithDatabaseOptions | undefined) ?? {}
-    : { ...maybeOptions, ...(actor === undefined ? {} : { actor }) }
+    : { ...maybeOptions, actor: actorOrCallback }
+  const actor = options.actor ?? null
   const testOptions: DatabaseTestOptions = {
     ...(options.graph === undefined ? {} : { graph: options.graph }),
     ...(options.setup === undefined ? {} : { setup: options.setup }),

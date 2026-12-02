@@ -42,7 +42,9 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   ) {
     this.#entities = entities
     this.#lifecycle = lifecycle
-    this.#mutations = entities ? mutationRunner(entities, native, lifecycle) : undefined
+    this.#mutations = entities
+      ? mutationRunner(entities, native, lifecycle, work => this.savepoint(async () => work()))
+      : undefined
     this.#native = native
   }
 

@@ -369,6 +369,8 @@ interface MutationOptions {
   readonly entities: EntityDefinitions,
   /** Transaction lifecycle shared by returned collection navigators. */
   readonly lifecycle: MutationLifecycle,
+  /** Run one operation-local savepoint through the transaction owner. */
+  readonly savepoint: <T>(work: () => T | Promise<T>) => Promise<T>,
   /** Transaction-scoped Bun SQL client. */
   readonly sql: TransactionSQL,
 }
@@ -459,14 +461,21 @@ const EDIT_READONLY_FIELDS = new Set([
  * @param entities - Canonical entity definitions.
  * @param sql - Transaction-scoped SQL client.
  * @param lifecycle - Transaction lifecycle exposed to returned collection targets.
+ * @param savepoint - Operation-local savepoint owned by the transaction scope.
  * @returns The Graph-native mutation vocabulary.
  */
 export function mutationRunner(
   entities: EntityDefinitions,
   sql: BunSQL,
   lifecycle: MutationLifecycle = new MutationLifecycle(),
+  savepoint?: <T>(work: () => T | Promise<T>) => Promise<T>,
 ): MutationDatabase {
-  const options: MutationOptions = { entities, lifecycle, sql: sql as TransactionSQL }
+  const options: MutationOptions = {
+    entities,
+    lifecycle,
+    savepoint: savepoint ?? (work => (sql as TransactionSQL).savepoint(work)),
+    sql: sql as TransactionSQL,
+  }
   return {
     create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
       create(options, target, values)
@@ -574,7 +583,7 @@ async function createTarget(
   const prepared = values.map((value, index) => (
     prepareTargetCreate(options.entities, target, value, single ? '/values' : `/values/${index}`)
   ))
-  const result = await options.sql.savepoint(async (): Promise<
+  const result = await options.savepoint(async (): Promise<
     CreateResult | { readonly item: PreparedRecord, readonly record: MutationRecord }
   > => {
     for (const item of prepared) await insertTarget(options, target, item)
@@ -629,7 +638,7 @@ async function editTarget(
   const normalized = prepareTargetChanges(options.entities, target, changes, '/changes')
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
-  const outcome = await options.sql.savepoint(async (): Promise<
+  const outcome = await options.savepoint(async (): Promise<
     | {
       readonly mutable: readonly RecordIdentity[],
       readonly records: readonly MutationRecord[],
@@ -717,7 +726,7 @@ async function removeTarget(
 ): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
-  const outcome = await options.sql.savepoint(async () => {
+  const outcome = await options.savepoint(async () => {
     const snapshots = collect ? await snapshotTarget(options, matches) : []
     const deleted = await deleteTarget(options, target, matches, deleteOptions)
     return { deleted, snapshots }
@@ -776,7 +785,7 @@ async function upsertTarget(
   await lockTarget(options.sql, target.name)
   const matches = await selectTarget(options, target, filter)
   if (matches.length === 0) return createUpsertTarget(options, target, filter, values)
-  const outcome = await options.sql.savepoint(async (): Promise<
+  const outcome = await options.savepoint(async (): Promise<
     | { readonly create: true }
     | {
       readonly mutable: readonly RecordIdentity[],
@@ -823,7 +832,7 @@ async function createUpsertTarget(
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  const result = await options.sql.savepoint(async () => {
+  const result = await options.savepoint(async () => {
     const prepared = prepareTargetCreate(options.entities, target, values, '/values')
     await insertTarget(options, target, prepared)
     const matches = await selectTarget(options, target, filter)
@@ -2593,7 +2602,7 @@ async function addToCollection(
   values: readonly unknown[],
 ): Promise<CollectionMutationResult> {
   if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return options.sql.savepoint(async () => {
+  return options.savepoint(async () => {
     const items: MutationRecord[] = []
     for (const value of values) {
       if (collection.kind === 'inverse') {
@@ -2765,7 +2774,7 @@ async function removeFromCollection(
   values: readonly unknown[],
 ): Promise<CollectionMutationResult> {
   if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return options.sql.savepoint(async () => {
+  return options.savepoint(async () => {
     const items: MutationRecord[] = []
     for (const value of values) {
       if (collection.kind === 'inverse') {
@@ -2902,7 +2911,7 @@ async function clearCollection(
   ownerId: string,
   collection: DerivedCollectionDefinition,
 ): Promise<CollectionMutationResult> {
-  return options.sql.savepoint(async () => {
+  return options.savepoint(async () => {
     const items: MutationRecord[] = []
     if (collection.kind === 'inverse') {
       const reference = collection.reference

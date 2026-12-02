@@ -302,9 +302,16 @@ describe('Public database fixture isolation', () => {
 
   test('owner elevation guards ordinary access and restores after failure', async () => {
     await withDatabase('public-owner-guard', publicActor, async database => {
+      const cachedSql = database.sql
       let escaped: OwnerDatabase | undefined
+      let escapedSql: OwnerDatabase['sql'] | undefined
       await database.asOwner(async ownerDatabase => {
         escaped = ownerDatabase
+        escapedSql = ownerDatabase.sql
+        expect(() => database.sql`
+          SELECT 1
+        `).toThrow(/Ordinary database access/u)
+        expect(() => cachedSql`SELECT 1`).toThrow(/Ordinary database access/u)
         expect(() => database.query('OwnerProof', { fields: ['id'] }))
           .toThrow(/Ordinary database access/u)
         expect(() => database.create('OwnerProof', { id: randomUUID(), name: 'ordinary' }))
@@ -319,6 +326,7 @@ describe('Public database fixture isolation', () => {
         expect(ownerDatabase).not.toBe(escaped)
         expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
           .toThrow(/no longer active/u)
+        expect(() => escapedSql`SELECT 1`).toThrow(/no longer active/u)
       })
       await expect(database.asOwner(ownerDatabase => (
         ownerDatabase.sql`SELECT * FROM "MissingOwnerProof"`
