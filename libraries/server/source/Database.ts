@@ -413,32 +413,27 @@ export async function queryEntity<T = Record<string, unknown>>(
   return rows.map(row => prepared.hydrate(row)) as T[]
 }
 
-/** One active fixture transaction and its selected schema. */
-interface FixtureState {
-  /** Active restricted application role, when one was selected. */
-  appRoleActive: boolean,
+/** One scoped database root and the state shared by every logical unit. */
+interface ScopedDatabase {
+  /** Whether the restricted application role is active for restoration. */
+  readonly appRoleActive: boolean,
+  /** Whether to build a cached capability guard for a constant root. */
+  readonly guard: boolean,
   /** Whether this capability is an elevated owner scope. */
-  owner: boolean,
+  readonly owner: boolean,
   /** Whether the caller already holds the shared connection queue. */
-  queueHeld: boolean,
-  /** Root transaction scope shared by every logical unit in the test. */
-  root: DatabaseTransactionScope,
+  readonly queueHeld: boolean,
+  /** Resolve the active root transaction, failing when it is absent. */
+  readonly resolve: () => DatabaseTransactionScope,
   /** Installed schema selected for the scope. */
-  schema: string,
-  /** Canonical schema resolver for internal definition switches. */
-  schemaFor: (entities: EntityDefinitions) => Promise<string>,
+  readonly schema: string,
 }
 
-/** How one PostgresDatabase acquires native transactions and owner work. */
-type DatabaseSource =
-  | { readonly authorization: boolean, readonly image?: string, readonly kind: 'managed' }
-  | { readonly kind: 'pool', readonly url: string | URL }
-  | { readonly kind: 'fixture', readonly state: FixtureState }
-  | {
-    readonly fallback: PostgresDatabase,
-    readonly kind: 'dynamic',
-    readonly resolve: () => PostgresDatabase | undefined,
-  }
+/** How one PostgresDatabase acquires its native transaction. */
+type DatabaseConfig =
+  | { readonly managed: { readonly authorization: boolean, readonly image?: string } }
+  | { readonly pool: string | URL }
+  | { readonly scoped: ScopedDatabase }
 
 /**
  * The one PostgreSQL operational database implementation.
@@ -455,43 +450,47 @@ export class PostgresDatabase implements Database {
   #entities: EntityDefinitions | undefined
   #fixtureSql: SQL | null = null
   #live = true
+  #managed: { readonly authorization: boolean, readonly image?: string } | null = null
   #ownerActive = false
   #ownerUrl: string | null = null
-  #queueHeld = false
+  #poolUrl: string | URL | null = null
   #pool: SQL | null = null
+  #scoped: ScopedDatabase | null = null
   #service: ManagedPostgresService | null = null
-  readonly #source: DatabaseSource
 
   /**
    * Create one operational database capability.
-   * @param source - Explicit pool URL or the internal acquisition source.
+   * @param source - Explicit pool URL or the internal acquisition configuration.
    * @param entities - Canonical definitions used for entity queries.
    */
-  constructor(source: string | URL | DatabaseSource, entities?: EntityDefinitions) {
+  constructor(source: string | URL | DatabaseConfig, entities?: EntityDefinitions) {
     this.#entities = entities
     if (typeof source === 'string' || source instanceof URL) {
-      this.#source = { kind: 'pool', url: source }
+      this.#poolUrl = source
       return
     }
-    this.#source = source
-    if (source.kind === 'managed') {
-      this.#service = new ManagedPostgresService({ image: source.image })
+    if ('pool' in source) {
+      this.#poolUrl = source.pool
+      return
     }
-    if (source.kind === 'fixture') {
-      this.#queueHeld = source.state.queueHeld
-      this.#fixtureSql = guardedSql(source.state.root.sql, () => {
-        this.#assertRestricted()
-        this.#assertLive()
+    if ('managed' in source) {
+      this.#managed = source.managed
+      this.#service = new ManagedPostgresService({ image: source.managed.image })
+      return
+    }
+    this.#scoped = source.scoped
+    if (source.scoped.guard) {
+      this.#fixtureSql = guardedSql(source.scoped.resolve().sql, () => {
+        this.#assertUsable()
       })
     }
   }
 
   /**
-   * Build one scoped fixture capability over an active transaction.
+   * Build one scoped fixture capability over a constant transaction root.
    * @param root - Root transaction scope for the test.
    * @param entities - Definitions selected for the scope.
    * @param schema - Installed schema selected for the scope.
-   * @param schemaFor - Canonical schema resolver for internal definition switches.
    * @param owner - Whether this capability is an elevated owner scope.
    * @param appRoleActive - Whether the restricted application role is active for restoration.
    * @param queueHeld - Whether the caller already holds the shared connection queue.
@@ -501,25 +500,47 @@ export class PostgresDatabase implements Database {
     root: DatabaseTransactionScope,
     entities: EntityDefinitions,
     schema: string,
-    schemaFor: (entities: EntityDefinitions) => Promise<string>,
     owner = false,
     appRoleActive = false,
     queueHeld = false,
   ): PostgresDatabase {
     return new PostgresDatabase({
-      kind: 'fixture',
-      state: { appRoleActive, owner, queueHeld, root, schema, schemaFor },
+      scoped: { appRoleActive, guard: true, owner, queueHeld, resolve: () => root, schema },
     }, entities)
   }
 
   /**
    * Build the stable server capability that resolves the active test transaction.
-   * @param resolve - Active scoped capability resolver.
-   * @param fallback - Capability used before a scope exists, for startup readiness.
-   * @returns The dynamic capability.
+   * @param resolve - Active transaction resolver.
+   * @param entities - Definitions selected for the server.
+   * @param schema - Installed schema selected for the server.
+   * @returns The resolving capability.
    */
-  static dynamic(resolve: () => PostgresDatabase | undefined, fallback: PostgresDatabase): PostgresDatabase {
-    return new PostgresDatabase({ fallback, kind: 'dynamic', resolve })
+  static resolving(
+    resolve: () => DatabaseTransactionScope,
+    entities: EntityDefinitions,
+    schema: string,
+  ): PostgresDatabase {
+    return new PostgresDatabase({
+      scoped: { appRoleActive: false, guard: false, owner: false, queueHeld: false, resolve, schema },
+    }, entities)
+  }
+
+  /**
+   * Create the managed database capability for a server.
+   * @param entities - Canonical definitions used for entity queries.
+   * @param authorization - Whether to provision the restricted application role.
+   * @param image - Optional managed PostgreSQL image.
+   * @returns The managed capability.
+   */
+  static managed(
+    entities: EntityDefinitions | undefined,
+    authorization: boolean,
+    image?: string,
+  ): PostgresDatabase {
+    return new PostgresDatabase({
+      managed: { authorization, ...(image === undefined ? {} : { image }) },
+    }, entities)
   }
 
   /**
@@ -527,9 +548,7 @@ export class PostgresDatabase implements Database {
    * @returns `true` once close or fixture invalidation started.
    */
   get closed(): boolean {
-    const target = this.#target()
-    if (target !== this) return target.closed
-    return this.#source.kind === 'fixture' ? !this.#live : this.#closed
+    return this.#scoped ? !this.#live : this.#closed
   }
 
   /**
@@ -537,12 +556,9 @@ export class PostgresDatabase implements Database {
    * @returns The pool, fixture guard, or the fallback before a test scope exists.
    */
   get sql(): SQL {
-    const target = this.#target()
-    if (target !== this) return target.sql
-    if (this.#source.kind === 'fixture') {
-      this.#assertRestricted()
-      this.#assertLive()
-      return this.#fixtureSql as SQL
+    if (this.#scoped) {
+      this.#assertUsable()
+      return (this.#fixtureSql ?? this.#scoped.resolve().sql) as SQL
     }
     if (!this.#pool) throw new Error('Database is not connected')
     return this.#pool
@@ -563,7 +579,17 @@ export class PostgresDatabase implements Database {
    * @returns The installed schema name, or an empty string outside a fixture.
    */
   get schema(): string {
-    return this.#fixture()?.schema ?? ''
+    return this.#scoped?.schema ?? ''
+  }
+
+  /**
+   * The active scoped root transaction.
+   * @returns The root transaction scope.
+   * @throws {Error} Outside a scoped capability.
+   */
+  get scope(): DatabaseTransactionScope {
+    if (!this.#scoped) throw new Error('Database is not scoped')
+    return this.#scoped.resolve()
   }
 
   /**
@@ -571,11 +597,9 @@ export class PostgresDatabase implements Database {
    * @returns A promise that resolves once the database is reachable.
    */
   async connect(): Promise<void> {
-    const target = this.#target()
-    if (target !== this) return await target.connect()
-    if (this.#source.kind === 'fixture') return await Promise.resolve()
+    if (this.#scoped) return await Promise.resolve()
     if (this.#closed) throw new Error('Database is closed')
-    if (this.#source.kind === 'managed') return await this.#connectManaged()
+    if (this.#managed) return await this.#connectManaged()
     return await this.#ensurePool()
   }
 
@@ -584,9 +608,7 @@ export class PostgresDatabase implements Database {
    * @returns A promise that resolves when teardown finishes.
    */
   close(): Promise<void> {
-    const target = this.#target()
-    if (target !== this) return target.close()
-    if (this.#source.kind === 'fixture') {
+    if (this.#scoped) {
       this.#expire()
       return Promise.resolve()
     }
@@ -603,21 +625,19 @@ export class PostgresDatabase implements Database {
    * @returns The callback result.
    */
   async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
-    const target = this.#target()
-    if (target !== this) return await target.asOwner(work)
-    const fixture = this.#fixture()
+    const fixture = this.#scoped
     if (fixture) {
       if (fixture.owner) throw new Error('Nested fixture owner elevation is not supported')
       if (this.#ownerActive) throw new Error('Nested fixture owner elevation is not supported')
       this.#ownerActive = true
       try {
-        return await fixture.root.savepoint(async child => {
+        const root = fixture.resolve()
+        const run = async (): Promise<T> => await root.savepoint(async child => {
           await child.sql.unsafe('reset role').simple()
           const owner = PostgresDatabase.scoped(
             child as DatabaseTransactionScope,
             this.entities,
             fixture.schema,
-            fixture.schemaFor,
             true,
             false,
             true,
@@ -633,6 +653,7 @@ export class PostgresDatabase implements Database {
             owner.#expire()
           }
         })
+        return await (fixture.queueHeld ? run() : root.serialize(run))
       } finally {
         this.#ownerActive = false
       }
@@ -711,47 +732,57 @@ export class PostgresDatabase implements Database {
    * @throws {Error} When the database is closed or the callback fails.
    */
   async tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    const target = this.#target()
-    if (target !== this) return await target.tx(callback)
-    const fixture = this.#fixture()
+    const fixture = this.#scoped
     if (fixture) {
-      this.#assertRestricted()
-      this.#assertLive()
-      const run = async (): Promise<T> => await fixture.root.native.savepoint(async native => {
-        const lifecycle = new MutationLifecycle()
-        const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
-        try {
-          if (!fixture.owner) {
-            await scope.native.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
-          }
-          const searchPath = `${quoteIdentifier(fixture.schema)}, public, basis, pg_temp`
-          await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
-          await bindActor(scope.sql, currentActor()?.id ?? this.#actor)
-          const value = await callback(scope)
-          await scope.validate()
-          await bindActor(scope.sql, this.#actor)
-          return value
-        } finally {
-          scope.close()
-        }
-      })
-      return await (this.#queueHeld ? run() : fixture.root.serialize(run))
+      this.#assertUsable()
+      const root = fixture.resolve()
+      if (!root.active) throw new Error('Database transaction is no longer active')
+      const run = async (): Promise<T> => await root.native.savepoint(native => this.#runUnit(
+        native,
+        callback,
+        fixture,
+        true,
+      ))
+      return await (fixture.queueHeld ? run() : root.serialize(run))
     }
     if (this.#closed) throw new Error('Database is closed')
     if (!this.#pool) throw new Error('Database is not connected')
-    const { result } = await this.#pool.begin(async native => {
-      const lifecycle = new MutationLifecycle()
-      const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
-      try {
-        await bindActor(native, currentActor()?.id ?? null)
-        const value = await callback(scope)
-        if (this.#entities) await validateTransactionState(this.#entities, lifecycle, native)
-        return { result: value }
-      } finally {
-        scope.close()
-      }
-    })
+    const { result } = await this.#pool.begin(async native => ({
+      result: await this.#runUnit(native, callback, null, false),
+    }))
     return result
+  }
+
+  /**
+   * Run one logical unit through the single transaction body.
+   * @param native - Native transaction or savepoint client.
+   * @param callback - Caller work.
+   * @param fixture - Fixture state, or null for a pooled transaction.
+   * @param restoreActor - Whether to restore the fixture actor before release.
+   * @returns The callback result after validation.
+   */
+  async #runUnit<T>(
+    native: SQL,
+    callback: (tx: DatabaseTransaction) => T | Promise<T>,
+    fixture: ScopedDatabase | null,
+    restoreActor: boolean,
+  ): Promise<T> {
+    const lifecycle = new MutationLifecycle()
+    const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
+    try {
+      if (fixture && !fixture.owner) {
+        await scope.native.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
+        const searchPath = `${quoteIdentifier(fixture.schema)}, public, basis, pg_temp`
+        await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
+      }
+      await bindActor(scope.sql, currentActor()?.id ?? this.#actor)
+      const value = await callback(scope)
+      await scope.validate()
+      if (restoreActor) await bindActor(scope.sql, this.#actor)
+      return value
+    } finally {
+      scope.close()
+    }
   }
 
   /**
@@ -778,35 +809,14 @@ export class PostgresDatabase implements Database {
     this.#live = false
   }
 
-  /**
-   * Read the active fixture state.
-   * @returns The fixture state, or null for a pool capability.
-   */
-  #fixture(): FixtureState | null {
-    return this.#source.kind === 'fixture' ? this.#source.state : null
-  }
-
-  /**
-   * Resolve the active capability for a dynamic server seam.
-   * @returns The scoped capability, this instance, or the startup fallback.
-   */
-  #target(): PostgresDatabase {
-    if (this.#source.kind !== 'dynamic') return this
-    return this.#source.resolve() ?? this.#source.fallback
-  }
-
   /** Fail when ordinary access is attempted during owner elevation. */
-  #assertRestricted(): void {
-    const fixture = this.#fixture()
+  #assertUsable(): void {
+    const fixture = this.#scoped
     if (!fixture) return
     if (fixture.owner) return
     if (this.#ownerActive) {
       throw new Error('Ordinary database access is unavailable during fixture owner elevation')
     }
-  }
-
-  /** Fail when this scoped capability has completed. */
-  #assertLive(): void {
     if (!this.#live) throw new Error('Fixture database capability is no longer active')
   }
 
@@ -814,11 +824,11 @@ export class PostgresDatabase implements Database {
   async #connectManaged(): Promise<void> {
     if (!this.#connecting) {
       const connecting = (async () => {
-        const source = this.#source
-        if (source.kind !== 'managed' || !this.#service) throw new Error('Managed database is not configured')
-        const { appUrl, ownerUrl } = await this.#service.ensure(source.authorization)
+        const managed = this.#managed
+        if (!managed || !this.#service) throw new Error('Managed database is not configured')
+        const { appUrl, ownerUrl } = await this.#service.ensure(managed.authorization)
         this.#ownerUrl = ownerUrl
-        await this.#connectWhenReady(source.authorization ? appUrl as string : ownerUrl)
+        await this.#connectWhenReady(managed.authorization ? appUrl as string : ownerUrl)
       })()
       this.#connecting = connecting
       void connecting.catch(() => {
@@ -866,9 +876,8 @@ export class PostgresDatabase implements Database {
   async #ensurePool(): Promise<void> {
     if (this.#pool) return
     if (!this.#connecting) {
-      const source = this.#source
-      if (source.kind !== 'pool') throw new Error('Database is not configured')
-      const pool = new SQL({ ...POOL_DEFAULTS, url: source.url })
+      if (this.#poolUrl === null) throw new Error('Database is not configured')
+      const pool = new SQL({ ...POOL_DEFAULTS, url: this.#poolUrl })
       const connecting = pool.connect().then(() => {
         this.#pool = pool
       })
@@ -1040,11 +1049,11 @@ export class NullDatabase implements Database {
  * @returns The managed database capability.
  */
 export function createDatabase(options: ManagedDatabaseOptions = {}): Database {
-  return new PostgresDatabase({
-    authorization: options.authorization ?? false,
-    kind: 'managed',
-    ...(options.image === undefined ? {} : { image: options.image }),
-  }, options.entities)
+  return PostgresDatabase.managed(
+    options.entities,
+    options.authorization ?? false,
+    options.image,
+  )
 }
 
 /**

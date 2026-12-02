@@ -1,18 +1,13 @@
-import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { Logger } from 'basis/logger'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { request as httpRequest } from 'node:http'
-import type { Page } from 'playwright'
-import type { Database } from '../server/source/Database'
 import { PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { Graph as GraphModel } from '../server/source/Graph'
 import type { Server } from '../server/source/Server'
 import { TEST_DATABASE, TEST_SCOPE } from '../server/source/Server'
-import { registerDatabaseCleanup, useDatabaseFixture } from '../server/testing/DatabaseFixture'
-import type { VisitOptions } from './application'
-import { createVisit } from './application'
+import { useDatabaseFixture } from '../server/testing/DatabaseFixture'
+import { registerRunCleanup } from './lifecycle'
 import type { WithDatabaseContext, WithDatabaseOptions } from './withDatabase'
 import { withDatabase } from './withDatabase'
 
@@ -33,13 +28,6 @@ export interface WithServerServices {
   readonly db: WithDatabaseContext,
   /** Dispatch one request through the real server routing stack. */
   readonly request: (path: string, init?: RequestInit) => Promise<Response>,
-  /** Exact loopback origin of the shared server. */
-  readonly url: string,
-  /** Visit one path with the shared deterministic browser fixture. */
-  readonly visit: {
-    <T>(path: string, work: (page: Page) => Promise<T> | T): Promise<T>,
-    <T>(path: string, options: VisitOptions, work: (page: Page) => Promise<T> | T): Promise<T>,
-  },
 }
 
 /** The restricted fixture role installed by the shared database fixture. */
@@ -203,98 +191,53 @@ export async function withServer<T>(
     graph: options.graph,
   })
   const installedGraph = new GraphModel({ ...options.graph.toJSON(), schema })
-  GlobalRegistrator.unregister()
+  const running = await serverFor(factory, installedGraph, schema)
+  const previous = running.queue
+  let release!: () => void
+  running.queue = new Promise(resolve => {
+    release = resolve
+  })
+  await previous
   try {
-    const running = await serverFor(factory, fixture.database, installedGraph, schema)
-    const previous = running.queue
-    let release!: () => void
-    running.queue = new Promise(resolve => {
-      release = resolve
-    })
-    await previous
-    try {
-      return await withDatabase(label, async db => {
-        const scope = running.scopes.create(db as PostgresDatabase)
-        const token = scope.token
-        const visit = createVisit(running.url, {
-          headers: { 'x-basis-test-scope': token },
-          origin: running.url,
+    return await withDatabase(label, async db => {
+      const scope = running.scopes.create(db as PostgresDatabase)
+      try {
+        return await work({
+          db,
+          request: async (path, init) => {
+            const target = new URL(path, running.url)
+            if (target.origin !== running.url) {
+              throw new Error('withServer: request path must stay on the fixture origin')
+            }
+            return await scope.run(() => running.server.handle(
+              new Request(target, init),
+            ) as Promise<Response>)
+          },
         })
-        try {
-          return await work({
-            db,
-            request: async (path, init) => {
-              const target = new URL(path, running.url)
-              if (target.origin !== running.url) {
-                throw new Error('withServer: request path must stay on the fixture origin')
-              }
-              return await scope.run(async () => await loopbackRequest(target, init, token))
-            },
-            url: running.url,
-            visit,
-          })
-        } finally {
-          scope.close()
-          await scope.drained()
-          running.scopes.delete(scope)
-        }
-      }, {
-        actor: options.actor ?? null,
-        graph: options.graph,
-        ...(options.setup === undefined ? {} : { setup: options.setup }),
-      })
-    } finally {
-      release()
-    }
-  } finally {
-    GlobalRegistrator.register()
-  }
-}
-
-/**
- * Send one real loopback HTTP request with the test token.
- * @param url - Exact target URL.
- * @param init - Request initialization.
- * @param token - Test scope token.
- * @returns The response.
- */
-async function loopbackRequest(url: URL, init: RequestInit | undefined, token: string): Promise<Response> {
-  const request = new Request(url, { ...init, headers: { ...init?.headers, 'x-basis-test-scope': token } })
-  const body = request.body === null ? null : Buffer.from(await request.arrayBuffer())
-  const headers: Record<string, string> = {}
-  request.headers.forEach((value, name) => {
-    headers[name] = value
-  })
-  return await new Promise((resolve, reject) => {
-    const outgoing = httpRequest(url, {
-      headers,
-      method: request.method,
-    }, incoming => {
-      const chunks: Buffer[] = []
-      incoming.on('data', chunk => chunks.push(chunk as Buffer))
-      incoming.on('end', () => resolve(new Response(Buffer.concat(chunks), {
-        headers: incoming.headers as Record<string, string>,
-        status: incoming.statusCode,
-      })))
-      incoming.on('error', reject)
+      } finally {
+        scope.close()
+        await scope.drained()
+        running.scopes.delete(scope)
+      }
+    }, {
+      actor: options.actor ?? null,
+      graph: options.graph,
+      ...(options.setup === undefined ? {} : { setup: options.setup }),
     })
-    outgoing.on('error', reject)
-    if (body) outgoing.write(body)
-    outgoing.end()
-  })
+  } finally {
+    release()
+  }
 }
 
 /**
  * Start one real server for an exact factory and Graph, once per run.
  * @param factory - Stable module-level unstarted server factory.
- * @param database - Connected fixture pool used for startup readiness.
  * @param graph - Installed Graph passed to the factory.
  * @param schema - Installed schema name.
  * @returns The running server handle.
  */
 async function serverFor(
   factory: ServerFactory,
-  database: Database,
   graph: Graph,
   schema: string,
 ): Promise<RunningServer> {
@@ -306,7 +249,7 @@ async function serverFor(
   const key = schema
   let pending = byGraph.get(key)
   if (!pending) {
-    pending = startServer(factory, database, graph)
+    pending = startServer(factory, graph, schema)
     byGraph.set(key, pending)
     void pending.catch(() => byGraph?.delete(key))
   }
@@ -316,17 +259,25 @@ async function serverFor(
 /**
  * Start and register cleanup for one shared server.
  * @param factory - Stable module-level unstarted server factory.
- * @param database - Connected fixture pool used for startup readiness.
  * @param graph - Installed Graph passed to the factory.
+ * @param schema - Installed schema name.
  * @returns The running server handle.
  */
 async function startServer(
   factory: ServerFactory,
-  database: Database,
   graph: Graph,
+  schema: string,
 ): Promise<RunningServer> {
-  const scoped = PostgresDatabase.dynamic(() => activeScope.getStore()?.database, database as PostgresDatabase)
-  const server = factory(graph)[TEST_DATABASE](scoped)
+  const database = PostgresDatabase.resolving(
+    () => {
+      const current = activeScope.getStore()
+      if (!current) throw new Error('Database-backed server request requires an active test scope')
+      return current.database.scope
+    },
+    graph.definitions,
+    schema,
+  )
+  const server = factory(graph)[TEST_DATABASE](database)
   server.start({
     hmr: false,
     hostname: '127.0.0.1',
@@ -337,7 +288,7 @@ async function startServer(
   const url = `http://127.0.0.1:${server.port ?? 0}`
   const scopes = new ServerScopes(url)
   server[TEST_SCOPE](scopes.run)
-  registerDatabaseCleanup(() => server.shutdown())
+  registerRunCleanup(() => server.shutdown())
   return {
     graph,
     queue: Promise.resolve(),

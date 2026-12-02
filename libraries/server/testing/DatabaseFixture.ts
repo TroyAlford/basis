@@ -524,17 +524,6 @@ export interface DatabaseFixture {
   readonly service: string,
 }
 
-/** Cleanup tasks that must run before the fixture pool closes. */
-const cleanupDependencies: (() => Promise<void>)[] = []
-
-/**
- * Register cleanup that depends on the fixture pool still being open.
- * @param task - Cleanup task, run before the pool and container are released.
- */
-export function registerDatabaseCleanup(task: () => Promise<void>): void {
-  cleanupDependencies.push(task)
-}
-
 /** The process-wide fixture registry. */
 interface DatabaseFixtureRegistry {
   /** Whether cleanup was registered with the testing lifecycle. */
@@ -689,9 +678,6 @@ async function cleanupFixture(scope: DatabaseFixtureRegistry): Promise<void> {
   if (scope.stopped) return
   record('cleanup')
   scope.stopped = true
-  for (const task of cleanupDependencies.splice(0)) {
-    await task().catch(() => undefined)
-  }
   const fixture = await scope.fixture?.catch(() => undefined)
   if (fixture) await fixture.database.close()
 
@@ -1057,7 +1043,6 @@ export async function withDatabase<T>(
         scope,
         entities,
         schema,
-        nextEntities => fixture.schemaFor(nextEntities),
         true,
       )
       ownerDatabase.setActor(actor)
@@ -1074,7 +1059,6 @@ export async function withDatabase<T>(
         scope,
         entities,
         schema,
-        nextEntities => fixture.schemaFor(nextEntities),
         false,
         true,
       )

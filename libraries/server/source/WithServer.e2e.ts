@@ -22,15 +22,6 @@ const application = (installedGraph: Graph) => new Server()
   .api([HttpVerb.Get], 'owners', async (_params, context) => (
     Response.json(await context.db.query('Owner', { fields: ['id', 'label'] }))
   ))
-  .api([HttpVerb.Get], 'page', async (_params, context) => {
-    const owners = await context.db.query<{ label: string }>('Owner', { fields: ['label'] })
-    return new Response(
-      `<!doctype html><html><body><ul id="owners">${
-        owners.map(owner => `<li>${owner.label}</li>`).join('')
-      }</ul></body></html>`,
-      { headers: { 'content-type': 'text/html' } },
-    )
-  })
 
 test('withServer isolates requests in the fixture transaction', async () => {
   await withServer('with-server-write', application, async ({ db, request }) => {
@@ -60,22 +51,5 @@ test('withServer starts each test from the same seeded baseline', async () => {
   await withServer('with-server-baseline', application, async ({ request }) => {
     const response = await request('/api/owners')
     expect(await response.json()).toEqual([])
-  }, { graph })
-})
-
-test('withServer serves real browser requests with the same scope', async () => {
-  await withServer('with-server-browser', application, async ({ db, visit }) => {
-    await db.create('Owner', { label: 'browser', name: 'browser' })
-    const text = await visit('/api/page', async page => await page.textContent('#owners'))
-    expect(text).toBe('browser')
-  }, { graph })
-}, 120_000)
-
-test('withServer rejects a foreign scope token on the fixture origin', async () => {
-  await withServer('with-server-foreign-token', application, async ({ url }) => {
-    const status = await fetch(`${url}/api/owners`, {
-      headers: { 'x-basis-test-scope': 'not-a-real-token' },
-    }).then(response => response.status).catch(() => 500)
-    expect(status).toBe(500)
   }, { graph })
 })

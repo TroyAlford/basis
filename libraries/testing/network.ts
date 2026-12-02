@@ -12,10 +12,6 @@ export interface StubResponse {
 export interface NetworkOptions {
   /** Extra hostnames allowed through; loopback and Google Fonts are always allowed. */
   allow?: string[],
-  /** Exact origin that receives the extra headers. */
-  headerOrigin?: string,
-  /** Extra headers attached only to requests for {@link headerOrigin}. */
-  headers?: Readonly<Record<string, string>>,
   /** Fulfil these external URLs locally instead of blocking them. */
   stubs?: Record<string, StubResponse | string>,
 }
@@ -64,16 +60,9 @@ export const isRequestAllowed = (url: string, options: NetworkOptions = {}): boo
  * @param options - Allowed hosts and stubs.
  */
 export async function installNetwork(page: Page, options: NetworkOptions = {}): Promise<void> {
-  await page.route('**', route => {
-    const request = route.request()
-    if (!isRequestAllowed(request.url(), options)) return route.abort()
-    const sameOrigin = options.headerOrigin !== undefined
-      && new URL(request.url()).origin === options.headerOrigin
-    if (!sameOrigin || options.headers === undefined) return route.continue()
-    return route.continue({
-      headers: { ...request.headers(), ...options.headers },
-    })
-  })
+  await page.route('**', route => (
+    isRequestAllowed(route.request().url(), options) ? route.continue() : route.abort()
+  ))
 
   for (const [url, response] of Object.entries(options.stubs ?? {})) {
     const stub = typeof response === 'string' ? { body: response } : response
