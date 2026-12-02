@@ -42,10 +42,13 @@ const definitions = EntityDefinitions.load(JSON.stringify({
 }))
 
 /** Canonical created Entity root insert with intrinsic audit metadata. */
+const AUDIT_ACTOR = '(SELECT u."id" FROM "User" u ' +
+  "WHERE u.\"id\" = nullif(current_setting('actor.id', true), '') LIMIT 1)"
+
 const AUDIT_ENTITY_INSERT = 'INSERT INTO "Entity" ("id", "name", "entity", "createdAt", "createdBy.id", ' +
   '"lastUpdatedAt", "lastUpdatedBy.id") VALUES ($1, $2, $3, ' +
-  "statement_timestamp(), nullif(current_setting('actor.id', true), ''), " +
-  "statement_timestamp(), nullif(current_setting('actor.id', true), ''))"
+  `statement_timestamp(), ${AUDIT_ACTOR}, ` +
+  `statement_timestamp(), ${AUDIT_ACTOR})`
 
 /** One recorded SQL call. */
 interface SQLCall {
@@ -479,7 +482,8 @@ LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
 WITH "population"("ord", "k0", "k1") AS (VALUES (0, $1, $2)), "updated" AS (
   UPDATE "PetJob" AS "r"
   SET "pet.id" = $3, "lastUpdatedAt" = statement_timestamp(),
-    "lastUpdatedBy.id" = nullif(current_setting('actor.id', true), '')
+    "lastUpdatedBy.id" = (SELECT u."id" FROM "User" u
+      WHERE u."id" = nullif(current_setting('actor.id', true), '') LIMIT 1)
   FROM "population"
   WHERE "r"."pet.id" = "population"."k0" AND "r"."job.id" = "population"."k1"
     AND ("r"."pet.id" IS DISTINCT FROM $4)

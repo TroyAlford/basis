@@ -1768,7 +1768,10 @@ async function insertEntity(
  * @returns The actor id SQL expression.
  */
 function auditActor(): SqlFragment {
-  return sqlText("nullif(current_setting('actor.id', true), '')")
+  return sqlText(
+    '(SELECT u."id" FROM "User" u ' +
+    "WHERE u.\"id\" = nullif(current_setting('actor.id', true), '') LIMIT 1)",
+  )
 }
 
 /**
