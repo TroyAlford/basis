@@ -14,7 +14,6 @@ import { TEST_DATABASE, TEST_SCOPE } from '../server/source/Server'
 import { useDatabaseFixture } from '../server/testing/DatabaseFixture'
 import type { Viewport } from './browser'
 import { withPage } from './browser'
-import { nativeGlobals } from './happydom'
 import type { NetworkOptions } from './network'
 import { installNetwork } from './network'
 import type { WithDatabaseOptions } from './withDatabase'
@@ -315,9 +314,14 @@ async function startApplicationOnce(
 /**
  * Build the deterministic page visitor for one running application.
  * @param url - Base application URL.
+ * @param scope - Optional fixture scope token bound to the exact origin.
+ * @param scope.token - Fixture scope token.
  * @returns The visit function.
  */
-function createVisit(url: string): ApplicationHandle['visit'] {
+function createVisit(
+  url: string,
+  scope: { readonly token: string } | null = null,
+): ApplicationHandle['visit'] {
   return async <T>(
     path: string,
     optionsOrFn: VisitOptions | VisitCallback<T>,
@@ -327,7 +331,10 @@ function createVisit(url: string): ApplicationHandle['visit'] {
     const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
 
     return await withPage(async page => {
-      await installNetwork(page, visitOptions)
+      await installNetwork(page, {
+        ...visitOptions,
+        ...(scope === null ? {} : { scopeOrigin: url, scopeToken: scope.token }),
+      })
       if (visitOptions.init) await visitOptions.init(page)
       await page.goto(`${url}${path}`, { waitUntil: 'load' })
       return await callback(page)
@@ -394,7 +401,7 @@ export type ApplicationFactory<AppContext extends object = Record<string, never>
 ) => Server<AppContext>
 
 /** Options for one database-backed application test. */
-export interface WithApplicationOptions<
+export interface WithApplicationDatabaseOptions<
   AppContext extends object = Record<string, never>,
 > extends Omit<WithDatabaseOptions, 'actor'> {
   /** Verified actor identity for direct database access, or null for anonymous. */
@@ -403,6 +410,24 @@ export interface WithApplicationOptions<
   readonly factory: ApplicationFactory<AppContext>,
   /** Graph installed for the fixture database and application. */
   readonly graph: Graph,
+}
+
+/** Options for one process-backed application test. */
+export type WithApplicationProcessOptions = StartApplicationOptions
+
+/** One of the two withApplication option shapes. */
+export type WithApplicationOptions<AppContext extends object = Record<string, never>> =
+  | WithApplicationDatabaseOptions<AppContext>
+  | WithApplicationProcessOptions
+
+/** Services supplied to one process-backed application callback. */
+export interface WithApplicationProcessServices {
+  /** Dispatch one request through the real application listener. */
+  readonly request: (path: string, init?: RequestInit) => Promise<Response>,
+  /** Base URL of the running application. */
+  readonly url: string,
+  /** Visit one path with the shared deterministic browser fixture. */
+  readonly visit: WithApplicationServices['visit'],
 }
 
 /** Services supplied to one application test callback. */
@@ -422,11 +447,9 @@ export interface WithApplicationServices<AppContext extends object = Record<stri
   },
 }
 
-/** The fixture transaction active in the current async call tree. */
-const appScope = new AsyncLocalStorage<DatabaseTransactionScope>()
-
 /** Per-server binding for the active application test scope. */
 class ApplicationScope {
+  readonly #als = new AsyncLocalStorage<DatabaseTransactionScope>()
   #active = false
   #database: PostgresDatabase | null = null
   #inflight = 0
@@ -455,6 +478,14 @@ class ApplicationScope {
     return this.#token
   }
 
+  /**
+   * The active transaction in this application's call tree.
+   * @returns The active root, or undefined outside the callback.
+   */
+  get current(): DatabaseTransactionScope | undefined {
+    return this.#als.getStore()
+  }
+
   /** Mark the scope closed so late work fails closed. */
   close(): void {
     this.#active = false
@@ -481,7 +512,7 @@ class ApplicationScope {
     if (!this.#active || !this.#database) throw new Error('Test application scope is missing or expired')
     this.#inflight += 1
     try {
-      return await appScope.run(this.#database.scope, work)
+      return await this.#als.run(this.#database.scope, work)
     } finally {
       this.#inflight -= 1
     }
@@ -495,7 +526,7 @@ class ApplicationScope {
    */
   runRequest = async <T>(request: Request, work: () => T | Promise<T>): Promise<T> => {
     try {
-      if (appScope.getStore()) return await work()
+      if (this.current) return await work()
       const token = request.headers.get('x-basis-test-scope')
       if (!token) throw new Error('Database-backed application request requires an active test scope')
       if (new URL(request.url).origin !== this.origin) {
@@ -538,8 +569,50 @@ type CachedApplication = ApplicationHandle | InProcessApplication
  * @param work - Work receiving the database, request, and browser helpers.
  * @returns The callback result after rollback.
  */
+/**
+ * Run one application callback against a process-backed or database-backed app.
+ * @param options - Process entry or database-backed factory options.
+ * @param work - Callback receiving the shared services.
+ * @returns The callback result.
+ */
+export function withApplication<T>(
+  options: WithApplicationProcessOptions,
+  work: (services: WithApplicationProcessServices) => Promise<T>,
+): Promise<T>
+export function withApplication<T, AppContext extends object = Record<string, never>>(
+  options: WithApplicationDatabaseOptions<AppContext>,
+  work: (services: WithApplicationServices<AppContext>) => Promise<T>,
+): Promise<T>
 export async function withApplication<T, AppContext extends object = Record<string, never>>(
   options: WithApplicationOptions<AppContext>,
+  work: ((services: WithApplicationServices<AppContext>) => Promise<T>)
+    | ((services: WithApplicationProcessServices) => Promise<T>),
+): Promise<T> {
+  if ('entry' in options) {
+    const app = await acquireApplication(options)
+    return await (work as (services: WithApplicationProcessServices) => Promise<T>)({
+      request: async (path, init) => {
+        const target = new URL(path, app.url)
+        if (target.origin !== app.url) {
+          throw new Error('withApplication: request path must stay on the fixture origin')
+        }
+        return await fetch(target, init)
+      },
+      url: app.url,
+      visit: app.visit,
+    })
+  }
+  return await withApplicationDatabase(options, work as (services: WithApplicationServices<AppContext>) => Promise<T>)
+}
+
+/**
+ * Run one database-backed application callback.
+ * @param options - Factory, Graph, actor, and setup.
+ * @param work - Callback receiving the shared services.
+ * @returns The callback result.
+ */
+async function withApplicationDatabase<T, AppContext extends object = Record<string, never>>(
+  options: WithApplicationDatabaseOptions<AppContext>,
   work: (services: WithApplicationServices<AppContext>) => Promise<T>,
 ): Promise<T> {
   const fixture = await useDatabaseFixture('application')
@@ -555,65 +628,70 @@ export async function withApplication<T, AppContext extends object = Record<stri
     release = () => resolve()
   })
   await previous
-  const previousGlobals = {
-    Headers: globalThis.Headers,
-    Request: globalThis.Request,
-    Response: globalThis.Response,
-    fetch: globalThis.fetch,
-  }
-  Object.assign(globalThis, nativeGlobals)
   try {
     return await withDatabase(`application:${schema}`, async db => {
       const token = app.scope.begin(db as PostgresDatabase)
-      let pending = 0
-      const drain = async (): Promise<void> => {
-        const deadline = Date.now() + 5_000
-        while (pending > 0) {
-          if (Date.now() > deadline) throw new Error('withApplication: request did not drain')
-          await Bun.sleep(5)
-        }
+      try {
+        const visit = createVisit(app.url, { token })
+        return await app.scope.run(async () => await work({
+          db,
+          request: async (path, init) => {
+            const target = new URL(path, app.url)
+            if (target.origin !== app.url) {
+              throw new Error('withApplication: request path must stay on the fixture origin')
+            }
+            return await app.scope.run(() => fetchScoped(target, init, app.url, token))
+          },
+          server: app.server as Server<AppContext>,
+          url: app.url,
+          visit: (async (path: string, optionsOrFn: unknown, maybeFn?: unknown) => await app.scope.run(async () => {
+            if (typeof optionsOrFn === 'function') return await visit(path, optionsOrFn as never)
+            return await visit(path, optionsOrFn as never, maybeFn as never)
+          })) as WithApplicationServices<AppContext>['visit'],
+        }))
+      } finally {
+        app.scope.close()
+        await app.scope.drained()
       }
-      return await appScope.run((db as PostgresDatabase).scope, async () => {
-        try {
-          const result = await work({
-            db,
-            request: async (path, init) => {
-              const target = new URL(path, app.url)
-              if (target.origin !== app.url) {
-                throw new Error('withApplication: request path must stay on the fixture origin')
-              }
-              pending += 1
-              try {
-                return await nativeGlobals.fetch(target, {
-                  ...init,
-                  headers: { ...init?.headers, 'x-basis-test-scope': token },
-                })
-              } finally {
-                pending -= 1
-              }
-            },
-            server: app.server as Server<AppContext>,
-            url: app.url,
-            visit: createScopedVisit(app.url, token),
-          })
-          await drain()
-          return result
-        } catch (error) {
-          await drain().catch(() => undefined)
-          throw error
-        }
-      })
     }, {
       actor: options.actor ?? null,
       graph: options.graph,
       ...(options.setup === undefined ? {} : { setup: options.setup }),
     })
   } finally {
-    app.scope.close()
-    await app.scope.drained().catch(() => undefined)
-    Object.assign(globalThis, previousGlobals)
     release()
   }
+}
+
+/**
+ * Fetch one URL with the fixture token only on the exact fixture origin.
+ * @param url - Target URL.
+ * @param init - Request initialization.
+ * @param origin - Exact fixture origin.
+ * @param token - Fixture token.
+ * @returns The final response.
+ */
+async function fetchScoped(
+  url: URL,
+  init: RequestInit | undefined,
+  origin: string,
+  token: string,
+): Promise<Response> {
+  const headers = new Headers(init?.headers)
+  let target = url
+  for (let hop = 0; hop < 5; hop += 1) {
+    if (target.origin === origin) headers.set('x-basis-test-scope', token)
+    else headers.delete('x-basis-test-scope')
+    const response = await fetch(target, {
+      ...init,
+      headers,
+      redirect: 'manual',
+    })
+    const location = response.headers.get('location')
+    if (!location || response.status < 300 || response.status >= 400) return response
+    target = new URL(location, target)
+  }
+  throw new Error('withApplication: too many redirects')
 }
 
 /**
@@ -656,9 +734,10 @@ async function startInProcessApplication(
   graph: Graph,
   schema: string,
 ): Promise<InProcessApplication> {
+  let scope: ApplicationScope | null = null
   const database = PostgresDatabase.scoped(
     () => {
-      const root = appScope.getStore()
+      const root = scope?.current
       if (!root) throw new Error('Database-backed application request requires an active test scope')
       return root
     },
@@ -674,7 +753,7 @@ async function startInProcessApplication(
   })
   await server.ready()
   const url = `http://127.0.0.1:${server.port ?? 0}`
-  const scope = new ApplicationScope(url)
+  scope = new ApplicationScope(url)
   server[TEST_SCOPE](scope.runRequest)
   return {
     factory,
@@ -688,39 +767,6 @@ async function startInProcessApplication(
   }
 }
 
-/**
- * Build a browser visitor that carries the test token only to the fixture origin.
- * @param url - Base application URL.
- * @param token - Test scope token.
- * @returns The visit function.
- */
-function createScopedVisit<AppContext extends object = Record<string, never>>(
-  url: string,
-  token: string,
-): WithApplicationServices<AppContext>['visit'] {
-  return async <T>(
-    path: string,
-    optionsOrFn: VisitOptions | VisitCallback<T>,
-    maybeFn?: VisitCallback<T>,
-  ): Promise<T> => {
-    const options = typeof optionsOrFn === 'function' ? {} : optionsOrFn
-    const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
-    return await withPage(async page => {
-      await installNetwork(page, options)
-      await page.route(`${url}/**`, route => route.continue({
-        headers: {
-          ...route.request().headers(),
-          'x-basis-test-scope': token,
-        },
-      }))
-      if (options.init) await options.init(page)
-      await page.goto(`${url}${path}`, { waitUntil: 'load' })
-      return await callback(page)
-    }, { viewport: options.viewport })
-  }
-}
-
-/** The process-local application registry. */
 interface ApplicationRegistry {
   /** Handles being booted or already running, keyed by application identity. */
   handles: Map<string, Promise<CachedApplication>>,

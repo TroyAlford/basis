@@ -5,7 +5,7 @@ import { pruneSnapshots } from './cleanup'
 import { cleanupRun } from './lifecycle'
 import { cleanupTempDirectories, isolateTempDirectories } from './tempDirectory'
 
-import './happydom'
+if (Bun.env.BASIS_NATIVE_HTTP !== '1') await import('./happydom')
 import '../react/testing/bun/register'
 
 /*
@@ -19,8 +19,10 @@ isolateTempDirectories()
 if (Bun.env.BASIS_SNAPSHOT_PRELOAD === '1') void getBrowser().catch(() => undefined)
 
 afterAll(() => { pruneSnapshots() })
-afterAll(cleanupRun)
-afterAll(stopApplications)
+afterAll(async () => {
+  await stopApplications()
+  await cleanupRun()
+})
 afterAll(closeRuntime)
 afterAll(cleanupTempDirectories)
 
@@ -31,11 +33,13 @@ afterAll(cleanupTempDirectories)
  * @param code - The exit code to report after teardown.
  */
 const onSignal = (code: number): void => {
-  void Promise.allSettled([cleanupRun(), stopApplications(), closeRuntime()])
-    .finally(() => {
-      cleanupTempDirectories()
-      process.exit(code)
-    })
+  void (async () => {
+    await stopApplications()
+    await cleanupRun()
+    await closeRuntime()
+    cleanupTempDirectories()
+    process.exit(code)
+  })()
 }
 
 process.once('SIGINT', () => onSignal(130))

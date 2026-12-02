@@ -1,7 +1,6 @@
 import { setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
-import { matchScreenshot, test } from '../../testing'
-import { acquireApplication } from '../../testing/application'
+import { matchScreenshot, test, withApplication } from '../../testing'
 
 setDefaultTimeout(30_000)
 
@@ -23,23 +22,23 @@ const STAGES: [string, string][] = [
 ]
 
 test('captures mounted components', async () => {
-  const app = await acquireApplication({
+  await withApplication({
     cwd: join(import.meta.dir, '..', '..', '..'),
     development: true,
     entry: './testing/components/serve.ts',
     timeoutMs: 120_000,
+  }, async ({ visit }) => {
+    for (const [path, name] of STAGES) {
+      await visit(`/${path}`, { allow: ['esm.sh'] }, async page => {
+        await page.waitForSelector('#stage')
+        if (path === 'await') {
+          await page.waitForFunction(() => document.querySelector('#stage')?.textContent?.includes('Loaded'))
+        }
+        if (path === 'mermaid') {
+          await page.waitForSelector('#stage .diagram svg', { timeout: 30_000 })
+        }
+        await matchScreenshot(page.locator('#stage'), name, TOLERANCE)
+      })
+    }
   })
-
-  for (const [path, name] of STAGES) {
-    await app.visit(`/${path}`, { allow: ['esm.sh'] }, async page => {
-      await page.waitForSelector('#stage')
-      if (path === 'await') {
-        await page.waitForFunction(() => document.querySelector('#stage')?.textContent?.includes('Loaded'))
-      }
-      if (path === 'mermaid') {
-        await page.waitForSelector('#stage .diagram svg', { timeout: 30_000 })
-      }
-      await matchScreenshot(page.locator('#stage'), name, TOLERANCE)
-    })
-  }
 })

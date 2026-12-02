@@ -3,7 +3,10 @@ export type {
   ApplicationFactory,
   VisitCallback,
   VisitOptions,
+  WithApplicationDatabaseOptions,
   WithApplicationOptions,
+  WithApplicationProcessOptions,
+  WithApplicationProcessServices,
   WithApplicationServices,
 } from './application'
 export type { StubResponse } from './network'

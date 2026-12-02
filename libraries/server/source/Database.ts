@@ -631,7 +631,7 @@ export class PostgresDatabase implements Database {
           (child as DatabaseTransactionScope).setAssertAllowed(() => owner.#assertUsable())
           try {
             const result = await work(owner as unknown as OwnerDatabase)
-            if (fixture.appRoleActive) {
+            if (!fixture.owner) {
               await (child as DatabaseTransactionScope).native.unsafe(
                 `set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`,
               ).simple()
@@ -759,15 +759,19 @@ export class PostgresDatabase implements Database {
     const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
     scope.setAssertAllowed(() => this.#assertUsable())
     try {
+      const [prior] = await scope.native<{ actor: string | null }[]>`
+        SELECT NULLIF(current_setting('actor.id', TRUE), '') AS actor
+      `
       if (fixture && !fixture.owner) {
         await scope.native.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
         const searchPath = `${quoteIdentifier(fixture.schema)}, public, basis, pg_temp`
         await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
       }
-      await bindActor(scope.sql, currentActor()?.id ?? this.#actor)
+      const actor = currentActor() === undefined ? this.#actor : currentActor()?.id ?? null
+      await bindActor(scope.sql, actor)
       const value = await callback(scope)
       await scope.validate()
-      if (restoreActor) await bindActor(scope.sql, this.#actor)
+      if (restoreActor) await bindActor(scope.sql, prior?.actor ?? null)
       return value
     } finally {
       scope.close()

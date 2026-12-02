@@ -12,6 +12,10 @@ export interface StubResponse {
 export interface NetworkOptions {
   /** Extra hostnames allowed through; loopback and Google Fonts are always allowed. */
   allow?: string[],
+  /** Exact fixture origin allowed to receive the scope token. */
+  scopeOrigin?: string,
+  /** Fixture scope token attached only to {@link scopeOrigin}. */
+  scopeToken?: string,
   /** Fulfil these external URLs locally instead of blocking them. */
   stubs?: Record<string, StubResponse | string>,
 }
@@ -60,9 +64,17 @@ export const isRequestAllowed = (url: string, options: NetworkOptions = {}): boo
  * @param options - Allowed hosts and stubs.
  */
 export async function installNetwork(page: Page, options: NetworkOptions = {}): Promise<void> {
-  await page.route('**', route => (
-    isRequestAllowed(route.request().url(), options) ? route.continue() : route.abort()
-  ))
+  await page.route('**', route => {
+    const request = route.request()
+    if (!isRequestAllowed(request.url(), options)) return route.abort()
+    const scoped = options.scopeToken !== undefined
+      && options.scopeOrigin !== undefined
+      && new URL(request.url()).origin === options.scopeOrigin
+    if (!scoped) return route.continue()
+    return route.continue({
+      headers: { ...request.headers(), 'x-basis-test-scope': options.scopeToken as string },
+    })
+  })
 
   for (const [url, response] of Object.entries(options.stubs ?? {})) {
     const stub = typeof response === 'string' ? { body: response } : response
