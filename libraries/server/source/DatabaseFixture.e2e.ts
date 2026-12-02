@@ -1,12 +1,13 @@
 /* eslint-disable @stylistic/max-len -- dprint cannot break this trigger statement. */
-import type { OwnerDatabase } from 'basis/server'
+import type { Database, OwnerDatabase } from 'basis/server'
 import { Action, Graph, Security } from 'basis/server'
 import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { fixtureRows, withDatabase as withInternalDatabase } from '../testing/DatabaseFixture'
+import { fixtureRows, useDatabaseFixture, withDatabase as withInternalDatabase, withOwnerDatabase } from '../testing/DatabaseFixture'
 import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
+import { runAsActor } from './ActorContext'
 import { installBasis } from './Schema'
 
 const owner = '00000000-0000-4000-8000-000000000201'
@@ -91,6 +92,26 @@ const options = {
   },
 }
 
+/**
+ * Invoke transaction work only when the transaction boundary resolves the result.
+ * @param work - Transaction-bound work.
+ * @returns A lazy thenable for the transaction result.
+ */
+function resolvedByBoundary(work: () => Promise<unknown>): PromiseLike<unknown> {
+  return {
+    then: (onfulfilled, onrejected) => work().then(onfulfilled, onrejected),
+  }
+}
+
+/**
+ * Accept a fixture context where the canonical database transaction is required.
+ * @param database - Public fixture context.
+ * @returns The same context with its canonical transaction capability.
+ */
+function canonicalTransaction(database: Pick<Database, 'tx'>): Pick<Database, 'tx'> {
+  return database
+}
+
 test('custom Graph fixtures install app-role RLS and select an actor', async () => {
   await withDatabase('custom-graph-owner', owner, async database => {
     expect(await database.create('Resource', { name: 'Owner resource', workspace }))
@@ -134,6 +155,55 @@ test('asOwner swaps role and commits inside the fixture transaction', async () =
   }, options)
 })
 
+test('resolves pooled fixture transaction results before validation', async () => {
+  await withDatabase('pooled-result-install', async () => undefined)
+  const fixture = await useDatabaseFixture('pooled-result-lifecycle')
+  const actor = { id: fixtureRows.alice }
+  const searchPath = `set local search_path to "${fixture.fixtureSchema}", public, basis, pg_temp`
+  const result = await runAsActor(actor, () => fixture.database.tx(async sql => {
+    await sql.unsafe(searchPath).simple()
+    return [
+      sql<{ value: number }[]>`
+        SELECT 1 AS value
+      `,
+      sql<{ value: number }[]>`
+        SELECT 2 AS value
+      `,
+    ]
+  }))
+  expect(result).toEqual([[{ value: 1 }], [{ value: 2 }]])
+
+  await expect(runAsActor(actor, () => fixture.database.tx(async sql => {
+    await sql.unsafe(searchPath).simple()
+    return [
+      resolvedByBoundary(async () => {
+        await sql.edit('GuardedWorkspace', { id: fixtureRows.guardedWorkspace }, { flag: false })
+      }),
+    ]
+  }))).rejects.toThrow('guardedFlag')
+})
+
+test('rolls back rejected deferred owner results inside their savepoint', async () => {
+  const label = `owner-deferred-${randomUUID()}`
+  await withOwnerDatabase('owner-deferred-result', async database => {
+    await expect(database.tx(async sql => {
+      await sql.create('Owner', { label: `${label}-before`, name: `${label}-before` })
+      return [
+        resolvedByBoundary(async () => {
+          await sql.create('Owner', { label, name: label })
+          throw new Error('deferred owner failure')
+        }),
+      ]
+    })).rejects.toThrow('deferred owner failure')
+
+    expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-before` } }))
+      .toEqual([])
+    expect(await database.query('Owner', { fields: ['id'], where: { label } })).toEqual([])
+    expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-after` } }))
+      .toEqual([])
+  })
+})
+
 describe('Public database fixture isolation', () => {
   test('does not expose committed-write or owner-proof options to consumers', () => {
     const accept = (candidate: WithDatabaseOptions): WithDatabaseOptions => candidate
@@ -163,15 +233,47 @@ describe('Public database fixture isolation', () => {
     })
   })
 
-  test('resolves transaction arrays with Bun callback-result semantics', async () => {
+  test('resolves returned SQL promises with Bun callback-result semantics', async () => {
     await withDatabase('public-array-result', async database => {
-      const result = await database.tx(async sql => {
-        await sql`
-          SELECT 1
-        `
-        return [Promise.resolve('first'), Promise.resolve('second')]
-      })
-      expect(result).toEqual(['first', 'second'])
+      const result = await canonicalTransaction(database).tx(async sql => [
+        sql<{ value: number }[]>`
+          SELECT 1 AS value
+        `,
+        sql<{ value: number }[]>`
+          SELECT 2 AS value
+        `,
+      ])
+      expect(result).toEqual([[{ value: 1 }], [{ value: 2 }]])
+    })
+  })
+
+  test('resolves deferred Graph writes before transaction-final validation', async () => {
+    const id = fixtureRows.guardedWorkspace
+    await withDatabase('public-deferred-validation', fixtureRows.alice, async database => {
+      await expect(database.tx(async sql => [
+        resolvedByBoundary(async () => {
+          await sql.edit('GuardedWorkspace', { id }, { flag: false })
+        }),
+      ])).rejects.toThrow('guardedFlag')
+      expect(await database.query('GuardedWorkspace', {
+        fields: ['id', 'flag'],
+        where: { id },
+      })).toEqual([{ flag: true, id }])
+    })
+  })
+
+  test('resolves deferred owner writes before fixture savepoint release', async () => {
+    const id = fixtureRows.guardedWorkspace
+    await withDatabase('public-owner-deferred-validation', fixtureRows.alice, async database => {
+      await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async sql => [
+        resolvedByBoundary(async () => {
+          await sql.edit('GuardedWorkspace', { id }, { flag: false })
+        }),
+      ]))).rejects.toThrow('guardedFlag')
+      expect(await database.query('GuardedWorkspace', {
+        fields: ['id', 'flag'],
+        where: { id },
+      })).toEqual([{ flag: true, id }])
     })
   })
 

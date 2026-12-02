@@ -41,6 +41,20 @@ export function transactionClient(transaction: DatabaseTransaction): Transaction
   return rawTransactions.get(transaction) ?? transaction
 }
 
+/**
+ * Resolve one transaction callback result with Bun's array-of-promises semantics.
+ * Callers must resolve before transaction-final validation, savepoint release,
+ * commit, or lifecycle close so deferred work stays inside that boundary.
+ * @param result - Callback result before the transaction boundary settles.
+ * @returns The result shape exposed by `Database.tx`.
+ */
+export async function resolveTransactionResult<T>(
+  result: T | Promise<T>,
+): Promise<SQL.ContextCallbackResult<T>> {
+  const value = await result
+  return (Array.isArray(value) ? await Promise.all(value) : value) as SQL.ContextCallbackResult<T>
+}
+
 /** Internal signal used to roll back and return a caller result. */
 export class RollbackSignal {
   /** Result to resolve the enclosing transaction wrapper with. */
@@ -404,7 +418,7 @@ class PostgresDatabase implements OwnerDatabase {
       const lifecycle = new MutationLifecycle()
       try {
         await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
-        const result = await callback(this.#transaction(tx, lifecycle))
+        const result = await resolveTransactionResult(callback(this.#transaction(tx, lifecycle)))
         if (this.#entities) await validateTransactionState(this.#entities, tx)
         return result
       } finally {

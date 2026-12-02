@@ -10,7 +10,7 @@ import { reapDeadTestContainers, testContainerLabels } from '../../testing/conta
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { currentActor, runAsActor } from '../source/ActorContext'
 import type { Database, DatabaseTransaction, OwnerDatabase, QueryOptions } from '../source/Database'
-import { queryEntity, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
+import { queryEntity, resolveTransactionResult, RollbackSignal, transactionClient, transactionWithMutations } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
@@ -548,16 +548,6 @@ type ReservedSQL = Awaited<ReturnType<BunSQL['reserve']>>
 const OWNER_SAVEPOINT_PREFIX = 'basis_owner_savepoint_'
 
 /**
- * Resolve one fixture transaction callback with Bun's array-of-promises semantics.
- * @param result - Callback result before the transaction boundary settles.
- * @returns The result shape exposed by `Database.tx`.
- */
-async function transactionResult<T>(result: T | Promise<T>): Promise<BunSQL.ContextCallbackResult<T>> {
-  const value = await result
-  return (Array.isArray(value) ? await Promise.all(value) : value) as BunSQL.ContextCallbackResult<T>
-}
-
-/**
  * Owner-role view over one reserved fixture connection.
  *
  * `sql` is autocommit until `tx` starts a transaction. `tx` always rolls back,
@@ -659,15 +649,15 @@ class OwnerDatabaseContext implements DatabaseContext {
       await this.connection.unsafe(`savepoint ${quoteIdentifier(name)}`).simple()
       const lifecycle = new MutationLifecycle()
       try {
-        const result = await work(
+        const result = await resolveTransactionResult(work(
           transactionWithMutations(
             this.#entities,
             this.#transaction as unknown as TransactionSQL,
             lifecycle,
           ),
-        )
+        ))
         await this.connection.unsafe(`release savepoint ${quoteIdentifier(name)}`).simple()
-        return await transactionResult(result)
+        return result
       } catch (error) {
         await this.connection.unsafe(`rollback to savepoint ${quoteIdentifier(name)}`).simple()
         await this.connection.unsafe(`release savepoint ${quoteIdentifier(name)}`).simple()
@@ -684,7 +674,7 @@ class OwnerDatabaseContext implements DatabaseContext {
       await this.connection.unsafe(
         `set local search_path to ${quoteIdentifier(this.#schema)}, public, basis, pg_temp`,
       ).simple()
-      return await transactionResult(work(
+      return await resolveTransactionResult(work(
         transactionWithMutations(
           this.#entities,
           this.connection as unknown as TransactionSQL,
@@ -875,7 +865,9 @@ class FixtureDatabase implements Omit<Database, 'asOwner'> {
       const lifecycle = new MutationLifecycle()
       try {
         await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
-        const result = await callback(transactionWithMutations(this.#entities, tx, lifecycle))
+        const result = await resolveTransactionResult(
+          callback(transactionWithMutations(this.#entities, tx, lifecycle)),
+        )
         await validateTransactionState(this.#entities, tx)
         return result
       } finally {
@@ -1514,9 +1506,9 @@ export async function withDatabase<T>(
               transactionClient(savepointSql),
               lifecycle,
             )
-            const result = await work(transaction)
+            const result = await resolveTransactionResult(work(transaction))
             await validateTransactionState(currentEntities, transactionClient(savepointSql))
-            return await transactionResult(result)
+            return result
           } finally {
             lifecycle.close()
           }
