@@ -163,6 +163,18 @@ describe('Public database fixture isolation', () => {
     })
   })
 
+  test('resolves transaction arrays with Bun callback-result semantics', async () => {
+    await withDatabase('public-array-result', async database => {
+      const result = await database.tx(async sql => {
+        await sql`
+          SELECT 1
+        `
+        return [Promise.resolve('first'), Promise.resolve('second')]
+      })
+      expect(result).toEqual(['first', 'second'])
+    })
+  })
+
   test('rolls back writes from the callback-only overload', async () => {
     const label = `public-inline-rollback-${randomUUID()}`
     await withDatabase('public-inline-rollback-write', async database => {

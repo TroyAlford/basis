@@ -533,8 +533,8 @@ export interface DatabaseContext {
   readonly schema: string,
   /** Reserved transaction connection already scoped to the app role. */
   readonly sql: DatabaseTransaction,
-  /** Run one transaction-final validation unit. */
-  tx: <T>(work: (transaction: DatabaseTransaction) => T | Promise<T>) => Promise<T>,
+  /** Run one transaction-final validation unit with the canonical `Database.tx` result. */
+  tx: Database['tx'],
   /** Upsert through the Graph-native mutation vocabulary. */
   upsert: Database['upsert'],
   /** Select a cached schema for one exact entity definition set. */
@@ -546,6 +546,16 @@ type ReservedSQL = Awaited<ReturnType<BunSQL['reserve']>>
 
 /** Saved savepoint name prefix for owner proofs. */
 const OWNER_SAVEPOINT_PREFIX = 'basis_owner_savepoint_'
+
+/**
+ * Resolve one fixture transaction callback with Bun's array-of-promises semantics.
+ * @param result - Callback result before the transaction boundary settles.
+ * @returns The result shape exposed by `Database.tx`.
+ */
+async function transactionResult<T>(result: T | Promise<T>): Promise<BunSQL.ContextCallbackResult<T>> {
+  const value = await result
+  return (Array.isArray(value) ? await Promise.all(value) : value) as BunSQL.ContextCallbackResult<T>
+}
 
 /**
  * Owner-role view over one reserved fixture connection.
@@ -640,7 +650,9 @@ class OwnerDatabaseContext implements DatabaseContext {
     return queryEntity<T>(this.sql, this.#entities, entity, options)
   }
 
-  async tx<T>(work: (transaction: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+  async tx<T>(
+    work: (transaction: DatabaseTransaction) => T | Promise<T>,
+  ): Promise<BunSQL.ContextCallbackResult<T>> {
     if (this.#transaction) {
       const name = `${OWNER_SAVEPOINT_PREFIX}${this.#savepoint}`
       this.#savepoint += 1
@@ -655,7 +667,7 @@ class OwnerDatabaseContext implements DatabaseContext {
           ),
         )
         await this.connection.unsafe(`release savepoint ${quoteIdentifier(name)}`).simple()
-        return result
+        return await transactionResult(result)
       } catch (error) {
         await this.connection.unsafe(`rollback to savepoint ${quoteIdentifier(name)}`).simple()
         await this.connection.unsafe(`release savepoint ${quoteIdentifier(name)}`).simple()
@@ -672,13 +684,13 @@ class OwnerDatabaseContext implements DatabaseContext {
       await this.connection.unsafe(
         `set local search_path to ${quoteIdentifier(this.#schema)}, public, basis, pg_temp`,
       ).simple()
-      return await work(
+      return await transactionResult(work(
         transactionWithMutations(
           this.#entities,
           this.connection as unknown as TransactionSQL,
           lifecycle,
         ),
-      )
+      ))
     } finally {
       lifecycle.close()
       this.#transaction = null
@@ -1488,7 +1500,9 @@ export async function withDatabase<T>(
         }) as DatabaseTransaction
       )
       const restrictedSql = guardSql(assertRestricted)
-      const tx = async <Result>(work: (sql: DatabaseTransaction) => Result | Promise<Result>) => {
+      const tx = async <Result>(
+        work: (sql: DatabaseTransaction) => Result | Promise<Result>,
+      ): Promise<BunSQL.ContextCallbackResult<Result>> => {
         const savepoint = active.savepoint as unknown as <Value>(
           callback: (sql: DatabaseTransaction) => Value | Promise<Value>,
         ) => Promise<Value>
@@ -1502,7 +1516,7 @@ export async function withDatabase<T>(
             )
             const result = await work(transaction)
             await validateTransactionState(currentEntities, transactionClient(savepointSql))
-            return result
+            return await transactionResult(result)
           } finally {
             lifecycle.close()
           }

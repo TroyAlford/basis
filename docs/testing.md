@@ -145,7 +145,7 @@ await withDatabase('consumer-note', null, async database => {
 })
 ```
 
-A custom Graph is installed once per exact Graph identity in a cached disposable schema with its RLS policies and grants. The owner-run `setup` callback executes before the fixed Basis restricted role is selected, so it can seed canonical users, Workspaces, and membership rows without weakening the policies. The callback then runs as the selected actor. `database.tx` uses savepoints; expected failures roll back to the savepoint, and the outer test transaction always rolls back.
+A custom Graph is installed once per exact Graph identity in a cached disposable schema with its RLS policies and grants. The owner-run `setup` callback executes before the fixed Basis restricted role is selected, so it can seed canonical users, Workspaces, and membership rows without weakening the policies. The callback then runs as the selected actor. `database.tx` uses savepoints and returns the same callback result as `Database.tx`, including awaiting an array of promises; expected failures roll back to the savepoint, and the outer test transaction always rolls back.
 
 Do not create a second database, schema, container, or committed-write path. Basis's own lifecycle and recovery proofs may use internal primitives, but those are not part of the consumer surface.
 
