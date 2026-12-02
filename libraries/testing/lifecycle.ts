@@ -58,13 +58,7 @@ export async function cleanupRun(): Promise<void> {
   const scope = registry()
   if (scope.stopped) return
   scope.stopped = true
-  const callbacks = [...scope.callbacks.values()].reverse()
+  const callbacks = [...scope.callbacks.values()]
   scope.callbacks.clear()
-  for (const cleanup of callbacks) {
-    try {
-      await cleanup()
-    } catch {
-      // One failed teardown must not prevent the remaining resources from closing.
-    }
-  }
+  await Promise.allSettled(callbacks.map(cleanup => Promise.resolve().then(cleanup)))
 }

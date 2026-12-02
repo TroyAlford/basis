@@ -181,7 +181,7 @@ export class Server<
   #closing: Promise<void> | null = null
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
-  #testOwned = false
+  #ownsDatabase = true
   #testScope: TestScopeRunner | null = null
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
@@ -278,7 +278,7 @@ export class Server<
    */
   [TEST_DATABASE](database: Database): this {
     this.#database = database
-    this.#testOwned = true
+    this.#ownsDatabase = false
     return this
   }
 
@@ -1093,7 +1093,7 @@ export class Server<
       }
     }
     if (this.#databaseOptions || this.#graph) {
-      if (!this.#testOwned) this.#database = createDatabase(databaseOptions)
+      if (this.#ownsDatabase) this.#database = createDatabase(databaseOptions)
       if (this.#graph) {
         this.#authorization = new Authorization({
           database: this.#database,
@@ -1175,7 +1175,7 @@ export class Server<
       const closing = (async () => {
         await this.#lifecycleStartupRun?.catch(() => undefined)
         await this.#runLifecycleShutdown()
-        if (!this.#testOwned) await this.#database.close()
+        if (this.#ownsDatabase) await this.#database.close()
       })()
       void closing.catch((error: unknown) => {
         const failure = error instanceof Error ? error : new Error(String(error))
@@ -1619,7 +1619,7 @@ export class Server<
    * @returns A promise that resolves when the database path is ready.
    */
   #databaseReady(): Promise<void> {
-    if (this.#testOwned) return this.#database.connect()
+    if (!this.#ownsDatabase) return this.#database.connect()
     if (this.#database instanceof NullDatabase) {
       if (this.#schemaExpectation) {
         return Promise.reject(new Error('Schema readiness requires a database'))
@@ -1683,8 +1683,8 @@ export class Server<
    */
   handle = async (request: Request): Promise<Response | undefined> => (
     this.#testScope
-      ? await this.#testScope(request, () => this.#dispatch(request))
-      : await this.#dispatch(request)
+      ? await this.#testScope(request, () => this.#handleRequest(request))
+      : await this.#handleRequest(request)
   )
 
   /**
@@ -1692,7 +1692,7 @@ export class Server<
    * @param request - The incoming request.
    * @returns The response, or `undefined` when a WebSocket upgrade is handled.
    */
-  #dispatch = async (request: Request): Promise<Response | undefined> => {
+  #handleRequest = async (request: Request): Promise<Response | undefined> => {
     // Every WebSocket upgrade is dispatched to a registered socket route.
     if (request.headers.get('upgrade') === 'websocket') {
       const uri = parseURI(request.url)

@@ -4,8 +4,6 @@ import type { DatabaseTestOptions } from '../server/testing/DatabaseFixture'
 import { withDatabase as withInternalDatabase } from '../server/testing/DatabaseFixture'
 
 /** The public database context, including explicit owner elevation. */
-export type WithDatabaseContext = OperationalDatabase
-
 /** Public options for a consumer database test. */
 export interface WithDatabaseOptions {
   /** Verified actor identity, or null for anonymous. */
@@ -13,11 +11,11 @@ export interface WithDatabaseOptions {
   /** Consumer Graph to install with the shared restricted role. */
   readonly graph?: Graph,
   /** Seed or prepare data as the trusted owner before entering the app role. */
-  readonly setup?: (database: WithDatabaseContext) => Promise<void>,
+  readonly setup?: (database: OperationalDatabase) => Promise<void>,
 }
 
 /** Public database test callback. */
-type WithDatabaseCallback<T> = (database: WithDatabaseContext) => Promise<T>
+type WithDatabaseCallback<T> = (database: OperationalDatabase) => Promise<T>
 
 /**
  * Run one consumer database test in an app-role transaction that always rolls back.

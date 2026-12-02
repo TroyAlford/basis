@@ -8,7 +8,7 @@ import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { runAsActor } from '../source/ActorContext'
-import type { Database, DatabaseTransactionScope } from '../source/Database'
+import type { Database, DatabaseTransactionScope, OperationalDatabase } from '../source/Database'
 import { PostgresDatabase } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
@@ -506,7 +506,12 @@ export interface DatabaseTestOptions {
 }
 
 /** The fixture callback capability. */
-export type DatabaseContext = PostgresDatabase
+export type DatabaseContext = OperationalDatabase & {
+  /** Canonical definitions selected for the fixture scope. */
+  readonly entities: EntityDefinitions,
+  /** Installed schema selected for the fixture scope. */
+  readonly schema: string,
+}
 
 /** A started in-process database fixture. */
 export interface DatabaseFixture {
@@ -1040,7 +1045,7 @@ export async function withDatabase<T>(
       const searchPath = `${quoteIdentifier(schema)}, public, basis, pg_temp`
       await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
       const ownerDatabase = PostgresDatabase.scoped(
-        scope,
+        () => scope,
         entities,
         schema,
         true,
@@ -1056,7 +1061,7 @@ export async function withDatabase<T>(
       const appSearchPath = `${quoteIdentifier(schema)}, public, basis, pg_temp`
       await scope.native`SELECT set_config('search_path', ${appSearchPath}, true)`
       const database = PostgresDatabase.scoped(
-        scope,
+        () => scope,
         entities,
         schema,
         false,

@@ -90,7 +90,7 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   readonly #mutations: MutationDatabase | undefined
   readonly #native: SQL
   readonly #publicSql: SQL
-  readonly #assertAllowed: (() => void) | null
+  #assertAllowed: (() => void) | null = null
   readonly #queue: ConnectionQueue
 
   /**
@@ -128,6 +128,14 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
    */
   get active(): boolean {
     return this.#active
+  }
+
+  /**
+   * Set the authorization assertion applied to every public SQL use.
+   * @param assertAllowed - Assertion, or undefined to clear it.
+   */
+  setAssertAllowed(assertAllowed?: () => void): void {
+    this.#assertAllowed = assertAllowed ?? null
   }
 
   /**
@@ -417,8 +425,6 @@ export async function queryEntity<T = Record<string, unknown>>(
 interface ScopedDatabase {
   /** Whether the restricted application role is active for restoration. */
   readonly appRoleActive: boolean,
-  /** Whether to build a cached capability guard for a constant root. */
-  readonly guard: boolean,
   /** Whether this capability is an elevated owner scope. */
   readonly owner: boolean,
   /** Whether the caller already holds the shared connection queue. */
@@ -448,7 +454,6 @@ export class PostgresDatabase implements Database {
   #closing: Promise<void> | null = null
   #connecting: Promise<void> | null = null
   #entities: EntityDefinitions | undefined
-  #fixtureSql: SQL | null = null
   #live = true
   #managed: { readonly authorization: boolean, readonly image?: string } | null = null
   #ownerActive = false
@@ -479,25 +484,20 @@ export class PostgresDatabase implements Database {
       return
     }
     this.#scoped = source.scoped
-    if (source.scoped.guard) {
-      this.#fixtureSql = guardedSql(source.scoped.resolve().sql, () => {
-        this.#assertUsable()
-      })
-    }
   }
 
   /**
-   * Build one scoped fixture capability over a constant transaction root.
-   * @param root - Root transaction scope for the test.
+   * Build one scoped capability over the active transaction resolver.
+   * @param resolve - Active transaction resolver.
    * @param entities - Definitions selected for the scope.
    * @param schema - Installed schema selected for the scope.
    * @param owner - Whether this capability is an elevated owner scope.
    * @param appRoleActive - Whether the restricted application role is active for restoration.
    * @param queueHeld - Whether the caller already holds the shared connection queue.
-   * @returns The fixture capability.
+   * @returns The scoped capability.
    */
   static scoped(
-    root: DatabaseTransactionScope,
+    resolve: () => DatabaseTransactionScope,
     entities: EntityDefinitions,
     schema: string,
     owner = false,
@@ -505,24 +505,7 @@ export class PostgresDatabase implements Database {
     queueHeld = false,
   ): PostgresDatabase {
     return new PostgresDatabase({
-      scoped: { appRoleActive, guard: true, owner, queueHeld, resolve: () => root, schema },
-    }, entities)
-  }
-
-  /**
-   * Build the stable server capability that resolves the active test transaction.
-   * @param resolve - Active transaction resolver.
-   * @param entities - Definitions selected for the server.
-   * @param schema - Installed schema selected for the server.
-   * @returns The resolving capability.
-   */
-  static resolving(
-    resolve: () => DatabaseTransactionScope,
-    entities: EntityDefinitions,
-    schema: string,
-  ): PostgresDatabase {
-    return new PostgresDatabase({
-      scoped: { appRoleActive: false, guard: false, owner: false, queueHeld: false, resolve, schema },
+      scoped: { appRoleActive, owner, queueHeld, resolve, schema },
     }, entities)
   }
 
@@ -558,7 +541,9 @@ export class PostgresDatabase implements Database {
   get sql(): SQL {
     if (this.#scoped) {
       this.#assertUsable()
-      return (this.#fixtureSql ?? this.#scoped.resolve().sql) as SQL
+      const root = this.#scoped.resolve()
+      root.setAssertAllowed(() => this.#assertUsable())
+      return root.sql
     }
     if (!this.#pool) throw new Error('Database is not connected')
     return this.#pool
@@ -633,20 +618,23 @@ export class PostgresDatabase implements Database {
       try {
         const root = fixture.resolve()
         const run = async (): Promise<T> => await root.savepoint(async child => {
-          await child.sql.unsafe('reset role').simple()
+          await (child as DatabaseTransactionScope).native.unsafe('reset role').simple()
           const owner = PostgresDatabase.scoped(
-            child as DatabaseTransactionScope,
+            () => child as DatabaseTransactionScope,
             this.entities,
             fixture.schema,
             true,
             false,
             true,
           )
-          owner.setActor(this.#actor)
+          owner.setActor(this.#actor);
+          (child as DatabaseTransactionScope).setAssertAllowed(() => owner.#assertUsable())
           try {
             const result = await work(owner as unknown as OwnerDatabase)
             if (fixture.appRoleActive) {
-              await child.sql.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
+              await (child as DatabaseTransactionScope).native.unsafe(
+                `set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`,
+              ).simple()
             }
             return result
           } finally {
@@ -769,6 +757,7 @@ export class PostgresDatabase implements Database {
   ): Promise<T> {
     const lifecycle = new MutationLifecycle()
     const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
+    scope.setAssertAllowed(() => this.#assertUsable())
     try {
       if (fixture && !fixture.owner) {
         await scope.native.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
