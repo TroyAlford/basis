@@ -672,7 +672,7 @@ const noteId = await server.db.tx(async sql => {
 })
 ```
 
-Bun commits when the callback completes successfully, and `db.tx()` resolves with the callback's return value after commit. The complete callback result, including an array of promises, is resolved while the transaction is still active and before transaction-final validation, so delayed work cannot escape the transaction boundary. Returning early commits. Throw to abort:
+Bun commits when the callback completes successfully, and `db.tx()` resolves with the callback's return value after commit. The complete callback result, including an array of promises, is resolved while the transaction is still active and before transaction-final validation, so delayed work cannot escape the transaction boundary. Every returned array operation settles even when one rejects; the original rejection is preserved after no sibling work can outlive the transaction. Returning early commits. Throw to abort:
 
 ```ts
 try {

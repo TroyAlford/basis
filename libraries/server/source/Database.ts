@@ -45,6 +45,8 @@ export function transactionClient(transaction: DatabaseTransaction): Transaction
  * Resolve one transaction callback result with Bun's array-of-promises semantics.
  * Callers must resolve before transaction-final validation, savepoint release,
  * commit, or lifecycle close so deferred work stays inside that boundary.
+ * Every returned array operation settles even when one rejects, preserving the
+ * original rejection only after no sibling work can outlive the transaction.
  * @param result - Callback result before the transaction boundary settles.
  * @returns The result shape exposed by `Database.tx`.
  */
@@ -52,7 +54,16 @@ export async function resolveTransactionResult<T>(
   result: T | Promise<T>,
 ): Promise<SQL.ContextCallbackResult<T>> {
   const value = await result
-  return (Array.isArray(value) ? await Promise.all(value) : value) as SQL.ContextCallbackResult<T>
+  if (!Array.isArray(value)) return value as SQL.ContextCallbackResult<T>
+  const failures: unknown[] = []
+  const results = await Promise.all(value.map(item => (
+    Promise.resolve(item).catch((error: unknown) => {
+      failures.push(error)
+      return undefined
+    })
+  )))
+  if (failures.length > 0) throw failures[0]
+  return results as SQL.ContextCallbackResult<T>
 }
 
 /** Internal signal used to roll back and return a caller result. */

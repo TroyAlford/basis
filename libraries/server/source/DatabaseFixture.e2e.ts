@@ -183,20 +183,46 @@ test('resolves pooled fixture transaction results before validation', async () =
   }))).rejects.toThrow('guardedFlag')
 })
 
-test('rolls back rejected deferred owner results inside their savepoint', async () => {
+test('settles every deferred owner result before rolling back its savepoint', async () => {
   const label = `owner-deferred-${randomUUID()}`
   await withInternalDatabase('owner-deferred-result', async database => {
-    await expect(database.tx(async sql => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    let siblingSettled!: () => void
+    const siblingDone = new Promise<void>(resolve => {
+      siblingSettled = resolve
+    })
+    const timer = setTimeout(release, 50)
+    const failure = await database.tx(async sql => {
       await sql.create('Owner', { label: `${label}-before`, name: `${label}-before` })
       return [
         resolvedByBoundary(async () => {
-          await sql.create('Owner', { label, name: label })
+          await sql.create('Owner', { label: `${label}-rejecting`, name: `${label}-rejecting` })
           throw new Error('deferred owner failure')
         }),
+        resolvedByBoundary(async () => {
+          await gate
+          try {
+            await sql.create('Owner', { label, name: label })
+          } finally {
+            siblingSettled()
+          }
+        }),
       ]
-    })).rejects.toThrow('deferred owner failure')
+    }).catch((error: unknown) => error)
+    try {
+      await siblingDone
+    } finally {
+      clearTimeout(timer)
+    }
 
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('deferred owner failure')
     expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-before` } }))
+      .toEqual([])
+    expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-rejecting` } }))
       .toEqual([])
     expect(await database.query('Owner', { fields: ['id'], where: { label } })).toEqual([])
     expect(await database.query('Owner', { fields: ['id'], where: { label: `${label}-after` } }))
