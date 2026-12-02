@@ -101,18 +101,18 @@ function canonicalTransaction(database: Pick<Database, 'tx'>): Pick<Database, 't
 }
 
 test('custom Graph fixtures install app-role RLS and select an actor', async () => {
-  await withDatabase('custom-graph-owner', owner, async database => {
+  await withDatabase('custom-graph-owner', async database => {
     expect(await database.create('Resource', { name: 'Owner resource', workspace }))
       .toMatchObject({ name: 'Owner resource' })
-  }, options)
+  }, { ...options, actor: owner })
 
-  await expect(withDatabase('custom-graph-viewer', viewer, async database => {
+  await expect(withDatabase('custom-graph-viewer', async database => {
     await database.create('Resource', { name: 'Viewer resource', workspace })
-  }, options)).rejects.toThrow(/row-level security|authorization/i)
+  }, { ...options, actor: viewer })).rejects.toThrow(/row-level security|authorization/i)
 })
 
 test('asOwner swaps role and commits inside the fixture transaction', async () => {
-  await withInternalDatabase('custom-graph-owner-api', owner, async database => {
+  await withInternalDatabase('custom-graph-owner-api', async database => {
     const appRole = await database.sql<{ role: string }[]>`
       SELECT current_role AS role
     `
@@ -140,7 +140,7 @@ test('asOwner swaps role and commits inside the fixture transaction', async () =
       SELECT current_role AS role
     `
     expect(restored[0]?.role).toBe('basis_app')
-  }, options)
+  }, { actor: owner })
 })
 
 test('returns pooled fixture transaction values and rolls back failures', async () => {
@@ -201,12 +201,12 @@ describe('Public database fixture isolation', () => {
       `
       expect(role?.role).toBe('basis_app')
     })
-    await withDatabase('public-overload-actor', null, async database => {
+    await withDatabase('public-overload-actor', async database => {
       const [role] = await database.sql<{ role: string }[]>`
         SELECT current_role AS role
       `
       expect(role?.role).toBe('basis_app')
-    })
+    }, { actor: null })
   })
 
   test('returns transaction values through the canonical fixture capability', async () => {
@@ -223,7 +223,7 @@ describe('Public database fixture isolation', () => {
 
   test('rejects invalid Graph writes before transaction final validation', async () => {
     const id = fixtureRows.guardedWorkspace
-    await withDatabase('public-invalid-validation', fixtureRows.alice, async database => {
+    await withDatabase('public-invalid-validation', async database => {
       await expect(database.tx(async tx => {
         await tx.edit('GuardedWorkspace', { id }, { flag: false })
       })).rejects.toThrow('guardedFlag')
@@ -231,12 +231,12 @@ describe('Public database fixture isolation', () => {
         fields: ['id', 'flag'],
         where: { id },
       })).toEqual([{ flag: true, id }])
-    })
+    }, { actor: fixtureRows.alice })
   })
 
   test('rejects invalid owner writes before fixture savepoint release', async () => {
     const id = fixtureRows.guardedWorkspace
-    await withDatabase('public-owner-invalid-validation', fixtureRows.alice, async database => {
+    await withDatabase('public-owner-invalid-validation', async database => {
       await expect(database.asOwner(ownerDatabase => ownerDatabase.tx(async tx => {
         await tx.edit('GuardedWorkspace', { id }, { flag: false })
       }))).rejects.toThrow('guardedFlag')
@@ -244,7 +244,7 @@ describe('Public database fixture isolation', () => {
         fields: ['id', 'flag'],
         where: { id },
       })).toEqual([{ flag: true, id }])
-    })
+    }, { actor: fixtureRows.alice })
   })
 
   test('rolls back writes from the callback-only overload', async () => {
@@ -254,15 +254,15 @@ describe('Public database fixture isolation', () => {
       expect(await database.query('Owner', { fields: ['id'], where: { label } }))
         .toHaveLength(1)
     })
-    await withDatabase('public-inline-rollback-read', null, async database => {
+    await withDatabase('public-inline-rollback-read', async database => {
       expect(await database.query('Owner', { fields: ['id'], where: { label } }))
         .toHaveLength(0)
-    })
+    }, { actor: null })
   })
 
   test('owner work commits within the fixture boundary and restores restricted access', async () => {
     const id = randomUUID()
-    await withDatabase('public-owner-context', publicActor, async database => {
+    await withDatabase('public-owner-context', async database => {
       expect(typeof database.asOwner).toBe('function')
       await expect(database.create('OwnerProof', { id, name: 'ordinary' }))
         .rejects.toThrow(/authoriz|row-level security/i)
@@ -296,11 +296,11 @@ describe('Public database fixture isolation', () => {
         SELECT current_role AS role
       `
       expect(role?.role).toBe('basis_app')
-    }, ownerProofOptions)
+    }, { ...ownerProofOptions, actor: publicActor })
   })
 
   test('owner elevation guards ordinary access and restores after failure', async () => {
-    await withDatabase('public-owner-guard', publicActor, async database => {
+    await withDatabase('public-owner-guard', async database => {
       const cachedSql = database.sql
       let escaped: OwnerDatabase | undefined
       let escapedSql: OwnerDatabase['sql'] | undefined
@@ -339,12 +339,12 @@ describe('Public database fixture isolation', () => {
         fields: ['id'],
         where: { id: randomUUID() },
       })).toEqual([])
-    }, ownerProofOptions)
+    }, { ...ownerProofOptions, actor: publicActor })
   })
 
   test('owner writes remain inside the consumer test boundary', async () => {
     const id = randomUUID()
-    await withDatabase('public-owner-isolation-write', publicActor, async database => {
+    await withDatabase('public-owner-isolation-write', async database => {
       await database.asOwner(ownerDatabase => ownerDatabase.tx(
         tx => tx.create('OwnerProof', { id, name: 'isolated' }),
       ))
@@ -352,52 +352,53 @@ describe('Public database fixture isolation', () => {
         fields: ['id'],
         where: { id },
       })).toEqual([{ id }])
-    }, ownerProofOptions)
+    }, { ...ownerProofOptions, actor: publicActor })
 
-    await withDatabase('public-owner-isolation-read', publicActor, async database => {
+    await withDatabase('public-owner-isolation-read', async database => {
       expect(await database.query('OwnerProof', {
         fields: ['id'],
         where: { id },
       })).toEqual([])
-    }, ownerProofOptions)
+    }, { ...ownerProofOptions, actor: publicActor })
   })
 
   test('rolls back owner setup before the next consumer test', async () => {
     const label = `public-owner-setup-${randomUUID()}`
-    await withDatabase('public-owner-setup-write', null, async database => {
+    await withDatabase('public-owner-setup-write', async database => {
       expect(await database.query('Owner', { fields: ['id'], where: { label } }))
         .toHaveLength(1)
     }, {
+      actor: null,
       setup: async ownerDatabase => {
         await ownerDatabase.create('Owner', { label, name: label })
       },
     })
-    await withDatabase('public-owner-setup-read', null, async database => {
+    await withDatabase('public-owner-setup-read', async database => {
       expect(await database.query('Owner', { fields: ['id'], where: { label } }))
         .toHaveLength(0)
-    })
+    }, { actor: null })
   })
 
   test('always rolls back a consumer withDatabase transaction', async () => {
     const title = `public-rollback-${randomUUID()}`
-    await withDatabase('public-rollback-write', null, async database => {
+    await withDatabase('public-rollback-write', async database => {
       await database.create('Owner', { label: title, name: title })
       expect(await database.query('Owner', { fields: ['id'], where: { label: title } }))
         .toHaveLength(1)
-    })
-    await withDatabase('public-rollback-read', null, async database => {
+    }, { actor: null })
+    await withDatabase('public-rollback-read', async database => {
       expect(await database.query('Owner', { fields: ['id'], where: { label: title } }))
         .toHaveLength(0)
-    })
+    }, { actor: null })
 
     const forcedTitle = `${title}-forced`
-    await withDatabase('public-rollback-forced-write', null, async database => {
+    await withDatabase('public-rollback-forced-write', async database => {
       await database.create('Owner', { label: forcedTitle, name: forcedTitle })
-    }, { commit: true } as never)
-    await withDatabase('public-rollback-forced-read', null, async database => {
+    }, { actor: null })
+    await withDatabase('public-rollback-forced-read', async database => {
       expect(await database.query('Owner', { fields: ['id'], where: { label: forcedTitle } }))
         .toHaveLength(0)
-    })
+    }, { actor: null })
   })
 })
 

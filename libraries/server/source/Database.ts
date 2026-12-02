@@ -48,6 +48,30 @@ function guardedSql(sql: SQL, assertLive: () => void): SQL {
   }) as SQL
 }
 
+/** Serializes logical units that share one native fixture connection. */
+class ConnectionQueue {
+  #tail: Promise<void> = Promise.resolve()
+
+  /**
+   * Run work after every previously queued unit settles.
+   * @param work - Logical unit work.
+   * @returns The work result.
+   */
+  async run<T>(work: () => T | Promise<T>): Promise<T> {
+    const previous = this.#tail
+    let release!: () => void
+    this.#tail = new Promise(resolve => {
+      release = resolve
+    })
+    await previous.catch(() => undefined)
+    try {
+      return await work()
+    } finally {
+      release()
+    }
+  }
+}
+
 /** A transaction-scoped operational database capability. */
 export interface DatabaseTransaction extends MutationDatabase {
   /** Project effective scalar and singular reference paths from one canonical entity. */
@@ -66,26 +90,33 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   readonly #mutations: MutationDatabase | undefined
   readonly #native: SQL
   readonly #publicSql: SQL
-  readonly #wrapSql: ((sql: SQL) => SQL) | null
+  readonly #assertAllowed: (() => void) | null
+  readonly #queue: ConnectionQueue
 
   /**
    * Create one transaction scope.
    * @param entities - Canonical definitions, or undefined when unconfigured.
    * @param native - Bun transaction or savepoint client.
    * @param lifecycle - Lifecycle owning this scope and its mutation state.
-   * @param wrapSql - Optional guard applied to the caller-facing SQL capability.
+   * @param options - Shared queue and optional authorization assertion.
+   * @param options.assertAllowed - Optional authorization assertion for guarded SQL use.
+   * @param options.queue - Shared queue for logical units on one fixture connection.
    */
   constructor(
     entities: EntityDefinitions | undefined,
     native: SQL,
     lifecycle: MutationLifecycle,
-    wrapSql?: (sql: SQL) => SQL,
+    options: { readonly assertAllowed?: () => void, readonly queue?: ConnectionQueue } = {},
   ) {
     this.#entities = entities
     this.#lifecycle = lifecycle
     this.#native = native
-    this.#wrapSql = wrapSql ?? null
-    this.#publicSql = this.#wrapSql ? this.#wrapSql(native) : native
+    this.#assertAllowed = options.assertAllowed ?? null
+    this.#queue = options.queue ?? new ConnectionQueue()
+    this.#publicSql = guardedSql(native, () => {
+      this.#assertActive()
+      this.#assertAllowed?.()
+    })
     this.#mutations = entities
       ? mutationRunner(entities, native, lifecycle, work => this.savepoint(async () => work()))
       : undefined
@@ -97,6 +128,23 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
    */
   get active(): boolean {
     return this.#active
+  }
+
+  /**
+   * The underlying native transaction client for trusted internal work.
+   * @returns The native transaction SQL.
+   */
+  get native(): TransactionSQL {
+    return this.#native as TransactionSQL
+  }
+
+  /**
+   * Serialize work on the shared fixture connection.
+   * @param work - Work to run after the previous unit.
+   * @returns The work result.
+   */
+  serialize<T>(work: () => T | Promise<T>): Promise<T> {
+    return this.#queue.run(work)
   }
 
   /**
@@ -161,7 +209,9 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
     const restore = this.#lifecycle.snapshot()
     try {
       return await (this.#native as TransactionSQL).savepoint(async sql => {
-        const child = new DatabaseTransactionScope(this.#entities, sql, lifecycle, this.#wrapSql ?? undefined)
+        const child = new DatabaseTransactionScope(this.#entities, sql, lifecycle, {
+          queue: this.#queue,
+        })
         try {
           return await work(child)
         } finally {
@@ -197,40 +247,6 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
     if (this.#entities) await validateTransactionState(this.#entities, this.#lifecycle, this.#native)
   }
 
-  /**
-   * Run one fresh logical transaction and absorb its subjects on success.
-   *
-   * The native savepoint provides rollback; a fresh lifecycle keeps independent
-   * logical units from revalidating earlier committed work in the same test.
-   * @param work - Logical transaction work.
-   * @returns The callback result after the logical unit validates.
-   */
-  async logical<T>(work: (transaction: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    this.#assertActive()
-    return await (this.#native as TransactionSQL).savepoint(async sql => {
-      const lifecycle = new MutationLifecycle()
-      const child = new DatabaseTransactionScope(this.#entities, sql, lifecycle, this.#wrapSql ?? undefined)
-      try {
-        const result = await work(child)
-        await child.validate()
-        this.#lifecycle.absorb(lifecycle)
-        return result
-      } finally {
-        child.close()
-      }
-    })
-  }
-
-  /**
-   * Rebind this active transaction to another definition set.
-   * @param entities - Definitions for the rebound scope.
-   * @returns The rebound transaction scope.
-   */
-  rebind(entities: EntityDefinitions | undefined): DatabaseTransactionScope {
-    this.#assertActive()
-    return new DatabaseTransactionScope(entities, this.#native, this.#lifecycle, this.#wrapSql ?? undefined)
-  }
-
   /** Mark this scope complete without ending a shared parent scope. */
   close(): void {
     this.#active = false
@@ -240,20 +256,6 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   /** Fail when this scope has already completed. */
   #assertActive(): void {
     if (!this.#active) throw new Error('Database transaction is no longer active')
-  }
-}
-
-/** Internal result wrapper used to roll a fixture transaction back. */
-class RollbackResult {
-  /** Caller-visible result carried through the rollback. */
-  readonly value: unknown
-
-  /**
-   * Carry one result through a rollback.
-   * @param value - Caller-visible result.
-   */
-  constructor(value: unknown) {
-    this.value = value
   }
 }
 
@@ -271,8 +273,11 @@ const POOL_DEFAULTS = {
 const READY_TIMEOUT_MS = 60_000
 /** How often to poll the managed container's readiness. */
 const READY_POLL_MS = 200
+/** The operational database capability without lifecycle methods. */
+export type OperationalDatabase = Omit<Database, 'close' | 'closed' | 'connect'>
+
 /** The callback-facing database capability of one explicit owner scope. */
-export type OwnerDatabase = Omit<Database, 'asOwner' | 'close' | 'closed' | 'connect'>
+export type OwnerDatabase = Omit<OperationalDatabase, 'asOwner'>
 
 /** A server-owned database capability. */
 export interface Database extends MutationDatabase {
@@ -414,6 +419,8 @@ interface FixtureState {
   appRoleActive: boolean,
   /** Whether this capability is an elevated owner scope. */
   owner: boolean,
+  /** Whether the caller already holds the shared connection queue. */
+  queueHeld: boolean,
   /** Root transaction scope shared by every logical unit in the test. */
   root: DatabaseTransactionScope,
   /** Installed schema selected for the scope. */
@@ -450,6 +457,7 @@ export class PostgresDatabase implements Database {
   #live = true
   #ownerActive = false
   #ownerUrl: string | null = null
+  #queueHeld = false
   #pool: SQL | null = null
   #service: ManagedPostgresService | null = null
   readonly #source: DatabaseSource
@@ -470,6 +478,7 @@ export class PostgresDatabase implements Database {
       this.#service = new ManagedPostgresService({ image: source.image })
     }
     if (source.kind === 'fixture') {
+      this.#queueHeld = source.state.queueHeld
       this.#fixtureSql = guardedSql(source.state.root.sql, () => {
         this.#assertRestricted()
         this.#assertLive()
@@ -485,6 +494,7 @@ export class PostgresDatabase implements Database {
    * @param schemaFor - Canonical schema resolver for internal definition switches.
    * @param owner - Whether this capability is an elevated owner scope.
    * @param appRoleActive - Whether the restricted application role is active for restoration.
+   * @param queueHeld - Whether the caller already holds the shared connection queue.
    * @returns The fixture capability.
    */
   static scoped(
@@ -494,10 +504,11 @@ export class PostgresDatabase implements Database {
     schemaFor: (entities: EntityDefinitions) => Promise<string>,
     owner = false,
     appRoleActive = false,
+    queueHeld = false,
   ): PostgresDatabase {
     return new PostgresDatabase({
       kind: 'fixture',
-      state: { appRoleActive, owner, root, schema, schemaFor },
+      state: { appRoleActive, owner, queueHeld, root, schema, schemaFor },
     }, entities)
   }
 
@@ -608,6 +619,8 @@ export class PostgresDatabase implements Database {
             fixture.schema,
             fixture.schemaFor,
             true,
+            false,
+            true,
           )
           owner.setActor(this.#actor)
           try {
@@ -704,10 +717,25 @@ export class PostgresDatabase implements Database {
     if (fixture) {
       this.#assertRestricted()
       this.#assertLive()
-      return await fixture.root.logical(async child => {
-        await bindActor(child.sql, this.#actor)
-        return await callback(child)
+      const run = async (): Promise<T> => await fixture.root.native.savepoint(async native => {
+        const lifecycle = new MutationLifecycle()
+        const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
+        try {
+          if (!fixture.owner) {
+            await scope.native.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
+          }
+          const searchPath = `${quoteIdentifier(fixture.schema)}, public, basis, pg_temp`
+          await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
+          await bindActor(scope.sql, currentActor()?.id ?? this.#actor)
+          const value = await callback(scope)
+          await scope.validate()
+          await bindActor(scope.sql, this.#actor)
+          return value
+        } finally {
+          scope.close()
+        }
       })
+      return await (this.#queueHeld ? run() : fixture.root.serialize(run))
     }
     if (this.#closed) throw new Error('Database is closed')
     if (!this.#pool) throw new Error('Database is not connected')
@@ -724,49 +752,6 @@ export class PostgresDatabase implements Database {
       }
     })
     return result
-  }
-
-  /**
-   * Run one callback inside a transaction that always rolls back.
-   * Internal fixture boundary; the callback result is carried through rollback.
-   * @param callback - Transaction-scoped work.
-   * @param entities - Definitions selected for this test scope.
-   * @returns The callback result after rollback.
-   */
-  async testTransaction<T>(
-    callback: (tx: DatabaseTransaction) => T | Promise<T>,
-    entities: EntityDefinitions | undefined = this.#entities,
-  ): Promise<T> {
-    if (this.#fixture()) throw new Error('A scoped fixture database cannot open another fixture transaction')
-    if (this.#closed) throw new Error('Database is closed')
-    if (!this.#pool) throw new Error('Database is not connected')
-    let live = true
-    try {
-      await this.#pool.begin(async native => {
-        const lifecycle = new MutationLifecycle()
-        const scope = new DatabaseTransactionScope(
-          entities,
-          native,
-          lifecycle,
-          sql => guardedSql(sql, () => {
-            if (!live || !scope.active) throw new Error('Database transaction is no longer active')
-          }),
-        )
-        try {
-          const result = await callback(scope)
-          if (entities) await validateTransactionState(entities, lifecycle, native)
-          throw new RollbackResult(result)
-        } finally {
-          scope.close()
-        }
-      })
-      throw new Error('Rollback transaction completed without rolling back')
-    } catch (error) {
-      if (!(error instanceof RollbackResult)) throw error
-      return error.value as T
-    } finally {
-      live = false
-    }
   }
 
   /**
@@ -791,26 +776,6 @@ export class PostgresDatabase implements Database {
   /** Mark this capability complete without ending its parent transaction. */
   #expire(): void {
     this.#live = false
-  }
-
-  /**
-   * Select another installed definition set for internal engine proofs.
-   * @param entities - Definitions to install and select.
-   * @returns A promise that resolves after the scope switches.
-   */
-  async use(entities: EntityDefinitions): Promise<void> {
-    const fixture = this.#fixture()
-    if (!fixture) throw new Error('Schema switching is only available to the fixture database')
-    this.#assertLive()
-    const schema = await fixture.schemaFor(entities)
-    if (schema !== fixture.schema) {
-      await fixture.root.sql.unsafe(
-        `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
-      ).simple()
-      fixture.schema = schema
-    }
-    this.#entities = entities
-    fixture.root = fixture.root.rebind(entities)
   }
 
   /**

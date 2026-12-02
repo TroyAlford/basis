@@ -61,7 +61,7 @@ const options: DatabaseTestOptions = {
 }
 
 test('projects abstract leaf-only fields, NULLs, and inherited owners', async () => {
-  await withDatabase('polymorphic-cte-types', null, async database => {
+  await withDatabase('polymorphic-cte-types', async database => {
     const rows = await database.query<{
       id: string,
       middleField: string,
@@ -91,7 +91,7 @@ test('projects abstract leaf-only fields, NULLs, and inherited owners', async ()
     expect(compiled.sql).toContain('UNION ALL')
     expect(compiled.sql).toContain('LEFT JOIN "authorized_BranchB"')
     expect(compiled.sql).not.toContain('JOIN "BranchB" "t"')
-  }, options)
+  }, { ...options, actor: null })
 })
 
 test('rejects incompatible sibling physical declarations before SQL emission', () => {

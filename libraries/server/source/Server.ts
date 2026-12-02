@@ -31,7 +31,7 @@ import type { ComposedRoute } from './ControllerRoutes'
 import { mountController, sortComposedRoutes } from './ControllerRoutes'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
-import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
+import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
 import { createDatabase, NullDatabase } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
@@ -46,7 +46,6 @@ import { createSocket, normalizeSocketTemplate } from './Sockets'
 import { sseResponse } from './Sse'
 import type { StaticMount } from './StaticMount'
 import { internalStateRoot, isInternalStatePath, isWithinPath, normalizeMountPrefix, publicStaticFile, serveMount } from './StaticMount'
-import { runTestScope } from './TestScope'
 import type { VendorBuild } from './Vendor'
 import { buildVendorBundle, discoverVendorSpecifiers } from './Vendor'
 
@@ -141,6 +140,18 @@ export interface ServerOptions {
   version?: string,
 }
 
+/** Package-internal seam that attaches a fixture-owned database before start. */
+export const TEST_DATABASE = Symbol('basis.server.testDatabase')
+
+/** Package-internal seam that binds the fixture-only request scope runner. */
+export const TEST_SCOPE = Symbol('basis.server.testScope')
+
+/** Runs one request inside an optional fixture test scope. */
+export type TestScopeRunner = <T>(
+  request: Request,
+  work: () => T | Promise<T>,
+) => T | Promise<T>
+
 /**
  * A server for building, serving, and (in development) hot reloading React
  * applications.
@@ -171,6 +182,7 @@ export class Server<
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
   #testOwned = false
+  #testScope: TestScopeRunner | null = null
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
   #lifecycleStartup: LifecycleHandler[] = []
@@ -260,13 +272,23 @@ export class Server<
   }
 
   /**
-   * Attach a test-owned database capability without provisioning another pool.
+   * Attach a fixture-owned database capability without provisioning another pool.
    * @param database - The test-scoped database boundary.
    * @returns The server.
    */
-  testDatabase(database: OwnerDatabase): this {
-    this.#database = database as Database
+  [TEST_DATABASE](database: Database): this {
+    this.#database = database
     this.#testOwned = true
+    return this
+  }
+
+  /**
+   * Bind the fixture-only request scope seam.
+   * @param runner - The fixture request scope runner.
+   * @returns The server.
+   */
+  [TEST_SCOPE](runner: TestScopeRunner): this {
+    this.#testScope = runner
     return this
   }
 
@@ -1597,7 +1619,7 @@ export class Server<
    * @returns A promise that resolves when the database path is ready.
    */
   #databaseReady(): Promise<void> {
-    if (this.#testOwned) return Promise.resolve()
+    if (this.#testOwned) return this.#database.connect()
     if (this.#database instanceof NullDatabase) {
       if (this.#schemaExpectation) {
         return Promise.reject(new Error('Schema readiness requires a database'))
@@ -1659,9 +1681,10 @@ export class Server<
    * @param request - The incoming request.
    * @returns The response, or `undefined` when a WebSocket upgrade is handled.
    */
-  handle = async (request: Request): Promise<Response | undefined> => runTestScope(
-    request.headers.get('x-basis-test-scope'),
-    () => this.#dispatch(request),
+  handle = async (request: Request): Promise<Response | undefined> => (
+    this.#testScope
+      ? await this.#testScope(request, () => this.#dispatch(request))
+      : await this.#dispatch(request)
   )
 
   /**

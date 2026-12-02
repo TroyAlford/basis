@@ -1,6 +1,6 @@
-import { withDatabase } from 'basis/testing'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
 
@@ -74,7 +74,7 @@ const graph = new Graph({
 
 describe('reference reachability', () => {
   test('bounds materialized reference scans by selected identities', async () => {
-    await withDatabase('collection-reference-reachability', owner, async database => {
+    await withDatabase('collection-reference-reachability', async database => {
       const compiled = compileEntityQuery(database.entities, 'Root', {
         fields: [
           'id',
@@ -140,6 +140,7 @@ describe('reference reachability', () => {
       expect(rows[0]?.items.$matched).toBe(2)
       expect(rows[0]?.items.$total).toBe(2)
     }, {
+      actor: owner,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('Member', [

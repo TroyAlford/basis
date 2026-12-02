@@ -52,10 +52,11 @@ test('consumer codegen emitters resolve and write independent outputs', async ()
 
 test('consumer fixture uses provided entities', async () => {
   const id = '00000000-0000-4000-8000-000000000001'
-  await withDatabase('consumer-fixture', null, async database => {
+  await withDatabase('consumer-fixture', async database => {
     expect(await database.query('ConsumerNote', { fields: ['id', 'label'] }))
       .toEqual([{ id, label: 'isolated' }])
   }, {
+    actor: null,
     graph,
     setup: async database => {
       await database.sql`

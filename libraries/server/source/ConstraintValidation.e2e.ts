@@ -19,7 +19,7 @@ function identify(result: { readonly id?: string }): string {
 
 describe('Graph validation constraints', () => {
   test('validates transaction-final state and rolls back final invalidity', async () => {
-    await withDatabase('validation-final', null, async database => {
+    await withDatabase('validation-final', async database => {
       expect(identify(await database.create('Document', {
         flag: true,
         name: 'Valid',
@@ -61,11 +61,11 @@ describe('Graph validation constraints', () => {
           title: 'Final invalid',
         })
       })).rejects.toThrow('consistentRevisionOwner')
-    })
+    }, { actor: null })
   })
 
   test('allows intermediate repair and skips subjects deleted before commit', async () => {
-    await withDatabase('validation-repair', null, async database => {
+    await withDatabase('validation-repair', async database => {
       await database.tx(async tx => {
         const document = await tx.create('Document', {
           flag: true,
@@ -90,11 +90,11 @@ describe('Graph validation constraints', () => {
         })
         await tx.delete('Document', { id: identify(document) })
       })
-    })
+    }, { actor: null })
   })
 
   test('rejects UNKNOWN optional paths and validates multi-hop relational paths', async () => {
-    await withDatabase('validation-relational', null, async database => {
+    await withDatabase('validation-relational', async database => {
       await expect(database.create('Document', {
         flag: true,
         name: 'Orphan',
@@ -130,12 +130,12 @@ describe('Graph validation constraints', () => {
         name: 'Good piece',
         owner: rows.ownerA,
       }))).toBeDefined()
-    })
+    }, { actor: null })
   })
 
   test('accepts valid self-revocation and rejects invalid self-revocation', async () => {
     const guard = rows.guardedWorkspace
-    await withDatabase('validation-self-valid', rows.alice, async database => {
+    await withDatabase('validation-self-valid', async database => {
       await database.tx(async tx => {
         await tx.edit('GuardedWorkspace', { id: guard }, { title: 'Valid edit' })
         await database.sql`
@@ -143,8 +143,8 @@ describe('Graph validation constraints', () => {
           WHERE "workspace.id" = ${guard}
         `
       })
-    })
-    await withDatabase('validation-self-invalid', rows.alice, async database => {
+    }, { actor: rows.alice })
+    await withDatabase('validation-self-invalid', async database => {
       await expect(database.tx(async tx => {
         await tx.edit('GuardedWorkspace', { id: guard }, { flag: false })
         await database.sql`
@@ -152,11 +152,11 @@ describe('Graph validation constraints', () => {
           WHERE "workspace.id" = ${guard}
         `
       })).rejects.toThrow('guardedFlag')
-    })
+    }, { actor: rows.alice })
   })
 
   test('keeps validation armed when an attempted delete removes no rows', async () => {
-    await withDatabase('validation-denied-delete', rows.alice, async database => {
+    await withDatabase('validation-denied-delete', async database => {
       let deleted = -1
       const failure = await database.tx(async tx => {
         await tx.edit('GuardedWorkspace', { id: rows.guardedWorkspace }, { flag: false })
@@ -166,11 +166,11 @@ describe('Graph validation constraints', () => {
       expect(failure).toBeInstanceOf(MutationError)
       expect((failure as MutationError).code).toBe('constraint')
       expect((failure as Error).message).toContain('guardedFlag')
-    })
+    }, { actor: rows.alice })
   })
 
   test('validates inherited and child MTI fields through canonical root provenance', async () => {
-    await withDatabase('validation-mti', null, async database => {
+    await withDatabase('validation-mti', async database => {
       expect(await database.edit('Document', { id: rows.validDocument }, { title: 'Inherited edit' }))
         .toMatchObject({ edited: 1 })
       expect(await database.edit('Document', { id: rows.validDocument }, { note: 'Child edit' }))
@@ -179,19 +179,19 @@ describe('Graph validation constraints', () => {
         .rejects.toThrow('documentFlag')
       await expect(database.edit('Document', { id: rows.invalidParentDocument }, { note: 'Invalid parent' }))
         .rejects.toThrow('recordStatus')
-    })
+    }, { actor: null })
   })
 
   test('restores Graph write tracking when a savepoint rolls back', async () => {
-    await expect(withDatabase('validation-savepoint-invalid', null, async database => {
+    await expect(withDatabase('validation-savepoint-invalid', async database => {
       await database.edit('Document', { id: rows.validDocument }, { flag: false })
       await database.tx(async tx => {
         await tx.delete('Document', { id: rows.validDocument })
         throw new Error('roll back only the delete')
       }).catch(() => undefined)
-    })).rejects.toThrow('documentFlag')
+    }, { actor: null })).rejects.toThrow('documentFlag')
 
-    await withDatabase('validation-savepoint-valid', null, async database => {
+    await withDatabase('validation-savepoint-valid', async database => {
       const document = identify(await database.create('Document', {
         flag: true,
         name: `Savepoint valid ${randomUUID()}`,
@@ -221,11 +221,11 @@ describe('Graph validation constraints', () => {
         fields: ['id'],
         where: { field: 'title', operator: Operator.Comparison.Equal, value: 'Savepoint invalid' },
       })).toEqual([])
-    })
+    }, { actor: null })
   })
 
   test('exposes savepoint results and rejection', async () => {
-    await withDatabase('validation-transaction-controls', null, async database => {
+    await withDatabase('validation-transaction-controls', async database => {
       expect(await database.tx(async tx => {
         await tx.create('Owner', { label: 'Savepoint', name: 'Savepoint' })
         return 'savepoint'
@@ -234,6 +234,6 @@ describe('Graph validation constraints', () => {
         void tx
         throw new Error('savepoint rollback')
       })).rejects.toThrow('savepoint rollback')
-    })
+    }, { actor: null })
   })
 })

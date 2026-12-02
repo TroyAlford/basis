@@ -234,7 +234,7 @@ describe('Graph mutation authorization', () => {
   test('selects READ-visible candidates and counts only writes passing READ plus the specific action', async () => {
     const administrator = randomUUID()
     const worker = randomUUID()
-    await withDatabase('mutation-authorization-selection', administrator, async database => {
+    await withDatabase('mutation-authorization-selection', async database => {
       const server = fixtureServer(database)
       const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
         await database.sql`
@@ -362,6 +362,7 @@ describe('Graph mutation authorization', () => {
         { rank: 80, score: 5 },
       ])
     }, {
+      actor: administrator,
       graph,
       setup: async owner => {
         await enroll(
@@ -387,7 +388,7 @@ describe('Graph mutation authorization', () => {
   test('requires READ before writes, checks new rows, and honors inherited membership security', async () => {
     const administrator = randomUUID()
     const worker = randomUUID()
-    await withDatabase('mutation-authorization-read-gate', administrator, async database => {
+    await withDatabase('mutation-authorization-read-gate', async database => {
       const server = fixtureServer(database)
       const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
         await database.sql`
@@ -546,6 +547,7 @@ describe('Graph mutation authorization', () => {
         { id: otherProject.id, title: 'Other project' },
       ])
     }, {
+      actor: administrator,
       graph,
       setup: async owner => {
         await enroll(
@@ -584,7 +586,7 @@ describe('Graph mutation authorization', () => {
         },
       ],
     })
-    await withDatabase('mutation-final-state', administrator, async database => {
+    await withDatabase('mutation-final-state', async database => {
       const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
         await database.sql`
           SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
@@ -658,6 +660,7 @@ describe('Graph mutation authorization', () => {
         { title: 'Allowed' },
       ))).toMatchObject({ edited: 1, record: { name: 'Editable', title: 'Allowed' } })
     }, {
+      actor: administrator,
       graph: transitionGraph,
       setup: async owner => {
         await enroll(owner.sql, administrator, 'test', 'admin', 'admin@example.com', [ADMIN_ROLE_ID])

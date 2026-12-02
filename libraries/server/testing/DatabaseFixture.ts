@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
+import { runAsActor } from '../source/ActorContext'
 import type { Database, DatabaseTransactionScope } from '../source/Database'
 import { PostgresDatabase } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
@@ -488,6 +489,8 @@ export interface FixtureSchemaOptions {
 
 /** Options for a custom-Graph actor-aware database fixture. */
 export interface DatabaseTestOptions {
+  /** Verified actor identity, or null for anonymous. */
+  readonly actor?: string | null,
   /** Commit an owner proof instead of rolling it back. Internal proof option. */
   readonly commit?: boolean,
   /** Entity definitions for an owner proof. Internal proof option. */
@@ -519,6 +522,17 @@ export interface DatabaseFixture {
   readonly schemaFor: (entities: EntityDefinitions, options?: FixtureSchemaOptions) => Promise<string>,
   /** Fixture service name used for cleanup and activity evidence. */
   readonly service: string,
+}
+
+/** Cleanup tasks that must run before the fixture pool closes. */
+const cleanupDependencies: (() => Promise<void>)[] = []
+
+/**
+ * Register cleanup that depends on the fixture pool still being open.
+ * @param task - Cleanup task, run before the pool and container are released.
+ */
+export function registerDatabaseCleanup(task: () => Promise<void>): void {
+  cleanupDependencies.push(task)
 }
 
 /** The process-wide fixture registry. */
@@ -675,6 +689,9 @@ async function cleanupFixture(scope: DatabaseFixtureRegistry): Promise<void> {
   if (scope.stopped) return
   record('cleanup')
   scope.stopped = true
+  for (const task of cleanupDependencies.splice(0)) {
+    await task().catch(() => undefined)
+  }
   const fixture = await scope.fixture?.catch(() => undefined)
   if (fixture) await fixture.database.close()
 
@@ -997,46 +1014,19 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
 }
 
 /**
- * Run one test on the shared fixture with an optional custom Graph and actor.
+ * Run one test on the shared fixture with explicit actor, Graph, and selection.
  * @param label - Fixture acquisition label.
  * @param callback - Work using the scoped database capability.
- * @param options - Custom Graph, actor, and owner-run setup.
+ * @param options - Actor, Graph, owner-run setup, and internal proof selection.
  * @returns The callback result after rollback.
  */
-export function withDatabase<T>(
-  label: string,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options?: DatabaseTestOptions,
-): Promise<T>
-/**
- * Run an internal owner proof through the callback-only fixture entry.
- * @param label - Fixture acquisition label.
- * @param actor - Verified actor identity, or null for anonymous.
- * @param callback - Work using the scoped database capability.
- * @param options - Custom Graph, actor, and owner-run setup.
- * @returns The callback result after rollback.
- */
-export function withDatabase<T>(
-  label: string,
-  actor: string | null,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options?: DatabaseTestOptions,
-): Promise<T>
 export async function withDatabase<T>(
   label: string,
-  actorOrCallback: string | null | ((database: DatabaseContext) => Promise<T>),
-  callbackOrOptions?: ((database: DatabaseContext) => Promise<T>) | DatabaseTestOptions,
-  maybeOptions: DatabaseTestOptions = {},
+  callback: (database: DatabaseContext) => Promise<T>,
+  options: DatabaseTestOptions = {},
 ): Promise<T> {
-  const callbackOnly = typeof actorOrCallback === 'function'
-  const actor = callbackOnly ? null : actorOrCallback
-  const callback = callbackOnly
-    ? actorOrCallback
-    : callbackOrOptions as (database: DatabaseContext) => Promise<T>
-  const options = callbackOnly
-    ? (callbackOrOptions as DatabaseTestOptions | undefined) ?? {}
-    : maybeOptions
-  const owner = callbackOnly || options.owner === true
+  const actor = options.actor ?? null
+  const owner = options.owner ?? options.actor === undefined
   const fixture = await useDatabaseFixture(label)
   const custom = options.graph !== undefined || options.entities !== undefined
   const entities = options.entities ?? options.graph?.definitions ?? fixture.entities
@@ -1051,32 +1041,37 @@ export async function withDatabase<T>(
   if (freshSchema) {
     schema = freshSchema
   } else if (custom) {
-    schema = await fixture.schemaFor(
-      entities,
-      options.graph === undefined ? {} : { appRole: FIXTURE_APP_ROLE, graph: options.graph },
-    )
+    schema = await fixture.schemaFor(entities, {
+      appRole: FIXTURE_APP_ROLE,
+      ...(options.graph === undefined ? {} : { graph: options.graph }),
+    })
   }
+  const rollback = Symbol('basis.fixture.rollback')
+  let value!: T
   try {
-    return await fixture.database.testTransaction(async root => {
-      await root.sql.unsafe(
-        `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
-      ).simple()
+    await fixture.database.tx(async root => {
+      const scope = root as DatabaseTransactionScope
+      const searchPath = `${quoteIdentifier(schema)}, public, basis, pg_temp`
+      await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
       const ownerDatabase = PostgresDatabase.scoped(
-        root as DatabaseTransactionScope,
+        scope,
         entities,
         schema,
         nextEntities => fixture.schemaFor(nextEntities),
-        owner,
+        true,
       )
       ownerDatabase.setActor(actor)
       if (owner) {
-        await root.sql.unsafe('reset role').simple()
-        return callback(ownerDatabase)
+        await scope.native.unsafe('reset role').simple()
+        value = await runAsActor({ id: actor }, () => callback(ownerDatabase))
+        throw rollback
       }
       await options.setup?.(ownerDatabase)
-      await root.sql.unsafe(`set local role ${quoteIdentifier(FIXTURE_APP_ROLE)}`).simple()
+      await scope.native.unsafe(`set local role ${quoteIdentifier(FIXTURE_APP_ROLE)}`).simple()
+      const appSearchPath = `${quoteIdentifier(schema)}, public, basis, pg_temp`
+      await scope.native`SELECT set_config('search_path', ${appSearchPath}, true)`
       const database = PostgresDatabase.scoped(
-        root as DatabaseTransactionScope,
+        scope,
         entities,
         schema,
         nextEntities => fixture.schemaFor(nextEntities),
@@ -1084,8 +1079,11 @@ export async function withDatabase<T>(
         true,
       )
       database.setActor(actor)
-      return callback(database)
-    }, entities)
+      value = await runAsActor({ id: actor }, () => callback(database))
+      throw rollback
+    })
+  } catch (error) {
+    if (error !== rollback) throw error
   } finally {
     if (freshSchema) {
       await fixture.database.tx(async tx => {
@@ -1093,6 +1091,7 @@ export async function withDatabase<T>(
       }).catch(() => undefined)
     }
   }
+  return value
 }
 
 /**

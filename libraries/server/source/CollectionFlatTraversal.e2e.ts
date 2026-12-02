@@ -27,7 +27,7 @@ const graph = new Graph({
 
 describe('flat collection traversal direction', () => {
   test('does not reuse an outgoing source for the reverse navigation', async () => {
-    await withDatabase('flat-traversal', null, async database => {
+    await withDatabase('flat-traversal', async database => {
       const rows = await database.query<{
         readonly followers: { readonly items: readonly { readonly label: string }[] },
         readonly following: { readonly items: readonly { readonly label: string }[] },
@@ -39,6 +39,7 @@ describe('flat collection traversal direction', () => {
       expect(rows[0]?.following.items.map(person => person.label)).toEqual(['B'])
       expect(rows[0]?.followers.items.map(person => person.label)).toEqual(['C'])
     }, {
+      actor: null,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('Person', [

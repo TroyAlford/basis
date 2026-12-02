@@ -75,22 +75,22 @@ const options = {
 
 describe('batched collection authorization', () => {
   test('keeps owner, editor, and denied child rows isolated', async () => {
-    await withDatabase('collection-auth-owner', owner, async database => {
+    await withDatabase('collection-auth-owner', async database => {
       const rows = await database.query<{ id: string, members: BatchCollection }>('Group', {
         fields: ['id', 'members{$limit:null}', 'members.label'],
         orderBy: 'id',
       })
       expect(rows.map(row => row.id)).toEqual([ownerGroup])
       expect(rows[0]?.members.items.map(item => item.label)).toEqual(['Owner member'])
-    }, options)
+    }, { ...options, actor: owner })
 
-    await withDatabase('collection-auth-editor', editor, async database => {
+    await withDatabase('collection-auth-editor', async database => {
       const rows = await database.query<{ id: string, members: BatchCollection }>('Group', {
         fields: ['id', 'members{$limit:null}', 'members.label'],
         orderBy: 'id',
       })
       expect(rows.map(row => row.id)).toEqual([editorGroup])
       expect(rows[0]?.members.items.map(item => item.label)).toEqual(['Editor member'])
-    }, options)
+    }, { ...options, actor: editor })
   })
 })

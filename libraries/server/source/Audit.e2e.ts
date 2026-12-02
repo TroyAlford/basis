@@ -188,7 +188,7 @@ async function membershipAudit(
 
 describe('Automatic entity audit metadata', () => {
   test('populates creation and last-update metadata through Graph mutations', async () => {
-    await withDatabase('audit-graph', actorA, async database => {
+    await withDatabase('audit-graph', async database => {
       expect(currentActor()?.id).toBe(actorA)
       const created = await database.create('Item', { name: 'First', title: 'First' })
       const initial = await auditRow(database, created.id)
@@ -216,11 +216,11 @@ describe('Automatic entity audit metadata', () => {
         lastUpdatedBy: actorB,
       })
       expect(edited.lastUpdatedAt > initial.lastUpdatedAt).toBe(true)
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('maintains one root metadata pair for an inherited multi-table edit', async () => {
-    await withDatabase('audit-inherited', actorA, async database => {
+    await withDatabase('audit-inherited', async database => {
       const created = await database.create('DetailedRecord', {
         detail: 'first',
         name: 'Detailed',
@@ -243,11 +243,11 @@ describe('Automatic entity audit metadata', () => {
         lastUpdatedBy: actorB,
       })
       expect(edited.lastUpdatedAt > initial.lastUpdatedAt).toBe(true)
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('leaves unchanged members of a mixed bulk edit untouched', async () => {
-    await withDatabase('audit-bulk', actorA, async database => {
+    await withDatabase('audit-bulk', async database => {
       const unchanged = await database.create('Item', { name: 'Same', title: 'Same' })
       const changed = await database.create('Item', { name: 'Other', title: 'Other' })
       const before = await Promise.all([
@@ -274,11 +274,11 @@ describe('Automatic entity audit metadata', () => {
         lastUpdatedBy: actorB,
       })
       expect(after[1]?.lastUpdatedAt > (before[1]?.lastUpdatedAt ?? '')).toBe(true)
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('leaves an unchanged upsert edit untouched', async () => {
-    await withDatabase('audit-upsert', actorA, async database => {
+    await withDatabase('audit-upsert', async database => {
       const created = await database.create('Item', { name: 'Upsert', title: 'Upsert' })
       const initial = await auditRow(database, created.id)
 
@@ -290,11 +290,11 @@ describe('Automatic entity audit metadata', () => {
       ))).toMatchObject({ created: 0, edited: 1 })
 
       expect(await auditRow(database, created.id)).toEqual(initial)
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('maintains relationship edge metadata without touching surrounding entities', async () => {
-    await withDatabase('audit-relationship', actorA, async database => {
+    await withDatabase('audit-relationship', async database => {
       const item = await database.create('Item', { name: 'Edge item', title: 'Edge item' })
       const itemAudit = await auditRow(database, item.id)
       await database.create('Membership', { item: item.id, role: 'owner', user: actorA })
@@ -351,11 +351,11 @@ describe('Automatic entity audit metadata', () => {
       ))).toMatchObject({ deleted: 1 })
       expect(await membershipAudit(database, item.id)).toBeNull()
       expect(await auditRow(database, item.id)).toEqual(itemAudit)
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('leaves anonymous actor references null', async () => {
-    await withDatabase('audit-anonymous', null, async database => {
+    await withDatabase('audit-anonymous', async database => {
       const created = await database.create('Item', { name: 'Anonymous', title: 'Anonymous' })
       const audit = await auditRow(database, created.id)
 
@@ -365,11 +365,11 @@ describe('Automatic entity audit metadata', () => {
         lastUpdatedAt: expect.any(String),
         lastUpdatedBy: null,
       })
-    }, auditFixture)
+    }, { ...auditFixture, actor: null })
   })
 
   test('rolls audit metadata back with the row change', async () => {
-    await withDatabase('audit-rollback', actorA, async database => {
+    await withDatabase('audit-rollback', async database => {
       const created = await database.create('Item', { name: 'Rollback', title: 'Rollback' })
       const before = await auditRow(database, created.id)
 
@@ -385,11 +385,11 @@ describe('Automatic entity audit metadata', () => {
       }
 
       expect(await auditRow(database, created.id)).toEqual(before)
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('enforces the User identity lifecycle inside the transaction', async () => {
-    await withDatabase('audit-user-lifecycle', actorA, async database => {
+    await withDatabase('audit-user-lifecycle', async database => {
       const item = await database.create('Item', { name: 'Lifecycle', title: 'Lifecycle' })
       await Bun.sleep(5)
       await asActor(database, actorB, () => database.edit(
@@ -481,11 +481,11 @@ describe('Automatic entity audit metadata', () => {
         FROM "User"
         WHERE "id" = ${hard.id}
       `).toEqual([{ count: 0 }])
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('hard-deletes non-User entities', async () => {
-    await withDatabase('audit-hard-delete', actorA, async database => {
+    await withDatabase('audit-hard-delete', async database => {
       const item = await database.create('Item', { name: 'Hard delete', title: 'Hard delete' })
       expect(await database.delete('Item', { field: 'id', operator: '$eq', value: item.id }))
         .toMatchObject({ deleted: 1 })
@@ -494,11 +494,11 @@ describe('Automatic entity audit metadata', () => {
         FROM "Item"
         WHERE "id" = ${item.id}
       `).toEqual([{ count: 0 }])
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 
   test('installs no audit trigger or function machinery', async () => {
-    await withDatabase('audit-introspection', actorA, async database => {
+    await withDatabase('audit-introspection', async database => {
       expect(await database.sql<{ count: number }[]>`
         SELECT count(*)::INT AS "count"
         FROM pg_trigger t
@@ -512,6 +512,6 @@ describe('Automatic entity audit metadata', () => {
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = current_schema() AND p.proname LIKE '%audit%'
       `).toEqual([{ count: 0 }])
-    }, auditFixture)
+    }, { ...auditFixture, actor: actorA })
   })
 })

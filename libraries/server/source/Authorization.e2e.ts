@@ -2249,7 +2249,7 @@ describe('Authorization RLS', () => {
       anonymousNotes: { id: string }[],
       links: { note: string }[],
       notes: { id: string }[],
-    }) => withDatabase(label, actor, async database => {
+    }) => withDatabase(label, async database => {
       expect(await database.query<{ id: string }>(
         'MemberNote',
         { fields: ['id'], orderBy: 'id' },
@@ -2262,7 +2262,7 @@ describe('Authorization RLS', () => {
         SELECT "note.id" AS "note"
         FROM "ActorLink"
       `).toEqual(expected.links)
-    })
+    }, { actor: actor })
 
     await verify(fixtureRows.alice, 'authorization-actor-alice', {
       anonymousNotes: [],
@@ -2285,7 +2285,7 @@ describe('Authorization RLS', () => {
     const verify = (actor: string | null, label: string, expected: {
       tasks: { id: string }[],
       workspaces: { id: string }[],
-    }) => withDatabase(label, actor, async database => {
+    }) => withDatabase(label, async database => {
       expect(await database.query<{ id: string }>(
         'Workspace',
         { fields: ['id'] },
@@ -2294,7 +2294,7 @@ describe('Authorization RLS', () => {
         'Task',
         { fields: ['id'] },
       )).toEqual(expected.tasks)
-    })
+    }, { actor: actor })
 
     await verify(fixtureRows.alice, 'authorization-nested-alice', {
       tasks: [{ id: fixtureRows.openTask }],

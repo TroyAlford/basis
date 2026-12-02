@@ -64,7 +64,7 @@ const options: DatabaseTestOptions = {
 }
 
 test('evaluates independently filtered uses of one collection navigation', async () => {
-  await withDatabase('collection-filter-isolation', null, async database => {
+  await withDatabase('collection-filter-isolation', async database => {
     const [row] = await database.query<{
       printings: {
         $matched: number,
@@ -78,5 +78,5 @@ test('evaluates independently filtered uses of one collection navigation', async
     expect(row?.printings.$matched).toBe(2)
     expect(row?.printings.$total).toBe(3)
     expect(row?.printings.items.map(item => item.id).sort()).toEqual([p1, p3].sort())
-  }, options)
+  }, { ...options, actor: null })
 })

@@ -3,7 +3,7 @@ import { runAsync } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
+import type { DatabaseContext, DatabaseTestOptions } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { accountDefinition, noteDefinition, numberRowDefinition, useDatabaseFixture } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
@@ -25,13 +25,15 @@ const silent = new Logger({ silent: true })
  * @param name - Test name and fixture label.
  * @param callback - Test work.
  * @param timeout - Test timeout in milliseconds.
+ * @param options - Additional fixture options.
  */
 function isolatedTest(
   name: string,
   callback: (database: DatabaseContext) => Promise<void>,
   timeout = 120_000,
+  options: DatabaseTestOptions = {},
 ): void {
-  test(name, () => withDatabase(name, callback), timeout)
+  test(name, () => withDatabase(name, callback, options), timeout)
 }
 
 /**
@@ -39,13 +41,15 @@ function isolatedTest(
  * @param name - Test name and fixture label.
  * @param callback - Test work.
  * @param timeout - Test timeout in milliseconds.
+ * @param options - Additional fixture options.
  */
 function freshIsolatedTest(
   name: string,
   callback: (database: DatabaseContext) => Promise<void>,
   timeout = 120_000,
+  options: DatabaseTestOptions = {},
 ): void {
-  test(name, () => withDatabase(name, callback, { fresh: true }), timeout)
+  test(name, () => withDatabase(name, callback, { fresh: true, ...options }), timeout)
 }
 
 /**
@@ -53,13 +57,15 @@ function freshIsolatedTest(
  * @param name - Test name and fixture label.
  * @param callback - Test work.
  * @param timeout - Test timeout in milliseconds.
+ * @param options - Additional fixture options.
  */
 function durableTest(
   name: string,
   callback: (database: DatabaseContext) => Promise<void>,
   timeout = 120_000,
+  options: DatabaseTestOptions = {},
 ): void {
-  test(name, () => withDatabase(name, callback, { fresh: true }), timeout)
+  test(name, () => withDatabase(name, callback, { fresh: true, ...options }), timeout)
 }
 
 /**
@@ -67,13 +73,15 @@ function durableTest(
  * @param name - Test name and fixture label.
  * @param callback - Test work.
  * @param timeout - Test timeout in milliseconds.
+ * @param options - Additional fixture options.
  */
 function fixtureTest(
   name: string,
   callback: (database: DatabaseContext) => Promise<void>,
   timeout = 120_000,
+  options: DatabaseTestOptions = {},
 ): void {
-  test(name, () => withDatabase(name, callback), timeout)
+  test(name, () => withDatabase(name, callback, options), timeout)
 }
 
 describe('Server database lifecycle', () => {
@@ -145,99 +153,101 @@ describe('Server database lifecycle', () => {
     expect(await count()).toBe(1)
   })
 
-  isolatedTest('creates physical tables from canonical entities and reruns safely', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [noteDefinition, accountDefinition],
     }))
-    await database.use(entities)
-    await installSchema(database.sql, entities)
+    isolatedTest('creates physical tables from canonical entities and reruns safely', async database => {
 
-    const noteColumns = await database.sql<{
-      columnName: string,
-      dataType: string,
-      isNullable: string,
-      tableName: string,
-    }[]>`
-      SELECT
-        table_name AS "tableName",
-        column_name AS "columnName",
-        data_type AS "dataType",
-        is_nullable AS "isNullable"
-      FROM information_schema.columns
-      WHERE table_schema = CURRENT_SCHEMA() AND table_name = ${'Note'}
-      ORDER BY ordinal_position
-    `
-    const accountColumns = await database.sql<{
-      columnName: string,
-      dataType: string,
-      isNullable: string,
-      tableName: string,
-    }[]>`
-      SELECT
-        table_name AS "tableName",
-        column_name AS "columnName",
-        data_type AS "dataType",
-        is_nullable AS "isNullable"
-      FROM information_schema.columns
-      WHERE table_schema = CURRENT_SCHEMA() AND table_name = ${'Account'}
-      ORDER BY ordinal_position
-    `
-    expect([...noteColumns, ...accountColumns]).toEqual([
-      { columnName: 'id', dataType: 'text', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'title', dataType: 'text', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'active', dataType: 'boolean', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'score', dataType: 'double precision', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'dueOn', dataType: 'date', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'publishedAt', dataType: 'timestamp with time zone', isNullable: 'NO', tableName: 'Note' },
-      { columnName: 'id', dataType: 'text', isNullable: 'NO', tableName: 'Account' },
-      { columnName: 'label', dataType: 'text', isNullable: 'NO', tableName: 'Account' },
-    ])
+      await installSchema(database.sql, entities)
 
-    const primaryKeys = await database.sql<{ tableName: string }[]>`
-      SELECT tc.table_name AS "tableName"
-      FROM information_schema.table_constraints tc
-      WHERE tc.constraint_type = 'PRIMARY KEY'
-        AND tc.table_schema = CURRENT_SCHEMA()
-        AND tc.table_name IN (${'Note'}, ${'Account'})
-      ORDER BY tc.table_name
-    `
-    expect(primaryKeys.map(row => row.tableName)).toEqual(['Account', 'Note'])
+      const noteColumns = await database.sql<{
+        columnName: string,
+        dataType: string,
+        isNullable: string,
+        tableName: string,
+      }[]>`
+        SELECT
+          table_name AS "tableName",
+          column_name AS "columnName",
+          data_type AS "dataType",
+          is_nullable AS "isNullable"
+        FROM information_schema.columns
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = ${'Note'}
+        ORDER BY ordinal_position
+      `
+      const accountColumns = await database.sql<{
+        columnName: string,
+        dataType: string,
+        isNullable: string,
+        tableName: string,
+      }[]>`
+        SELECT
+          table_name AS "tableName",
+          column_name AS "columnName",
+          data_type AS "dataType",
+          is_nullable AS "isNullable"
+        FROM information_schema.columns
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = ${'Account'}
+        ORDER BY ordinal_position
+      `
+      expect([...noteColumns, ...accountColumns]).toEqual([
+        { columnName: 'id', dataType: 'text', isNullable: 'NO', tableName: 'Note' },
+        { columnName: 'title', dataType: 'text', isNullable: 'NO', tableName: 'Note' },
+        { columnName: 'active', dataType: 'boolean', isNullable: 'NO', tableName: 'Note' },
+        { columnName: 'score', dataType: 'double precision', isNullable: 'NO', tableName: 'Note' },
+        { columnName: 'dueOn', dataType: 'date', isNullable: 'NO', tableName: 'Note' },
+        { columnName: 'publishedAt', dataType: 'timestamp with time zone', isNullable: 'NO', tableName: 'Note' },
+        { columnName: 'id', dataType: 'text', isNullable: 'NO', tableName: 'Account' },
+        { columnName: 'label', dataType: 'text', isNullable: 'NO', tableName: 'Account' },
+      ])
 
-    const keptId = randomUUID()
-    const accountId = '9223372036854775807'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${keptId}, ${'kept'}, ${'Note'}),
-        (${accountId}, ${'Troy'}, ${'Account'})
-    `
-    await database.sql`
-      INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
-      VALUES (${keptId}, 'kept', TRUE, 1.5, '2026-01-02', NOW())
-    `
-    await database.sql`
-      INSERT INTO "Account" ("id", "label")
-      VALUES (${accountId}, ${'Troy'})
-    `
-    await installSchema(database.sql, entities)
-    expect(await database.sql<{ count: number }[]>`
-      SELECT COUNT(*)::INT AS count
-      FROM "Note"
-    `)
-      .toEqual([{ count: 1 }])
-    expect(await database.sql<{ id: string }[]>`
-      SELECT id
-      FROM "Account"
-    `)
-      .toEqual([{ id: accountId }])
-    expect(await database.query<{ id: string, label: string }>('Account', {
-      fields: ['id', 'label'],
-      where: { id: accountId },
-    })).toEqual([{ id: accountId, label: 'Troy' }])
-    expect(await database.query<{ score: number, title: string }>('Note', {
-      fields: ['title', 'score'],
-    })).toEqual([{ score: 1.5, title: 'kept' }])
-  })
+      const primaryKeys = await database.sql<{ tableName: string }[]>`
+        SELECT tc.table_name AS "tableName"
+        FROM information_schema.table_constraints tc
+        WHERE tc.constraint_type = 'PRIMARY KEY'
+          AND tc.table_schema = CURRENT_SCHEMA()
+          AND tc.table_name IN (${'Note'}, ${'Account'})
+        ORDER BY tc.table_name
+      `
+      expect(primaryKeys.map(row => row.tableName)).toEqual(['Account', 'Note'])
+
+      const keptId = randomUUID()
+      const accountId = '9223372036854775807'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${keptId}, ${'kept'}, ${'Note'}),
+          (${accountId}, ${'Troy'}, ${'Account'})
+      `
+      await database.sql`
+        INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
+        VALUES (${keptId}, 'kept', TRUE, 1.5, '2026-01-02', NOW())
+      `
+      await database.sql`
+        INSERT INTO "Account" ("id", "label")
+        VALUES (${accountId}, ${'Troy'})
+      `
+      await installSchema(database.sql, entities)
+      expect(await database.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS count
+        FROM "Note"
+      `)
+        .toEqual([{ count: 1 }])
+      expect(await database.sql<{ id: string }[]>`
+        SELECT id
+        FROM "Account"
+      `)
+        .toEqual([{ id: accountId }])
+      expect(await database.query<{ id: string, label: string }>('Account', {
+        fields: ['id', 'label'],
+        where: { id: accountId },
+      })).toEqual([{ id: accountId, label: 'Troy' }])
+      expect(await database.query<{ score: number, title: string }>('Note', {
+        fields: ['title', 'score'],
+      })).toEqual([{ score: 1.5, title: 'kept' }])
+    }, undefined, { entities })
+  }
 
   fixtureTest('enforces Entity and User reference eligibility', async database => {
     const userId = randomUUID()
@@ -724,51 +734,53 @@ describe('Server database lifecycle', () => {
     `)).toEqual([{ entity: false, good: false }])
   })
 
-  isolatedTest('creates and indexes the universal identity root', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({ entities: [noteDefinition] }))
-    await database.use(entities)
-    await installSchema(database.sql, entities)
+    isolatedTest('creates and indexes the universal identity root', async database => {
 
-    expect(await database.sql<{ columnName: string, dataType: string, isNullable: string }[]>`
-      SELECT column_name AS "columnName", data_type AS "dataType", is_nullable AS "isNullable"
-      FROM information_schema.columns
-      WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'Entity'
-      ORDER BY ordinal_position
-    `).toEqual([
-      { columnName: 'id', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'name', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'entity', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
-      { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
-      { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
-      { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
-    ])
-    expect(await database.sql<{ indexName: string }[]>`
-      SELECT indexname AS "indexName"
-      FROM pg_indexes
-      WHERE schemaname = CURRENT_SCHEMA() AND tablename = 'Entity' AND indexname LIKE 'Entity_name%'
-      ORDER BY indexname
-    `).toEqual([
-      { indexName: 'Entity_name_id_idx' },
-      { indexName: 'Entity_name_trgm_idx' },
-    ])
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'UUID', 'Note'),
-        ('0', 'Zero', 'Note'),
-        ('-9223372036854775808', 'Minimum', 'Note'),
-        ('9223372036854775807', 'Maximum', 'Note')
-    `
-    expect(await database.tx(async tx => {
-      await tx.sql`
+      await installSchema(database.sql, entities)
+
+      expect(await database.sql<{ columnName: string, dataType: string, isNullable: string }[]>`
+        SELECT column_name AS "columnName", data_type AS "dataType", is_nullable AS "isNullable"
+        FROM information_schema.columns
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'Entity'
+        ORDER BY ordinal_position
+      `).toEqual([
+        { columnName: 'id', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'name', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'entity', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+        { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
+        { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+        { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
+      ])
+      expect(await database.sql<{ indexName: string }[]>`
+        SELECT indexname AS "indexName"
+        FROM pg_indexes
+        WHERE schemaname = CURRENT_SCHEMA() AND tablename = 'Entity' AND indexname LIKE 'Entity_name%'
+        ORDER BY indexname
+      `).toEqual([
+        { indexName: 'Entity_name_id_idx' },
+        { indexName: 'Entity_name_trgm_idx' },
+      ])
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'UUID', 'Note'),
+          ('0', 'Zero', 'Note'),
+          ('-9223372036854775808', 'Minimum', 'Note'),
+          ('9223372036854775807', 'Maximum', 'Note')
+      `
+      expect(await database.tx(async tx => {
+        await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES ('42', 'Abstract', 'User')
       `
-    }).catch((error: unknown) => error)).toMatchObject({ errno: '23514' })
-  })
+      }).catch((error: unknown) => error)).toMatchObject({ errno: '23514' })
+    }, undefined, { entities })
+  }
 
-  isolatedTest('uses the entity model selected by use for queries', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [{
         fields: [
@@ -778,26 +790,28 @@ describe('Server database lifecycle', () => {
         name: 'Actor',
       }],
     }))
-    await database.use(entities)
-    const id = randomUUID()
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES (${id}, 'Actor', 'Actor')
-    `
-    await database.sql`
-      INSERT INTO "Actor" ("id", "label")
-      VALUES (${id}, 'Selected')
-    `
+    isolatedTest('uses the entity model selected by use for queries', async database => {
 
-    expect(await database.query<{ id: string, label: string }>('Actor', {
-      fields: ['id', 'label'],
-      where: { id },
-    })).toEqual([{ id, label: 'Selected' }])
-    await expect(database.query('Note', { fields: ['id'] }))
-      .rejects.toThrow('Unknown entity "Note"')
-  })
+      const id = randomUUID()
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES (${id}, 'Actor', 'Actor')
+      `
+      await database.sql`
+        INSERT INTO "Actor" ("id", "label")
+        VALUES (${id}, 'Selected')
+      `
 
-  isolatedTest('stores and queries named relationships and inverse references', async database => {
+      expect(await database.query<{ id: string, label: string }>('Actor', {
+        fields: ['id', 'label'],
+        where: { id },
+      })).toEqual([{ id, label: 'Selected' }])
+      await expect(database.query('Note', { fields: ['id'] }))
+        .rejects.toThrow('Unknown entity "Note"')
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -832,229 +846,230 @@ describe('Server database lifecycle', () => {
         name: 'Membership',
       }],
     }))
-    await database.use(entities)
+    isolatedTest('stores and queries named relationships and inverse references', async database => {
 
-    expect(await database.sql<{
-      columnName: string,
-      dataType: string,
-      isNullable: string,
-      udtName: string,
-    }[]>`
-      SELECT
-        column_name AS "columnName",
-        data_type AS "dataType",
-        is_nullable AS "isNullable",
-        udt_name AS "udtName"
-      FROM information_schema.columns
-      WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'Article'
-      ORDER BY ordinal_position
-    `).toEqual([
-      { columnName: 'id', dataType: 'text', isNullable: 'NO', udtName: 'text' },
-      { columnName: 'author.id', dataType: 'text', isNullable: 'YES', udtName: 'text' },
-      { columnName: 'tags', dataType: 'ARRAY', isNullable: 'NO', udtName: '_text' },
-      { columnName: 'payload', dataType: 'jsonb', isNullable: 'NO', udtName: 'jsonb' },
-    ])
-    expect(await database.sql<{ columnName: string, dataType: string, isNullable: string }[]>`
-      SELECT column_name AS "columnName", data_type AS "dataType", is_nullable AS "isNullable"
-      FROM information_schema.columns
-      WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'Membership'
-      ORDER BY ordinal_position
-    `).toEqual([
-      { columnName: 'user.id', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'campaign.id', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'role', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'favorites', dataType: 'text', isNullable: 'NO' },
-      { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
-      { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
-      { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
-      { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
-    ])
-    expect(await database.sql<{ definition: string }[]>`
-      SELECT PG_GET_CONSTRAINTDEF(oid) AS definition
-      FROM pg_constraint
-      WHERE conrelid = '"Membership"'::REGCLASS AND contype = 'p'
-    `).toEqual([{ definition: 'PRIMARY KEY ("user.id", "campaign.id")' }])
-    expect(await database.sql<{ definition: string }[]>`
-      SELECT PG_GET_CONSTRAINTDEF(oid) AS definition
-      FROM pg_constraint
-      WHERE conrelid = '"Membership"'::REGCLASS AND contype = 'f'
-      ORDER BY conname
-    `).toEqual([
-      { definition: 'FOREIGN KEY ("campaign.id") REFERENCES "Campaign"(id) DEFERRABLE' },
-      { definition: 'FOREIGN KEY ("createdBy.id") REFERENCES "User"(id) DEFERRABLE' },
-      { definition: 'FOREIGN KEY ("lastUpdatedBy.id") REFERENCES "User"(id) DEFERRABLE' },
-      { definition: 'FOREIGN KEY ("user.id") REFERENCES "User"(id) DEFERRABLE' },
-    ])
-    expect((await database.sql<{ indexName: string }[]>`
-      SELECT indexname AS "indexName"
-      FROM pg_indexes
-      WHERE schemaname = CURRENT_SCHEMA() AND tablename = 'Membership'
-      ORDER BY indexname
-    `).map(row => row.indexName)).toEqual([
-      'Membership_campaign_idx',
-      'Membership_pkey',
-      'Membership_user_idx',
-    ])
+      expect(await database.sql<{
+        columnName: string,
+        dataType: string,
+        isNullable: string,
+        udtName: string,
+      }[]>`
+        SELECT
+          column_name AS "columnName",
+          data_type AS "dataType",
+          is_nullable AS "isNullable",
+          udt_name AS "udtName"
+        FROM information_schema.columns
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'Article'
+        ORDER BY ordinal_position
+      `).toEqual([
+        { columnName: 'id', dataType: 'text', isNullable: 'NO', udtName: 'text' },
+        { columnName: 'author.id', dataType: 'text', isNullable: 'YES', udtName: 'text' },
+        { columnName: 'tags', dataType: 'ARRAY', isNullable: 'NO', udtName: '_text' },
+        { columnName: 'payload', dataType: 'jsonb', isNullable: 'NO', udtName: 'jsonb' },
+      ])
+      expect(await database.sql<{ columnName: string, dataType: string, isNullable: string }[]>`
+        SELECT column_name AS "columnName", data_type AS "dataType", is_nullable AS "isNullable"
+        FROM information_schema.columns
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'Membership'
+        ORDER BY ordinal_position
+      `).toEqual([
+        { columnName: 'user.id', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'campaign.id', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'role', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'favorites', dataType: 'text', isNullable: 'NO' },
+        { columnName: 'createdAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+        { columnName: 'createdBy.id', dataType: 'text', isNullable: 'YES' },
+        { columnName: 'lastUpdatedAt', dataType: 'timestamp with time zone', isNullable: 'YES' },
+        { columnName: 'lastUpdatedBy.id', dataType: 'text', isNullable: 'YES' },
+      ])
+      expect(await database.sql<{ definition: string }[]>`
+        SELECT PG_GET_CONSTRAINTDEF(oid) AS definition
+        FROM pg_constraint
+        WHERE conrelid = '"Membership"'::REGCLASS AND contype = 'p'
+      `).toEqual([{ definition: 'PRIMARY KEY ("user.id", "campaign.id")' }])
+      expect(await database.sql<{ definition: string }[]>`
+        SELECT PG_GET_CONSTRAINTDEF(oid) AS definition
+        FROM pg_constraint
+        WHERE conrelid = '"Membership"'::REGCLASS AND contype = 'f'
+        ORDER BY conname
+      `).toEqual([
+        { definition: 'FOREIGN KEY ("campaign.id") REFERENCES "Campaign"(id) DEFERRABLE' },
+        { definition: 'FOREIGN KEY ("createdBy.id") REFERENCES "User"(id) DEFERRABLE' },
+        { definition: 'FOREIGN KEY ("lastUpdatedBy.id") REFERENCES "User"(id) DEFERRABLE' },
+        { definition: 'FOREIGN KEY ("user.id") REFERENCES "User"(id) DEFERRABLE' },
+      ])
+      expect((await database.sql<{ indexName: string }[]>`
+        SELECT indexname AS "indexName"
+        FROM pg_indexes
+        WHERE schemaname = CURRENT_SCHEMA() AND tablename = 'Membership'
+        ORDER BY indexname
+      `).map(row => row.indexName)).toEqual([
+        'Membership_campaign_idx',
+        'Membership_pkey',
+        'Membership_user_idx',
+      ])
 
-    const ada = '00000000-0000-4000-8000-000000000001'
-    const grace = '00000000-0000-4000-8000-000000000002'
-    const linus = '00000000-0000-4000-8000-000000000003'
-    const campaign = '00000000-0000-4000-8000-000000000010'
-    const secondCampaign = '00000000-0000-4000-8000-000000000011'
-    const articleOne = '00000000-0000-4000-8000-000000000020'
-    const articleTwo = '00000000-0000-4000-8000-000000000021'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${ada}, 'Ada', 'User'),
-        (${grace}, 'Grace', 'User'),
-        (${linus}, 'Linus', 'User'),
-        (${campaign}, 'Example Campaign', 'Campaign'),
-        (${secondCampaign}, 'Second Campaign', 'Campaign'),
-        (${articleOne}, 'Article One', 'Article'),
-        (${articleTwo}, 'Article Two', 'Article')
-    `
-    await database.sql`
-      INSERT INTO "User" ("id")
-      VALUES (${ada}), (${grace}), (${linus})
-    `
-    await database.sql`
-      INSERT INTO "Campaign" ("id")
-      VALUES (${campaign}), (${secondCampaign})
-    `
-    await database.sql`
-      INSERT INTO "Article" ("id", "author.id", "tags", "payload")
-      VALUES
-        (${articleOne}, ${ada}, ARRAY ['one', 'two'], '{"kind":"note"}'::JSONB),
-        (${articleTwo}, ${ada}, ARRAY ['three'], '{"kind":"memo"}'::JSONB)
-    `
-    await database.sql`
-      INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
-      VALUES
-        (${ada}, ${campaign}, 'GM', 'dice'),
-        (${grace}, ${campaign}, 'Player', 'cards')
-    `
-    expect(await database.sql<{ count: number }[]>`
-      SELECT COUNT(*)::INT AS count
-      FROM "Entity"
-      WHERE "entity" = 'Membership'
-    `).toEqual([{ count: 0 }])
-    expect(await database.tx(async tx => {
-      await tx.sql`
+      const ada = '00000000-0000-4000-8000-000000000001'
+      const grace = '00000000-0000-4000-8000-000000000002'
+      const linus = '00000000-0000-4000-8000-000000000003'
+      const campaign = '00000000-0000-4000-8000-000000000010'
+      const secondCampaign = '00000000-0000-4000-8000-000000000011'
+      const articleOne = '00000000-0000-4000-8000-000000000020'
+      const articleTwo = '00000000-0000-4000-8000-000000000021'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${ada}, 'Ada', 'User'),
+          (${grace}, 'Grace', 'User'),
+          (${linus}, 'Linus', 'User'),
+          (${campaign}, 'Example Campaign', 'Campaign'),
+          (${secondCampaign}, 'Second Campaign', 'Campaign'),
+          (${articleOne}, 'Article One', 'Article'),
+          (${articleTwo}, 'Article Two', 'Article')
+      `
+      await database.sql`
+        INSERT INTO "User" ("id")
+        VALUES (${ada}), (${grace}), (${linus})
+      `
+      await database.sql`
+        INSERT INTO "Campaign" ("id")
+        VALUES (${campaign}), (${secondCampaign})
+      `
+      await database.sql`
+        INSERT INTO "Article" ("id", "author.id", "tags", "payload")
+        VALUES
+          (${articleOne}, ${ada}, ARRAY ['one', 'two'], '{"kind":"note"}'::JSONB),
+          (${articleTwo}, ${ada}, ARRAY ['three'], '{"kind":"memo"}'::JSONB)
+      `
+      await database.sql`
+        INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
+        VALUES
+          (${ada}, ${campaign}, 'GM', 'dice'),
+          (${grace}, ${campaign}, 'Player', 'cards')
+      `
+      expect(await database.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS count
+        FROM "Entity"
+        WHERE "entity" = 'Membership'
+      `).toEqual([{ count: 0 }])
+      expect(await database.tx(async tx => {
+        await tx.sql`
         INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
         VALUES (${ada}, ${campaign}, 'Duplicate', 'none')
       `
-    }).catch((error: unknown) => error)).toMatchObject({ errno: '23505' })
-    expect(await database.tx(async tx => {
-      await tx.sql`
+      }).catch((error: unknown) => error)).toMatchObject({ errno: '23505' })
+      expect(await database.tx(async tx => {
+        await tx.sql`
         INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
         VALUES (${randomUUID()}, ${campaign}, 'Dangling', 'none')
       `
-    }).catch((error: unknown) => error)).toMatchObject({ errno: '23503' })
+      }).catch((error: unknown) => error)).toMatchObject({ errno: '23503' })
 
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
-      fields: ['id', 'name', 'articles'],
-      where: { id: ada },
-    })).toEqual([{
-      articles: {
-        $matched: 2,
-        $total: 2,
-        items: [
-          { entity: 'Article', id: articleOne, name: 'Article One' },
-          { entity: 'Article', id: articleTwo, name: 'Article Two' },
-        ],
-      },
-      id: ada,
-      name: 'Ada',
-    }])
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Article', {
-      fields: ['id', 'tags', 'payload'],
-      orderBy: 'id',
-      where: { id: articleOne },
-    })).toEqual([{
-      id: articleOne,
-      payload: { kind: 'note' },
-      tags: ['one', 'two'],
-    }])
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
+        fields: ['id', 'name', 'articles'],
+        where: { id: ada },
+      })).toEqual([{
+        articles: {
+          $matched: 2,
+          $total: 2,
+          items: [
+            { entity: 'Article', id: articleOne, name: 'Article One' },
+            { entity: 'Article', id: articleTwo, name: 'Article Two' },
+          ],
+        },
+        id: ada,
+        name: 'Ada',
+      }])
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Article', {
+        fields: ['id', 'tags', 'payload'],
+        orderBy: 'id',
+        where: { id: articleOne },
+      })).toEqual([{
+        id: articleOne,
+        payload: { kind: 'note' },
+        tags: ['one', 'two'],
+      }])
 
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Campaign', {
-      fields: ['id', 'members{$limit:2}'],
-      where: { id: campaign },
-    })).toEqual([{
-      id: campaign,
-      members: {
-        $matched: 2,
-        $total: 2,
-        items: [
-          { entity: 'User', id: ada, name: 'Ada' },
-          { entity: 'User', id: grace, name: 'Grace' },
-        ],
-      },
-    }])
-    const projectedMembers = await queryEntity<{
-      id: string,
-      members: { $matched: number, $total: number, items: Record<string, unknown>[] },
-      name: string,
-    }>(database.sql, entities, 'Campaign', {
-      fields: ['id', 'name', 'members', 'members.name', 'members.role'],
-      where: { id: campaign },
-    })
-    expect(projectedMembers).toHaveLength(1)
-    expect(projectedMembers[0]?.members.items).toHaveLength(2)
-    expect(projectedMembers[0]?.members.$total).toBe(2)
-    expect(projectedMembers[0]?.members.items).toEqual(expect.arrayContaining([
-      { entity: 'User', id: ada, name: 'Ada', role: 'GM' },
-      { entity: 'User', id: grace, name: 'Grace', role: 'Player' },
-    ]))
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
-      fields: ['id', 'campaigns', 'campaigns.role'],
-      orderBy: 'id',
-      where: { id: ada },
-    })).toEqual([{
-      campaigns: {
-        $matched: 1,
-        $total: 1,
-        items: [{
-          entity: 'Campaign',
-          id: campaign,
-          name: 'Example Campaign',
-          role: 'GM',
-        }],
-      },
-      id: ada,
-    }])
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
-      fields: ['id', 'campaigns{$limit:1,$offset:1}'],
-      where: { id: linus },
-    })).toEqual([{
-      campaigns: { $matched: 0, $total: 0, items: [] },
-      id: linus,
-    }])
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Campaign', {
+        fields: ['id', 'members{$limit:2}'],
+        where: { id: campaign },
+      })).toEqual([{
+        id: campaign,
+        members: {
+          $matched: 2,
+          $total: 2,
+          items: [
+            { entity: 'User', id: ada, name: 'Ada' },
+            { entity: 'User', id: grace, name: 'Grace' },
+          ],
+        },
+      }])
+      const projectedMembers = await queryEntity<{
+        id: string,
+        members: { $matched: number, $total: number, items: Record<string, unknown>[] },
+        name: string,
+      }>(database.sql, entities, 'Campaign', {
+        fields: ['id', 'name', 'members', 'members.name', 'members.role'],
+        where: { id: campaign },
+      })
+      expect(projectedMembers).toHaveLength(1)
+      expect(projectedMembers[0]?.members.items).toHaveLength(2)
+      expect(projectedMembers[0]?.members.$total).toBe(2)
+      expect(projectedMembers[0]?.members.items).toEqual(expect.arrayContaining([
+        { entity: 'User', id: ada, name: 'Ada', role: 'GM' },
+        { entity: 'User', id: grace, name: 'Grace', role: 'Player' },
+      ]))
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
+        fields: ['id', 'campaigns', 'campaigns.role'],
+        orderBy: 'id',
+        where: { id: ada },
+      })).toEqual([{
+        campaigns: {
+          $matched: 1,
+          $total: 1,
+          items: [{
+            entity: 'Campaign',
+            id: campaign,
+            name: 'Example Campaign',
+            role: 'GM',
+          }],
+        },
+        id: ada,
+      }])
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
+        fields: ['id', 'campaigns{$limit:1,$offset:1}'],
+        where: { id: linus },
+      })).toEqual([{
+        campaigns: { $matched: 0, $total: 0, items: [] },
+        id: linus,
+      }])
 
-    await database.sql`
-      INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
-      VALUES (${linus}, ${campaign}, 'Player', 'cards')
-    `
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Campaign', {
-      fields: ['id', 'members{$limit:1,$offset:1}'],
-      where: { id: campaign },
-    })).toEqual([{
-      id: campaign,
-      members: {
-        $matched: 3,
-        $total: 3,
-        items: [{ entity: 'User', id: grace, name: 'Grace' }],
-      },
-    }])
-    const multipleRoots = await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
-      fields: ['id', 'campaigns{$limit:1}'],
-      orderBy: 'id',
-    })
-    expect(multipleRoots.map(row => row.id)).toEqual([ada, grace, linus])
-    expect(multipleRoots).toHaveLength(3)
-  })
+      await database.sql`
+        INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
+        VALUES (${linus}, ${campaign}, 'Player', 'cards')
+      `
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Campaign', {
+        fields: ['id', 'members{$limit:1,$offset:1}'],
+        where: { id: campaign },
+      })).toEqual([{
+        id: campaign,
+        members: {
+          $matched: 3,
+          $total: 3,
+          items: [{ entity: 'User', id: grace, name: 'Grace' }],
+        },
+      }])
+      const multipleRoots = await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
+        fields: ['id', 'campaigns{$limit:1}'],
+        orderBy: 'id',
+      })
+      expect(multipleRoots.map(row => row.id)).toEqual([ada, grace, linus])
+      expect(multipleRoots).toHaveLength(3)
+    }, undefined, { entities })
+  }
 
-  isolatedTest('inherits relationship and inverse navigations on MTI descendants', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1093,61 +1108,63 @@ describe('Server database lifecycle', () => {
         name: 'Membership',
       }],
     }))
-    await database.use(entities)
-    const userId = '00000000-0000-4000-8000-000000000001'
-    const campaignId = '00000000-0000-4000-8000-000000000002'
-    const articleId = '00000000-0000-4000-8000-000000000003'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${userId}, 'Ada', 'SystemUser'),
-        (${campaignId}, 'Example Campaign', 'Campaign'),
-        (${articleId}, 'Article One', 'Article')
-    `
-    await database.sql`
-      INSERT INTO "User" ("id")
-      VALUES (${userId})
-    `
-    await database.sql`
-      INSERT INTO "SystemUser" ("id", "permissions")
-      VALUES (${userId}, 'admin')
-    `
-    await database.sql`
-      INSERT INTO "Campaign" ("id")
-      VALUES (${campaignId})
-    `
-    await database.sql`
-      INSERT INTO "Article" ("id", "author.id")
-      VALUES (${articleId}, ${userId})
-    `
-    await database.sql`
-      INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
-      VALUES (${userId}, ${campaignId}, 'GM', 'dice')
-    `
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'SystemUser', {
-      fields: ['id', 'campaigns', 'campaigns.role', 'articles'],
-      where: { id: userId },
-    })).toEqual([{
-      articles: {
-        $matched: 1,
-        $total: 1,
-        items: [{ entity: 'Article', id: articleId, name: 'Article One' }],
-      },
-      campaigns: {
-        $matched: 1,
-        $total: 1,
-        items: [{
-          entity: 'Campaign',
-          id: campaignId,
-          name: 'Example Campaign',
-          role: 'GM',
-        }],
-      },
-      id: userId,
-    }])
-  })
+    isolatedTest('inherits relationship and inverse navigations on MTI descendants', async database => {
 
-  isolatedTest('projects nested collection paths and relationship properties', async database => {
+      const userId = '00000000-0000-4000-8000-000000000001'
+      const campaignId = '00000000-0000-4000-8000-000000000002'
+      const articleId = '00000000-0000-4000-8000-000000000003'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${userId}, 'Ada', 'SystemUser'),
+          (${campaignId}, 'Example Campaign', 'Campaign'),
+          (${articleId}, 'Article One', 'Article')
+      `
+      await database.sql`
+        INSERT INTO "User" ("id")
+        VALUES (${userId})
+      `
+      await database.sql`
+        INSERT INTO "SystemUser" ("id", "permissions")
+        VALUES (${userId}, 'admin')
+      `
+      await database.sql`
+        INSERT INTO "Campaign" ("id")
+        VALUES (${campaignId})
+      `
+      await database.sql`
+        INSERT INTO "Article" ("id", "author.id")
+        VALUES (${articleId}, ${userId})
+      `
+      await database.sql`
+        INSERT INTO "Membership" ("user.id", "campaign.id", "role", "favorites")
+        VALUES (${userId}, ${campaignId}, 'GM', 'dice')
+      `
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'SystemUser', {
+        fields: ['id', 'campaigns', 'campaigns.role', 'articles'],
+        where: { id: userId },
+      })).toEqual([{
+        articles: {
+          $matched: 1,
+          $total: 1,
+          items: [{ entity: 'Article', id: articleId, name: 'Article One' }],
+        },
+        campaigns: {
+          $matched: 1,
+          $total: 1,
+          items: [{
+            entity: 'Campaign',
+            id: campaignId,
+            name: 'Example Campaign',
+            role: 'GM',
+          }],
+        },
+        id: userId,
+      }])
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1188,58 +1205,60 @@ describe('Server database lifecycle', () => {
         },
       ],
     }))
-    await database.use(entities)
-    const user = '00000000-0000-4000-8000-000000000101'
-    const pet = '00000000-0000-4000-8000-000000000102'
-    const toy = '00000000-0000-4000-8000-000000000103'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${user}, 'Ada', 'User'),
-        (${pet}, 'Rex', 'Pet'),
-        (${toy}, 'Ball', 'Toy')
-    `
-    await database.sql`
-      INSERT INTO "User" ("id")
-      VALUES (${user})
-    `
-    await database.sql`
-      INSERT INTO "Pet" ("id", "owner.id", "label")
-      VALUES (${pet}, ${user}, 'Dog')
-    `
-    await database.sql`
-      INSERT INTO "Toy" ("id", "pet.id", "label")
-      VALUES (${toy}, ${pet}, 'Red')
-    `
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
-      fields: ['id', 'pets', 'pets.label', 'pets.toys', 'pets.toys.label'],
-      where: { id: user },
-    })).toEqual([{
-      id: user,
-      pets: {
-        $matched: 1,
-        $total: 1,
-        items: [{
-          entity: 'Pet',
-          id: pet,
-          label: 'Dog',
-          name: 'Rex',
-          toys: {
-            $matched: 1,
-            $total: 1,
-            items: [{
-              entity: 'Toy',
-              id: toy,
-              label: 'Red',
-              name: 'Ball',
-            }],
-          },
-        }],
-      },
-    }])
-  })
+    isolatedTest('projects nested collection paths and relationship properties', async database => {
 
-  isolatedTest('caps projected collections, reports totals and applies collection filters', async database => {
+      const user = '00000000-0000-4000-8000-000000000101'
+      const pet = '00000000-0000-4000-8000-000000000102'
+      const toy = '00000000-0000-4000-8000-000000000103'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${user}, 'Ada', 'User'),
+          (${pet}, 'Rex', 'Pet'),
+          (${toy}, 'Ball', 'Toy')
+      `
+      await database.sql`
+        INSERT INTO "User" ("id")
+        VALUES (${user})
+      `
+      await database.sql`
+        INSERT INTO "Pet" ("id", "owner.id", "label")
+        VALUES (${pet}, ${user}, 'Dog')
+      `
+      await database.sql`
+        INSERT INTO "Toy" ("id", "pet.id", "label")
+        VALUES (${toy}, ${pet}, 'Red')
+      `
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'User', {
+        fields: ['id', 'pets', 'pets.label', 'pets.toys', 'pets.toys.label'],
+        where: { id: user },
+      })).toEqual([{
+        id: user,
+        pets: {
+          $matched: 1,
+          $total: 1,
+          items: [{
+            entity: 'Pet',
+            id: pet,
+            label: 'Dog',
+            name: 'Rex',
+            toys: {
+              $matched: 1,
+              $total: 1,
+              items: [{
+                entity: 'Toy',
+                id: toy,
+                label: 'Red',
+                name: 'Ball',
+              }],
+            },
+          }],
+        },
+      }])
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         { fields: [{ field: 'id', format: 'UUID' }], name: 'User' },
@@ -1254,84 +1273,86 @@ describe('Server database lifecycle', () => {
         name: 'Membership',
       }],
     }))
-    await database.use(entities)
-    const campaign = '00000000-0000-4000-8000-000000000201'
-    const users = [
-      ['00000000-0000-4000-8000-000000000202', 'Ada'],
-      ['00000000-0000-4000-8000-000000000203', 'Bob'],
-      ['00000000-0000-4000-8000-000000000204', 'Cara'],
-      ['00000000-0000-4000-8000-000000000205', 'Dan'],
-      ['00000000-0000-4000-8000-000000000206', 'Eve'],
-    ] as const
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES (${campaign}, 'Campaign', 'Campaign')
-    `
-    await database.sql`
-      INSERT INTO "Campaign" ("id")
-      VALUES (${campaign})
-    `
-    for (const [id, name] of users) {
+    isolatedTest('caps projected collections, reports totals and applies collection filters', async database => {
+
+      const campaign = '00000000-0000-4000-8000-000000000201'
+      const users = [
+        ['00000000-0000-4000-8000-000000000202', 'Ada'],
+        ['00000000-0000-4000-8000-000000000203', 'Bob'],
+        ['00000000-0000-4000-8000-000000000204', 'Cara'],
+        ['00000000-0000-4000-8000-000000000205', 'Dan'],
+        ['00000000-0000-4000-8000-000000000206', 'Eve'],
+      ] as const
       await database.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${id}, ${name}, 'User')
+        VALUES (${campaign}, 'Campaign', 'Campaign')
       `
       await database.sql`
-        INSERT INTO "User" ("id")
-        VALUES (${id})
+        INSERT INTO "Campaign" ("id")
+        VALUES (${campaign})
       `
-      await database.sql`
-        INSERT INTO "Membership" ("user.id", "campaign.id", "role")
-        VALUES (${id}, ${campaign}, 'Player')
-      `
-    }
+      for (const [id, name] of users) {
+        await database.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${id}, ${name}, 'User')
+        `
+        await database.sql`
+          INSERT INTO "User" ("id")
+          VALUES (${id})
+        `
+        await database.sql`
+          INSERT INTO "Membership" ("user.id", "campaign.id", "role")
+          VALUES (${id}, ${campaign}, 'Player')
+        `
+      }
 
-    const query = (fields: string[]) => queryEntity<{
-      id: string,
-      members: { $matched: number, $total: number, items: { name: string }[] },
-    }>(database.sql, entities, 'Campaign', { fields, where: { id: campaign } })
+      const query = (fields: string[]) => queryEntity<{
+        id: string,
+        members: { $matched: number, $total: number, items: { name: string }[] },
+      }>(database.sql, entities, 'Campaign', { fields, where: { id: campaign } })
 
-    const defaults = await query(['id', 'members', 'members.name'])
-    expect(defaults[0]?.members.items).toHaveLength(3)
-    expect(defaults[0]?.members.$total).toBe(5)
+      const defaults = await query(['id', 'members', 'members.name'])
+      expect(defaults[0]?.members.items).toHaveLength(3)
+      expect(defaults[0]?.members.$total).toBe(5)
 
-    const expanded = await query(['id', 'members{$limit:null}', 'members.name'])
-    expect(expanded[0]?.members.items).toHaveLength(5)
-    expect(expanded[0]?.members.$total).toBe(5)
+      const expanded = await query(['id', 'members{$limit:null}', 'members.name'])
+      expect(expanded[0]?.members.items).toHaveLength(5)
+      expect(expanded[0]?.members.$total).toBe(5)
 
-    const capped = await query(['id', 'members{$limit:2}', 'members.name'])
-    expect(capped[0]?.members.items).toHaveLength(2)
-    expect(capped[0]?.members.$total).toBe(5)
+      const capped = await query(['id', 'members{$limit:2}', 'members.name'])
+      expect(capped[0]?.members.items).toHaveLength(2)
+      expect(capped[0]?.members.$total).toBe(5)
 
-    const filtered = await query([
-      'id',
-      "members[name != 'Ada']",
-      'members.name',
-    ])
-    expect(filtered[0]?.members.items).toHaveLength(3)
-    expect(filtered[0]?.members.$matched).toBe(4)
-    expect(filtered[0]?.members.$total).toBe(5)
-    expect(filtered[0]?.members.items.map(member => member.name)).not.toContain('Ada')
+      const filtered = await query([
+        'id',
+        "members[name != 'Ada']",
+        'members.name',
+      ])
+      expect(filtered[0]?.members.items).toHaveLength(3)
+      expect(filtered[0]?.members.$matched).toBe(4)
+      expect(filtered[0]?.members.$total).toBe(5)
+      expect(filtered[0]?.members.items.map(member => member.name)).not.toContain('Ada')
 
-    const filteredExpanded = await query([
-      'id',
-      "members[name != 'Ada']{$limit:null}",
-      'members.name',
-    ])
-    expect(filteredExpanded[0]?.members.items).toHaveLength(4)
-    expect(filteredExpanded[0]?.members.$matched).toBe(4)
-    expect(filteredExpanded[0]?.members.$total).toBe(5)
+      const filteredExpanded = await query([
+        'id',
+        "members[name != 'Ada']{$limit:null}",
+        'members.name',
+      ])
+      expect(filteredExpanded[0]?.members.items).toHaveLength(4)
+      expect(filteredExpanded[0]?.members.$matched).toBe(4)
+      expect(filteredExpanded[0]?.members.$total).toBe(5)
 
-    const paged = await query([
-      'id',
-      'members{$limit:2,$offset:1,$orderBy:-name}',
-      'members.name',
-    ])
-    expect(paged[0]?.members.items.map(member => member.name)).toEqual(['Dan', 'Cara'])
-    expect(paged[0]?.members.$total).toBe(5)
-  })
+      const paged = await query([
+        'id',
+        'members{$limit:2,$offset:1,$orderBy:-name}',
+        'members.name',
+      ])
+      expect(paged[0]?.members.items.map(member => member.name)).toEqual(['Dan', 'Cara'])
+      expect(paged[0]?.members.$total).toBe(5)
+    }, undefined, { entities })
+  }
 
-  isolatedTest('enforces the complete collection projection contract', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1353,173 +1374,174 @@ describe('Server database lifecycle', () => {
         name: 'Membership',
       }],
     }))
-    await database.use(entities)
+    isolatedTest('enforces the complete collection projection contract', async database => {
 
-    expect(() => compileEntityQuery(entities, 'Campaign', {
-      fields: ['id', 'members{$limit:1,$limit:2}'],
-    })).toThrow('repeated')
-    expect(() => compileEntityQuery(entities, 'Campaign', {
-      fields: ['id', 'members{$offset:1,$offset:2}'],
-    })).toThrow('repeated')
-    expect(() => compileEntityQuery(entities, 'Campaign', {
-      fields: ['id', 'members{$orderBy:name,$orderBy:-name}'],
-    })).toThrow('repeated')
+      expect(() => compileEntityQuery(entities, 'Campaign', {
+        fields: ['id', 'members{$limit:1,$limit:2}'],
+      })).toThrow('repeated')
+      expect(() => compileEntityQuery(entities, 'Campaign', {
+        fields: ['id', 'members{$offset:1,$offset:2}'],
+      })).toThrow('repeated')
+      expect(() => compileEntityQuery(entities, 'Campaign', {
+        fields: ['id', 'members{$orderBy:name,$orderBy:-name}'],
+      })).toThrow('repeated')
 
-    const idFor = (index: number): string => (
-      `00000000-0000-4000-8000-${String(1000 + index).padStart(12, '0')}`
-    )
-    const campaign = '00000000-0000-4000-8000-000000000901'
-    const tiedCampaign = '00000000-0000-4000-8000-000000000902'
-    const emptyCampaign = '00000000-0000-4000-8000-000000000903'
-    const members = Array.from({ length: 30 }, (_, index) => ({
-      active: index < 12,
-      id: idFor(index),
-      name: `M${String(index).padStart(2, '0')}`,
-      role: index < 12 ? 'GM' : 'Player',
-    }))
-    const tied = Array.from({ length: 5 }, (_, index) => ({
-      id: `00000000-0000-4000-8000-${String(2000 + index).padStart(12, '0')}`,
-      name: 'Tie',
-      role: 'Player',
-    }))
-    for (const [id, name] of [
-      [campaign, 'Contract Campaign'],
-      [tiedCampaign, 'Tied Campaign'],
-      [emptyCampaign, 'Empty Campaign'],
-    ] as const) {
-      await database.sql`
-        INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${id}, ${name}, 'Campaign')
-      `
-      await database.sql`
-        INSERT INTO "Campaign" ("id")
-        VALUES (${id})
-      `
-    }
-    for (const member of members) {
-      await database.sql`
-        INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${member.id}, ${member.name}, 'User')
-      `
-      await database.sql`
-        INSERT INTO "User" ("id", "active")
-        VALUES (${member.id}, ${member.active})
-      `
-      await database.sql`
-        INSERT INTO "Membership" ("user.id", "campaign.id", "role")
-        VALUES (${member.id}, ${campaign}, ${member.role})
-      `
-    }
-    for (const member of tied) {
-      await database.sql`
-        INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${member.id}, ${member.name}, 'User')
-      `
-      await database.sql`
-        INSERT INTO "User" ("id", "active")
-        VALUES (${member.id}, TRUE)
-      `
-      await database.sql`
-        INSERT INTO "Membership" ("user.id", "campaign.id", "role")
-        VALUES (${member.id}, ${tiedCampaign}, ${member.role})
-      `
-    }
+      const idFor = (index: number): string => (
+        `00000000-0000-4000-8000-${String(1000 + index).padStart(12, '0')}`
+      )
+      const campaign = '00000000-0000-4000-8000-000000000901'
+      const tiedCampaign = '00000000-0000-4000-8000-000000000902'
+      const emptyCampaign = '00000000-0000-4000-8000-000000000903'
+      const members = Array.from({ length: 30 }, (_, index) => ({
+        active: index < 12,
+        id: idFor(index),
+        name: `M${String(index).padStart(2, '0')}`,
+        role: index < 12 ? 'GM' : 'Player',
+      }))
+      const tied = Array.from({ length: 5 }, (_, index) => ({
+        id: `00000000-0000-4000-8000-${String(2000 + index).padStart(12, '0')}`,
+        name: 'Tie',
+        role: 'Player',
+      }))
+      for (const [id, name] of [
+        [campaign, 'Contract Campaign'],
+        [tiedCampaign, 'Tied Campaign'],
+        [emptyCampaign, 'Empty Campaign'],
+      ] as const) {
+        await database.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${id}, ${name}, 'Campaign')
+        `
+        await database.sql`
+          INSERT INTO "Campaign" ("id")
+          VALUES (${id})
+        `
+      }
+      for (const member of members) {
+        await database.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${member.id}, ${member.name}, 'User')
+        `
+        await database.sql`
+          INSERT INTO "User" ("id", "active")
+          VALUES (${member.id}, ${member.active})
+        `
+        await database.sql`
+          INSERT INTO "Membership" ("user.id", "campaign.id", "role")
+          VALUES (${member.id}, ${campaign}, ${member.role})
+        `
+      }
+      for (const member of tied) {
+        await database.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${member.id}, ${member.name}, 'User')
+        `
+        await database.sql`
+          INSERT INTO "User" ("id", "active")
+          VALUES (${member.id}, TRUE)
+        `
+        await database.sql`
+          INSERT INTO "Membership" ("user.id", "campaign.id", "role")
+          VALUES (${member.id}, ${tiedCampaign}, ${member.role})
+        `
+      }
 
-    await database.sql`
-      UPDATE "User"
-      SET "partner.id" = ${members[1]?.id}
-      WHERE "id" = ${members[0]?.id}
-    `
-    await database.sql`
-      UPDATE "User"
-      SET "partner.id" = ${members[20]?.id}
-      WHERE "id" = ${members[2]?.id}
-    `
+      await database.sql`
+        UPDATE "User"
+        SET "partner.id" = ${members[1]?.id}
+        WHERE "id" = ${members[0]?.id}
+      `
+      await database.sql`
+        UPDATE "User"
+        SET "partner.id" = ${members[20]?.id}
+        WHERE "id" = ${members[2]?.id}
+      `
 
-    interface Member { id: string, name: string, role: string }
-    interface Envelope { $matched: number, $total: number, items: Member[] }
-    const query = (campaignId: string, fields: string[]) => queryEntity<{
-      id: string,
-      members: Envelope,
-    }>(database.sql, entities, 'Campaign', { fields, where: { id: campaignId } })
+      interface Member { id: string, name: string, role: string }
+      interface Envelope { $matched: number, $total: number, items: Member[] }
+      const query = (campaignId: string, fields: string[]) => queryEntity<{
+        id: string,
+        members: Envelope,
+      }>(database.sql, entities, 'Campaign', { fields, where: { id: campaignId } })
 
-    const flattened = await query(campaign, [
-      'id',
-      "members[role = 'GM']{$limit:null}",
-      'members.name',
-      'members.role',
-    ])
-    expect(flattened[0]?.members.$matched).toBe(12)
-    expect(flattened[0]?.members.$total).toBe(30)
-    expect(flattened[0]?.members.items).toHaveLength(12)
-    expect(flattened[0]?.members.items.every(member => member.role === 'GM')).toBe(true)
-
-    const descending = await query(campaign, [
-      'id',
-      'members{$orderBy:-name,$limit:null}',
-      'members.name',
-    ])
-    expect(descending[0]?.members.items.map(member => member.name)).toEqual(
-      Array.from({ length: 30 }, (_, index) => `M${String(29 - index).padStart(2, '0')}`),
-    )
-
-    const pages = await Promise.all([0, 2, 4].map(async offset => (
-      await query(tiedCampaign, [
+      const flattened = await query(campaign, [
         'id',
-        `members{$orderBy:name,$limit:2,$offset:${offset}}`,
+        "members[role = 'GM']{$limit:null}",
+        'members.name',
+        'members.role',
+      ])
+      expect(flattened[0]?.members.$matched).toBe(12)
+      expect(flattened[0]?.members.$total).toBe(30)
+      expect(flattened[0]?.members.items).toHaveLength(12)
+      expect(flattened[0]?.members.items.every(member => member.role === 'GM')).toBe(true)
+
+      const descending = await query(campaign, [
+        'id',
+        'members{$orderBy:-name,$limit:null}',
         'members.name',
       ])
-    )))
-    const paged = pages.flatMap(page => page[0]?.members.items ?? [])
-    expect(paged).toHaveLength(5)
-    expect(new Set(paged.map(member => member.id)).size).toBe(5)
-    expect(paged.map(member => member.id)).toEqual([...tied.map(member => member.id)].sort())
+      expect(descending[0]?.members.items.map(member => member.name)).toEqual(
+        Array.from({ length: 30 }, (_, index) => `M${String(29 - index).padStart(2, '0')}`),
+      )
 
-    const filtered = await query(campaign, [
-      'id',
-      'members[active = true]{$orderBy:name,$offset:5,$limit:4}',
-      'members.name',
-    ])
-    expect(filtered[0]?.members.$matched).toBe(12)
-    expect(filtered[0]?.members.$total).toBe(30)
-    expect(filtered[0]?.members.items.map(member => member.name)).toEqual([
-      'M05',
-      'M06',
-      'M07',
-      'M08',
-    ])
+      const pages = await Promise.all([0, 2, 4].map(async offset => (
+        await query(tiedCampaign, [
+          'id',
+          `members{$orderBy:name,$limit:2,$offset:${offset}}`,
+          'members.name',
+        ])
+      )))
+      const paged = pages.flatMap(page => page[0]?.members.items ?? [])
+      expect(paged).toHaveLength(5)
+      expect(new Set(paged.map(member => member.id)).size).toBe(5)
+      expect(paged.map(member => member.id)).toEqual([...tied.map(member => member.id)].sort())
 
-    const roots = (where: string, fields: string[] = ['id']) => queryEntity<{ id: string }>(
-      database.sql,
-      entities,
-      'Campaign',
-      { fields, orderBy: 'id', where },
-    )
-    expect(await roots('members.$total >= 30')).toEqual([{ id: campaign }])
-    expect(await roots('members.$total = 0')).toEqual([{ id: emptyCampaign }])
-    expect(await roots("members[role = 'GM'].$matched = 12")).toEqual([{ id: campaign }])
-    expect(await roots("members[role = 'GM'].$total = 30")).toEqual([{ id: campaign }])
-    expect(await roots("members[role = 'GM'].$matched = 0")).toEqual([
-      { id: tiedCampaign },
-      { id: emptyCampaign },
-    ])
-    expect(await roots("members[role = 'GM'].$total = 0")).toEqual([{ id: emptyCampaign }])
-    expect((await roots('members.$matched = members.$total', [
-      'id',
-      'members{$limit:1}',
-      'members.name',
-    ])).map(row => row.id)).toEqual([campaign, tiedCampaign, emptyCampaign])
-    expect((await roots('members.$matched = members.$total')).map(row => row.id))
-      .toEqual([campaign, tiedCampaign, emptyCampaign])
-    expect(await roots('members[partner.active = true].$matched = 1'))
-      .toEqual([{ id: campaign }])
-    expect(await roots('members[partner.active = true].$matched = 0')).toEqual([
-      { id: tiedCampaign },
-      { id: emptyCampaign },
-    ])
-  })
+      const filtered = await query(campaign, [
+        'id',
+        'members[active = true]{$orderBy:name,$offset:5,$limit:4}',
+        'members.name',
+      ])
+      expect(filtered[0]?.members.$matched).toBe(12)
+      expect(filtered[0]?.members.$total).toBe(30)
+      expect(filtered[0]?.members.items.map(member => member.name)).toEqual([
+        'M05',
+        'M06',
+        'M07',
+        'M08',
+      ])
 
-  isolatedTest('does not project collection ordering fields unless requested', async database => {
+      const roots = (where: string, fields: string[] = ['id']) => queryEntity<{ id: string }>(
+        database.sql,
+        entities,
+        'Campaign',
+        { fields, orderBy: 'id', where },
+      )
+      expect(await roots('members.$total >= 30')).toEqual([{ id: campaign }])
+      expect(await roots('members.$total = 0')).toEqual([{ id: emptyCampaign }])
+      expect(await roots("members[role = 'GM'].$matched = 12")).toEqual([{ id: campaign }])
+      expect(await roots("members[role = 'GM'].$total = 30")).toEqual([{ id: campaign }])
+      expect(await roots("members[role = 'GM'].$matched = 0")).toEqual([
+        { id: tiedCampaign },
+        { id: emptyCampaign },
+      ])
+      expect(await roots("members[role = 'GM'].$total = 0")).toEqual([{ id: emptyCampaign }])
+      expect((await roots('members.$matched = members.$total', [
+        'id',
+        'members{$limit:1}',
+        'members.name',
+      ])).map(row => row.id)).toEqual([campaign, tiedCampaign, emptyCampaign])
+      expect((await roots('members.$matched = members.$total')).map(row => row.id))
+        .toEqual([campaign, tiedCampaign, emptyCampaign])
+      expect(await roots('members[partner.active = true].$matched = 1'))
+        .toEqual([{ id: campaign }])
+      expect(await roots('members[partner.active = true].$matched = 0')).toEqual([
+        { id: tiedCampaign },
+        { id: emptyCampaign },
+      ])
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1540,81 +1562,83 @@ describe('Server database lifecycle', () => {
         name: 'Membership',
       }],
     }))
-    await database.use(entities)
-    const campaign = '00000000-0000-4000-8000-000000000a01'
-    const members = [
-      ['00000000-0000-4000-8000-000000000a11', 'c@example.com'],
-      ['00000000-0000-4000-8000-000000000a12', 'a@example.com'],
-      ['00000000-0000-4000-8000-000000000a13', 'e@example.com'],
-      ['00000000-0000-4000-8000-000000000a14', 'b@example.com'],
-      ['00000000-0000-4000-8000-000000000a15', 'd@example.com'],
-    ] as const
-    const expected = [...members].sort((left, right) => left[1].localeCompare(right[1]))
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES (${campaign}, 'Ordering Campaign', 'Campaign')
-    `
-    await database.sql`
-      INSERT INTO "Campaign" ("id")
-      VALUES (${campaign})
-    `
-    for (const [id, email] of members) {
+    isolatedTest('does not project collection ordering fields unless requested', async database => {
+
+      const campaign = '00000000-0000-4000-8000-000000000a01'
+      const members = [
+        ['00000000-0000-4000-8000-000000000a11', 'c@example.com'],
+        ['00000000-0000-4000-8000-000000000a12', 'a@example.com'],
+        ['00000000-0000-4000-8000-000000000a13', 'e@example.com'],
+        ['00000000-0000-4000-8000-000000000a14', 'b@example.com'],
+        ['00000000-0000-4000-8000-000000000a15', 'd@example.com'],
+      ] as const
+      const expected = [...members].sort((left, right) => left[1].localeCompare(right[1]))
       await database.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${id}, ${email}, 'User')
+        VALUES (${campaign}, 'Ordering Campaign', 'Campaign')
       `
       await database.sql`
-        INSERT INTO "User" ("id", "email")
-        VALUES (${id}, ${email})
+        INSERT INTO "Campaign" ("id")
+        VALUES (${campaign})
       `
-      await database.sql`
-        INSERT INTO "Membership" ("user.id", "campaign.id", "role")
-        VALUES (${id}, ${campaign}, 'GM')
-      `
-    }
+      for (const [id, email] of members) {
+        await database.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${id}, ${email}, 'User')
+        `
+        await database.sql`
+          INSERT INTO "User" ("id", "email")
+          VALUES (${id}, ${email})
+        `
+        await database.sql`
+          INSERT INTO "Membership" ("user.id", "campaign.id", "role")
+          VALUES (${id}, ${campaign}, 'GM')
+        `
+      }
 
-    interface Item { email?: string, id: string, role: string }
-    interface Envelope { $matched: number, $total: number, items: Item[] }
-    const query = (fields: string[]) => queryEntity<{
-      id: string,
-      members: Envelope,
-    }>(database.sql, entities, 'Campaign', { fields, where: { id: campaign } })
+      interface Item { email?: string, id: string, role: string }
+      interface Envelope { $matched: number, $total: number, items: Item[] }
+      const query = (fields: string[]) => queryEntity<{
+        id: string,
+        members: Envelope,
+      }>(database.sql, entities, 'Campaign', { fields, where: { id: campaign } })
 
-    const hidden = await query(['id', 'members{$orderBy:email,$limit:null}', 'members.role'])
-    expect(hidden[0]?.members.items.map(item => item.id)).toEqual(expected.map(([id]) => id))
-    expect(hidden[0]?.members.items.every(item => !('email' in item))).toBe(true)
-    expect(hidden[0]?.members.items.every(item => item.role === 'GM')).toBe(true)
+      const hidden = await query(['id', 'members{$orderBy:email,$limit:null}', 'members.role'])
+      expect(hidden[0]?.members.items.map(item => item.id)).toEqual(expected.map(([id]) => id))
+      expect(hidden[0]?.members.items.every(item => !('email' in item))).toBe(true)
+      expect(hidden[0]?.members.items.every(item => item.role === 'GM')).toBe(true)
 
-    const projected = await query([
-      'id',
-      'members{$orderBy:email,$limit:null}',
-      'members.email',
-      'members.role',
-    ])
-    expect(projected[0]?.members.items.map(item => item.email)).toEqual(expected.map(([, email]) => email))
-    expect(projected[0]?.members.items.map(item => item.id)).toEqual(expected.map(([id]) => id))
-
-    const pages = async (includeEmail: boolean): Promise<Item[]> => {
-      const fields = [
-        'members{$orderBy:email,$limit:2,$offset:0}',
+      const projected = await query([
+        'id',
+        'members{$orderBy:email,$limit:null}',
+        'members.email',
         'members.role',
-        ...(includeEmail ? ['members.email'] : []),
-      ]
-      const offsets = [0, 2, 4]
-      const results = await Promise.all(offsets.map(async offset => (
-        await query(fields.map(field => field.replace('$offset:0', `$offset:${offset}`)))
-      )))
-      return results.flatMap(result => result[0]?.members.items ?? [])
-    }
-    for (const includeEmail of [false, true]) {
-      const paged = await pages(includeEmail)
-      expect(paged.map(item => item.id)).toEqual(expected.map(([id]) => id))
-      expect(new Set(paged.map(item => item.id)).size).toBe(members.length)
-      expect(paged.every(item => 'email' in item === includeEmail)).toBe(true)
-    }
-  })
+      ])
+      expect(projected[0]?.members.items.map(item => item.email)).toEqual(expected.map(([, email]) => email))
+      expect(projected[0]?.members.items.map(item => item.id)).toEqual(expected.map(([id]) => id))
 
-  freshIsolatedTest('supports reciprocal One and Many navigation with unique ownership', async database => {
+      const pages = async (includeEmail: boolean): Promise<Item[]> => {
+        const fields = [
+          'members{$orderBy:email,$limit:2,$offset:0}',
+          'members.role',
+          ...(includeEmail ? ['members.email'] : []),
+        ]
+        const offsets = [0, 2, 4]
+        const results = await Promise.all(offsets.map(async offset => (
+          await query(fields.map(field => field.replace('$offset:0', `$offset:${offset}`)))
+        )))
+        return results.flatMap(result => result[0]?.members.items ?? [])
+      }
+      for (const includeEmail of [false, true]) {
+        const paged = await pages(includeEmail)
+        expect(paged.map(item => item.id)).toEqual(expected.map(([id]) => id))
+        expect(new Set(paged.map(item => item.id)).size).toBe(members.length)
+        expect(paged.every(item => 'email' in item === includeEmail)).toBe(true)
+      }
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1647,138 +1671,140 @@ describe('Server database lifecycle', () => {
         },
       ],
     }))
-    await database.use(entities)
-    await installSchema(database.sql, entities)
-    await installSchema(database.sql, entities)
+    freshIsolatedTest('supports reciprocal One and Many navigation with unique ownership', async database => {
 
-    expect(await database.sql<{ indexName: string, isUnique: boolean }[]>`
-      SELECT indexname AS "indexName", indisunique AS "isUnique"
-      FROM pg_indexes
-      JOIN pg_class
-        ON pg_class.relname = indexname
-        AND pg_class.relnamespace = current_schema()::regnamespace
-      JOIN pg_index ON pg_index.indexrelid = pg_class.oid
-      WHERE schemaname = current_schema() AND tablename = 'Pet' AND indexname LIKE 'Pet_%_fk_idx'
-      ORDER BY indexname
-    `).toEqual([
-      { indexName: 'Pet_guardian_fk_idx', isUnique: true },
-      { indexName: 'Pet_owner_fk_idx', isUnique: false },
-    ])
-    await database.sql`
-      DROP INDEX "Pet_guardian_fk_idx"
-    `
-    await database.sql`
-      CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("id")
-    `
-    await expect(installSchema(database.sql, entities))
-      .rejects.toThrow('index definition changed: Pet.Pet_guardian_fk_idx')
-    await database.sql`
-      DROP INDEX "Pet_guardian_fk_idx"
-    `
-    await database.sql`
-      CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id") WHERE FALSE
-    `
-    await expect(installSchema(database.sql, entities))
-      .rejects.toThrow('Migration plan has blocking drift')
-    await database.sql`
-      DROP INDEX "Pet_guardian_fk_idx"
-    `
-    await database.sql`
-      CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id", LOWER("id"))
-    `
-    await expect(installSchema(database.sql, entities))
-      .rejects.toThrow('Migration plan has blocking drift')
-    await database.sql`
-      DROP INDEX "Pet_guardian_fk_idx"
-    `
-    await database.sql`
-      CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id") NULLS NOT DISTINCT
-    `
-    await expect(installSchema(database.sql, entities))
-      .rejects.toThrow('Migration plan has blocking drift')
-    await database.sql`
-      DROP INDEX "Pet_guardian_fk_idx"
-    `
-    await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities)
 
-    const personOne = '00000000-0000-4000-8000-000000000001'
-    const personTwo = '00000000-0000-4000-8000-000000000002'
-    const personThree = '00000000-0000-4000-8000-000000000003'
-    const petOne = '00000000-0000-4000-8000-000000000011'
-    const petTwo = '00000000-0000-4000-8000-000000000012'
-    const petThree = '00000000-0000-4000-8000-000000000013'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${personOne}, 'Ada', 'Person'),
-        (${personTwo}, 'Grace', 'Person'),
-        (${personThree}, 'Linus', 'Person'),
-        (${petOne}, 'Pet One', 'Pet'),
-        (${petTwo}, 'Pet Two', 'Pet'),
-        (${petThree}, 'Pet Three', 'Pet')
-    `
-    await database.sql`
-      INSERT INTO "Person" ("id")
-      VALUES (${personOne}), (${personTwo}), (${personThree})
-    `
-    await database.sql`
-      INSERT INTO "Pet" ("id", "owner.id", "guardian.id")
-      VALUES
-        (${petOne}, ${personOne}, ${personOne}),
-        (${petTwo}, ${personOne}, ${null}),
-        (${petThree}, ${personTwo}, ${personTwo})
-    `
-    expect(await database.tx(async tx => {
-      await tx.sql`
+      expect(await database.sql<{ indexName: string, isUnique: boolean }[]>`
+        SELECT indexname AS "indexName", indisunique AS "isUnique"
+        FROM pg_indexes
+        JOIN pg_class
+          ON pg_class.relname = indexname
+          AND pg_class.relnamespace = current_schema()::regnamespace
+        JOIN pg_index ON pg_index.indexrelid = pg_class.oid
+        WHERE schemaname = current_schema() AND tablename = 'Pet' AND indexname LIKE 'Pet_%_fk_idx'
+        ORDER BY indexname
+      `).toEqual([
+        { indexName: 'Pet_guardian_fk_idx', isUnique: true },
+        { indexName: 'Pet_owner_fk_idx', isUnique: false },
+      ])
+      await database.sql`
+        DROP INDEX "Pet_guardian_fk_idx"
+      `
+      await database.sql`
+        CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("id")
+      `
+      await expect(installSchema(database.sql, entities))
+        .rejects.toThrow('index definition changed: Pet.Pet_guardian_fk_idx')
+      await database.sql`
+        DROP INDEX "Pet_guardian_fk_idx"
+      `
+      await database.sql`
+        CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id") WHERE FALSE
+      `
+      await expect(installSchema(database.sql, entities))
+        .rejects.toThrow('Migration plan has blocking drift')
+      await database.sql`
+        DROP INDEX "Pet_guardian_fk_idx"
+      `
+      await database.sql`
+        CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id", LOWER("id"))
+      `
+      await expect(installSchema(database.sql, entities))
+        .rejects.toThrow('Migration plan has blocking drift')
+      await database.sql`
+        DROP INDEX "Pet_guardian_fk_idx"
+      `
+      await database.sql`
+        CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id") NULLS NOT DISTINCT
+      `
+      await expect(installSchema(database.sql, entities))
+        .rejects.toThrow('Migration plan has blocking drift')
+      await database.sql`
+        DROP INDEX "Pet_guardian_fk_idx"
+      `
+      await installSchema(database.sql, entities)
+
+      const personOne = '00000000-0000-4000-8000-000000000001'
+      const personTwo = '00000000-0000-4000-8000-000000000002'
+      const personThree = '00000000-0000-4000-8000-000000000003'
+      const petOne = '00000000-0000-4000-8000-000000000011'
+      const petTwo = '00000000-0000-4000-8000-000000000012'
+      const petThree = '00000000-0000-4000-8000-000000000013'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${personOne}, 'Ada', 'Person'),
+          (${personTwo}, 'Grace', 'Person'),
+          (${personThree}, 'Linus', 'Person'),
+          (${petOne}, 'Pet One', 'Pet'),
+          (${petTwo}, 'Pet Two', 'Pet'),
+          (${petThree}, 'Pet Three', 'Pet')
+      `
+      await database.sql`
+        INSERT INTO "Person" ("id")
+        VALUES (${personOne}), (${personTwo}), (${personThree})
+      `
+      await database.sql`
+        INSERT INTO "Pet" ("id", "owner.id", "guardian.id")
+        VALUES
+          (${petOne}, ${personOne}, ${personOne}),
+          (${petTwo}, ${personOne}, ${null}),
+          (${petThree}, ${personTwo}, ${personTwo})
+      `
+      expect(await database.tx(async tx => {
+        await tx.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES (${'00000000-0000-4000-8000-000000000014'}, 'Duplicate', 'Pet')
       `
-      await tx.sql`
+        await tx.sql`
         INSERT INTO "Pet" ("id", "owner.id", "guardian.id")
         VALUES (${'00000000-0000-4000-8000-000000000014'}, ${personOne}, ${personOne})
       `
-    }).catch((error: unknown) => error)).toMatchObject({ errno: '23505' })
+      }).catch((error: unknown) => error)).toMatchObject({ errno: '23505' })
 
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Person', {
-      fields: ['id', 'pet', 'pets{$limit:1}'],
-      orderBy: 'id',
-      where: { id: personOne },
-    })).toEqual([{
-      id: personOne,
-      pet: { entity: 'Pet', id: petOne, name: 'Pet One' },
-      pets: {
-        $matched: 2,
-        $total: 2,
-        items: [{ entity: 'Pet', id: petOne, name: 'Pet One' }],
-      },
-    }])
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Person', {
-      fields: ['id', 'pet'],
-      orderBy: 'id',
-    })).toEqual([
-      { id: personOne, pet: { entity: 'Pet', id: petOne, name: 'Pet One' } },
-      { id: personTwo, pet: { entity: 'Pet', id: petThree, name: 'Pet Three' } },
-      { id: personThree, pet: null },
-    ])
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Pet', {
-      fields: ['id', 'owner.pets{$limit:1}'],
-      where: { id: petOne },
-    })).toEqual([{
-      id: petOne,
-      owner: {
-        entity: 'Person',
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Person', {
+        fields: ['id', 'pet', 'pets{$limit:1}'],
+        orderBy: 'id',
+        where: { id: personOne },
+      })).toEqual([{
         id: personOne,
-        name: 'Ada',
+        pet: { entity: 'Pet', id: petOne, name: 'Pet One' },
         pets: {
           $matched: 2,
           $total: 2,
           items: [{ entity: 'Pet', id: petOne, name: 'Pet One' }],
         },
-      },
-    }])
-  })
+      }])
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Person', {
+        fields: ['id', 'pet'],
+        orderBy: 'id',
+      })).toEqual([
+        { id: personOne, pet: { entity: 'Pet', id: petOne, name: 'Pet One' } },
+        { id: personTwo, pet: { entity: 'Pet', id: petThree, name: 'Pet Three' } },
+        { id: personThree, pet: null },
+      ])
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Pet', {
+        fields: ['id', 'owner.pets{$limit:1}'],
+        where: { id: petOne },
+      })).toEqual([{
+        id: petOne,
+        owner: {
+          entity: 'Person',
+          id: personOne,
+          name: 'Ada',
+          pets: {
+            $matched: 2,
+            $total: 2,
+            items: [{ entity: 'Pet', id: petOne, name: 'Pet One' }],
+          },
+        },
+      }])
+    }, undefined, { entities })
+  }
 
-  isolatedTest('evaluates collection contains, universal, and empty semantics on real edges', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1818,144 +1844,146 @@ describe('Server database lifecycle', () => {
         name: 'Membership',
       }],
     }))
-    await database.use(entities)
-    const ada = '00000000-0000-4000-8000-000000000001'
-    const grace = '00000000-0000-4000-8000-000000000002'
-    const linus = '00000000-0000-4000-8000-000000000003'
-    const dana = '00000000-0000-4000-8000-000000000004'
-    const rex = '00000000-0000-4000-8000-000000000011'
-    const fido = '00000000-0000-4000-8000-000000000012'
-    const rexTwo = '00000000-0000-4000-8000-000000000013'
-    const fidoTwo = '00000000-0000-4000-8000-000000000014'
-    const one = '00000000-0000-4000-8000-000000000021'
-    const two = '00000000-0000-4000-8000-000000000022'
-    const three = '00000000-0000-4000-8000-000000000023'
-    const four = '00000000-0000-4000-8000-000000000024'
-    const five = '00000000-0000-4000-8000-000000000025'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${ada}, 'Ada', 'Person'),
-        (${grace}, 'Grace', 'Person'),
-        (${linus}, 'Linus', 'Person'),
-        (${dana}, 'Dana', 'Person'),
-        (${rex}, 'Rex', 'Pet'),
-        (${fido}, 'Fido', 'Pet'),
-        (${rexTwo}, 'Rex Two', 'Pet'),
-        (${fidoTwo}, 'Fido Two', 'Pet'),
-        (${one}, 'Campaign One', 'Campaign'),
-        (${two}, 'Campaign Two', 'Campaign'),
-        (${three}, 'Campaign Three', 'Campaign'),
-        (${four}, 'Campaign Four', 'Campaign'),
-        (${five}, 'Campaign Five', 'Campaign')
-    `
-    await database.sql`
-      INSERT INTO "Person" ("id", "title")
-      VALUES
-        (${ada}, 'Ada'),
-        (${grace}, 'Grace'),
-        (${linus}, 'Linus'),
-        (${dana}, 'Dana')
-    `
-    await database.sql`
-      INSERT INTO "Pet" ("id", "age", "title", "nickname", "owner.id", "vaccinated", "vet.id")
-      VALUES
-        (${rex}, 3, 'Rex', 'Loud', ${ada}, TRUE, ${grace}),
-        (${fido}, 8, 'Fido', 'Quiet', ${ada}, TRUE, ${null}),
-        (${rexTwo}, 12, 'Rex', 'Special', ${grace}, FALSE, ${grace}),
-        (${fidoTwo}, 5, 'Fido', 'Other', ${dana}, TRUE, ${null})
-    `
-    await database.sql`
-      INSERT INTO "Campaign" ("id")
-      VALUES
-        (${one}),
-        (${two}),
-        (${three}),
-        (${four}),
-        (${five})
-    `
-    await database.sql`
-      INSERT INTO "Membership" ("person.id", "campaign.id", "role")
-      VALUES
-        (${ada}, ${one}, 'GM'),
-        (${grace}, ${one}, 'Player'),
-        (${linus}, ${one}, 'Player'),
-        (${linus}, ${two}, 'GM'),
-        (${grace}, ${three}, 'Player'),
-        (${dana}, ${four}, 'Player')
-    `
+    isolatedTest('evaluates collection contains, universal, and empty semantics on real edges', async database => {
 
-    const ids = async (entity: string, where: string): Promise<unknown[]> => (
-      await queryEntity<{ id: string }>(database.sql, entities, entity, {
-        fields: ['id'],
-        orderBy: 'id',
-        where,
-      })
-    ).map(row => row.id)
+      const ada = '00000000-0000-4000-8000-000000000001'
+      const grace = '00000000-0000-4000-8000-000000000002'
+      const linus = '00000000-0000-4000-8000-000000000003'
+      const dana = '00000000-0000-4000-8000-000000000004'
+      const rex = '00000000-0000-4000-8000-000000000011'
+      const fido = '00000000-0000-4000-8000-000000000012'
+      const rexTwo = '00000000-0000-4000-8000-000000000013'
+      const fidoTwo = '00000000-0000-4000-8000-000000000014'
+      const one = '00000000-0000-4000-8000-000000000021'
+      const two = '00000000-0000-4000-8000-000000000022'
+      const three = '00000000-0000-4000-8000-000000000023'
+      const four = '00000000-0000-4000-8000-000000000024'
+      const five = '00000000-0000-4000-8000-000000000025'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${ada}, 'Ada', 'Person'),
+          (${grace}, 'Grace', 'Person'),
+          (${linus}, 'Linus', 'Person'),
+          (${dana}, 'Dana', 'Person'),
+          (${rex}, 'Rex', 'Pet'),
+          (${fido}, 'Fido', 'Pet'),
+          (${rexTwo}, 'Rex Two', 'Pet'),
+          (${fidoTwo}, 'Fido Two', 'Pet'),
+          (${one}, 'Campaign One', 'Campaign'),
+          (${two}, 'Campaign Two', 'Campaign'),
+          (${three}, 'Campaign Three', 'Campaign'),
+          (${four}, 'Campaign Four', 'Campaign'),
+          (${five}, 'Campaign Five', 'Campaign')
+      `
+      await database.sql`
+        INSERT INTO "Person" ("id", "title")
+        VALUES
+          (${ada}, 'Ada'),
+          (${grace}, 'Grace'),
+          (${linus}, 'Linus'),
+          (${dana}, 'Dana')
+      `
+      await database.sql`
+        INSERT INTO "Pet" ("id", "age", "title", "nickname", "owner.id", "vaccinated", "vet.id")
+        VALUES
+          (${rex}, 3, 'Rex', 'Loud', ${ada}, TRUE, ${grace}),
+          (${fido}, 8, 'Fido', 'Quiet', ${ada}, TRUE, ${null}),
+          (${rexTwo}, 12, 'Rex', 'Special', ${grace}, FALSE, ${grace}),
+          (${fidoTwo}, 5, 'Fido', 'Other', ${dana}, TRUE, ${null})
+      `
+      await database.sql`
+        INSERT INTO "Campaign" ("id")
+        VALUES
+          (${one}),
+          (${two}),
+          (${three}),
+          (${four}),
+          (${five})
+      `
+      await database.sql`
+        INSERT INTO "Membership" ("person.id", "campaign.id", "role")
+        VALUES
+          (${ada}, ${one}, 'GM'),
+          (${grace}, ${one}, 'Player'),
+          (${linus}, ${one}, 'Player'),
+          (${linus}, ${two}, 'GM'),
+          (${grace}, ${three}, 'Player'),
+          (${dana}, ${four}, 'Player')
+      `
 
-    expect(await ids('Person', "pets $contains (title = 'Rex')")).toEqual([ada, grace])
-    expect(await ids('Person', "pets ~= (title = 'Rex')")).toEqual([ada, grace])
-    expect(await ids('Person', "pets !$contains (title = 'Rex')")).toEqual([linus, dana])
-    expect(await ids('Person', "pets $not $contains (title = 'Rex')")).toEqual([linus, dana])
-    expect(await ids('Person', "pets $all (title = 'Rex')")).toEqual([grace, linus])
-    expect(await ids('Person', "pets $all (nickname = 'Special')")).toEqual([grace, linus])
-    expect(await ids('Person', 'pets $empty')).toEqual([linus])
-    expect(await ids('Person', 'pets !$empty')).toEqual([ada, grace, dana])
-    expect(await ids('Person', "pets $contains (owner.title = 'Ada')")).toEqual([ada])
-    expect(await ids('Person', `pets $contains (owner = '${ada}')`)).toEqual([ada])
-    expect(await ids('Person', 'pets $contains (@.age > 10)')).toEqual([grace])
-    expect(await ids('Person', 'pets $contains (age > 10)')).toEqual([grace])
-    expect(await ids('Person', 'pets $contains (@.age >= 5)')).toEqual([ada, grace, dana])
-    expect(await ids('Person', 'pets $all (@.age > 0)')).toEqual([ada, grace, linus, dana])
-    expect(await ids('Person', 'pets $all (@.age > 5)')).toEqual([grace, linus])
-    expect(await ids('Person', 'pets $contains (@.vaccinated = true)')).toEqual([ada, dana])
-    expect(await ids('Person', `pets $contains (@ = '${rex}')`)).toEqual([ada])
-    expect(await ids('Person', `pets $contains (@.id = '${rex}')`)).toEqual([ada])
-    expect(await ids('Person', "pets $contains (title = 'Rex' $or title = 'Fido')"))
-      .toEqual([ada, grace, dana])
-    expect(await ids('Person', 'pets $contains (vet = null)')).toEqual([ada, dana])
-    expect(await ids('Person', "pets $all (vet.title = 'Grace')")).toEqual([grace, linus])
-    expect(await ids('Person', "pets $all (vet.title > 'A')")).toEqual([grace, linus])
-    expect(await ids('Person', "pets $contains ($not (vet.title > 'A'))")).toEqual([ada, dana])
+      const ids = async (entity: string, where: string): Promise<unknown[]> => (
+        await queryEntity<{ id: string }>(database.sql, entities, entity, {
+          fields: ['id'],
+          orderBy: 'id',
+          where,
+        })
+      ).map(row => row.id)
 
-    expect(await ids('Person', "pets $contains [(title = 'Rex'), (nickname = 'Quiet')]"))
-      .toEqual([ada])
-    expect(await ids('Person', "pets $contains (title = 'Rex' $and nickname = 'Quiet')"))
-      .toEqual([])
-    expect(await ids('Person', "pets $contains (title = 'Rex' $and nickname = 'Special')"))
-      .toEqual([grace])
+      expect(await ids('Person', "pets $contains (title = 'Rex')")).toEqual([ada, grace])
+      expect(await ids('Person', "pets ~= (title = 'Rex')")).toEqual([ada, grace])
+      expect(await ids('Person', "pets !$contains (title = 'Rex')")).toEqual([linus, dana])
+      expect(await ids('Person', "pets $not $contains (title = 'Rex')")).toEqual([linus, dana])
+      expect(await ids('Person', "pets $all (title = 'Rex')")).toEqual([grace, linus])
+      expect(await ids('Person', "pets $all (nickname = 'Special')")).toEqual([grace, linus])
+      expect(await ids('Person', 'pets $empty')).toEqual([linus])
+      expect(await ids('Person', 'pets !$empty')).toEqual([ada, grace, dana])
+      expect(await ids('Person', "pets $contains (owner.title = 'Ada')")).toEqual([ada])
+      expect(await ids('Person', `pets $contains (owner = '${ada}')`)).toEqual([ada])
+      expect(await ids('Person', 'pets $contains (@.age > 10)')).toEqual([grace])
+      expect(await ids('Person', 'pets $contains (age > 10)')).toEqual([grace])
+      expect(await ids('Person', 'pets $contains (@.age >= 5)')).toEqual([ada, grace, dana])
+      expect(await ids('Person', 'pets $all (@.age > 0)')).toEqual([ada, grace, linus, dana])
+      expect(await ids('Person', 'pets $all (@.age > 5)')).toEqual([grace, linus])
+      expect(await ids('Person', 'pets $contains (@.vaccinated = true)')).toEqual([ada, dana])
+      expect(await ids('Person', `pets $contains (@ = '${rex}')`)).toEqual([ada])
+      expect(await ids('Person', `pets $contains (@.id = '${rex}')`)).toEqual([ada])
+      expect(await ids('Person', "pets $contains (title = 'Rex' $or title = 'Fido')"))
+        .toEqual([ada, grace, dana])
+      expect(await ids('Person', 'pets $contains (vet = null)')).toEqual([ada, dana])
+      expect(await ids('Person', "pets $all (vet.title = 'Grace')")).toEqual([grace, linus])
+      expect(await ids('Person', "pets $all (vet.title > 'A')")).toEqual([grace, linus])
+      expect(await ids('Person', "pets $contains ($not (vet.title > 'A'))")).toEqual([ada, dana])
 
-    expect(await ids('Campaign', "members $contains (membership.role = 'GM')"))
-      .toEqual([one, two])
-    expect(await ids('Campaign', "members $contains (@.membership.role = 'GM')"))
-      .toEqual([one, two])
-    expect(await ids('Campaign', "members $all (@.membership.role = 'Player')"))
-      .toEqual([three, four, five])
-    expect(await ids('Campaign', "members !$contains (membership.role = 'GM')"))
-      .toEqual([three, four, five])
-    expect(await ids('Campaign', 'members $empty')).toEqual([five])
-    expect(await ids('Campaign', "members $all (membership.role = 'Player')"))
-      .toEqual([three, four, five])
-    expect(await ids('Campaign', "members $contains [(membership.role = 'Player'), (title = 'Grace')]"))
-      .toEqual([one, three])
-    expect(await ids('Campaign', "members $contains (membership.role = 'GM' $and title = 'Linus')"))
-      .toEqual([two])
+      expect(await ids('Person', "pets $contains [(title = 'Rex'), (nickname = 'Quiet')]"))
+        .toEqual([ada])
+      expect(await ids('Person', "pets $contains (title = 'Rex' $and nickname = 'Quiet')"))
+        .toEqual([])
+      expect(await ids('Person', "pets $contains (title = 'Rex' $and nickname = 'Special')"))
+        .toEqual([grace])
 
-    const projected = await queryEntity<{ id: string, pets: { $matched: number, $total: number } }>(
-      database.sql,
-      entities,
-      'Person',
-      {
-        fields: ['id', 'pets{$limit:1}'],
-        orderBy: 'id',
-        where: "pets $contains (title = 'Rex')",
-      },
-    )
-    expect(projected.map(row => row.id)).toEqual([ada, grace])
-    expect(projected[0]?.pets.$total).toBe(2)
-  })
+      expect(await ids('Campaign', "members $contains (membership.role = 'GM')"))
+        .toEqual([one, two])
+      expect(await ids('Campaign', "members $contains (@.membership.role = 'GM')"))
+        .toEqual([one, two])
+      expect(await ids('Campaign', "members $all (@.membership.role = 'Player')"))
+        .toEqual([three, four, five])
+      expect(await ids('Campaign', "members !$contains (membership.role = 'GM')"))
+        .toEqual([three, four, five])
+      expect(await ids('Campaign', 'members $empty')).toEqual([five])
+      expect(await ids('Campaign', "members $all (membership.role = 'Player')"))
+        .toEqual([three, four, five])
+      expect(await ids('Campaign', "members $contains [(membership.role = 'Player'), (title = 'Grace')]"))
+        .toEqual([one, three])
+      expect(await ids('Campaign', "members $contains (membership.role = 'GM' $and title = 'Linus')"))
+        .toEqual([two])
 
-  isolatedTest('evaluates descendant fields and references inside collection predicates', async database => {
+      const projected = await queryEntity<{ id: string, pets: { $matched: number, $total: number } }>(
+        database.sql,
+        entities,
+        'Person',
+        {
+          fields: ['id', 'pets{$limit:1}'],
+          orderBy: 'id',
+          where: "pets $contains (title = 'Rex')",
+        },
+      )
+      expect(projected.map(row => row.id)).toEqual([ada, grace])
+      expect(projected[0]?.pets.$total).toBe(2)
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1995,122 +2023,124 @@ describe('Server database lifecycle', () => {
         },
       ],
     }))
-    await database.use(entities)
-    const ada = '00000000-0000-4000-8000-000000000001'
-    const grace = '00000000-0000-4000-8000-000000000002'
-    const linus = '00000000-0000-4000-8000-000000000003'
-    const dana = '00000000-0000-4000-8000-000000000004'
-    const dogOne = '00000000-0000-4000-8000-000000000011'
-    const dogTwo = '00000000-0000-4000-8000-000000000012'
-    const dogThree = '00000000-0000-4000-8000-000000000013'
-    const catOne = '00000000-0000-4000-8000-000000000014'
-    const catTwo = '00000000-0000-4000-8000-000000000015'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${ada}, 'Ada', 'Person'),
-        (${grace}, 'Grace', 'Person'),
-        (${linus}, 'Linus', 'Person'),
-        (${dana}, 'Dana', 'Person'),
-        (${dogOne}, 'Dog One', 'Dog'),
-        (${dogTwo}, 'Dog Two', 'Dog'),
-        (${dogThree}, 'Dog Three', 'Dog'),
-        (${catOne}, 'Cat One', 'Cat'),
-        (${catTwo}, 'Cat Two', 'Cat')
-    `
-    await database.sql`
-      INSERT INTO "Person" ("id", "title", "manager.id")
-      VALUES
-        (${ada}, 'Ada', ${null}),
-        (${grace}, 'Grace', ${ada}),
-        (${linus}, 'Linus', ${null}),
-        (${dana}, 'Dana', ${null})
-    `
-    await database.sql`
-      INSERT INTO "Base" ("id", "owner.id", "label")
-      VALUES
-        (${dogOne}, ${ada}, 'Dog One'),
-        (${dogTwo}, ${grace}, 'Dog Two'),
-        (${dogThree}, ${grace}, 'Dog Three'),
-        (${catOne}, ${ada}, 'Cat One'),
-        (${catTwo}, ${dana}, 'Cat Two')
-    `
-    await database.sql`
-      INSERT INTO "Dog" ("id", "trait", "mentor.id")
-      VALUES
-        (${dogOne}, 'good', ${grace}),
-        (${dogTwo}, 'good', ${ada}),
-        (${dogThree}, 'good', ${null})
-    `
-    await database.sql`
-      INSERT INTO "Cat" ("id", "lives")
-      VALUES (${catOne}, 9), (${catTwo}, 9)
-    `
+    isolatedTest('evaluates descendant fields and references inside collection predicates', async database => {
 
-    const ids = async (entity: string, where: Filter | string): Promise<unknown[]> => (
-      await queryEntity<{ id: string }>(database.sql, entities, entity, {
-        fields: ['id'],
-        orderBy: 'id',
-        where,
-      })
-    ).map(row => row.id)
-    const goodTrait: Filter = {
-      field: 'trait',
-      operator: Operator.Comparison.Equal,
-      value: 'good',
-    }
-    const negatedTrait: Filter = {
-      filters: [goodTrait],
-      operator: Operator.Logical.Not,
-    }
-    const containsNegatedTrait: Filter = {
-      field: 'pets',
-      filters: [negatedTrait],
-      operator: Operator.Comparison.Contains,
-    }
-    const universalTrait: Filter = {
-      field: 'pets',
-      filters: [goodTrait],
-      operator: Operator.Collection.All,
-    }
+      const ada = '00000000-0000-4000-8000-000000000001'
+      const grace = '00000000-0000-4000-8000-000000000002'
+      const linus = '00000000-0000-4000-8000-000000000003'
+      const dana = '00000000-0000-4000-8000-000000000004'
+      const dogOne = '00000000-0000-4000-8000-000000000011'
+      const dogTwo = '00000000-0000-4000-8000-000000000012'
+      const dogThree = '00000000-0000-4000-8000-000000000013'
+      const catOne = '00000000-0000-4000-8000-000000000014'
+      const catTwo = '00000000-0000-4000-8000-000000000015'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${ada}, 'Ada', 'Person'),
+          (${grace}, 'Grace', 'Person'),
+          (${linus}, 'Linus', 'Person'),
+          (${dana}, 'Dana', 'Person'),
+          (${dogOne}, 'Dog One', 'Dog'),
+          (${dogTwo}, 'Dog Two', 'Dog'),
+          (${dogThree}, 'Dog Three', 'Dog'),
+          (${catOne}, 'Cat One', 'Cat'),
+          (${catTwo}, 'Cat Two', 'Cat')
+      `
+      await database.sql`
+        INSERT INTO "Person" ("id", "title", "manager.id")
+        VALUES
+          (${ada}, 'Ada', ${null}),
+          (${grace}, 'Grace', ${ada}),
+          (${linus}, 'Linus', ${null}),
+          (${dana}, 'Dana', ${null})
+      `
+      await database.sql`
+        INSERT INTO "Base" ("id", "owner.id", "label")
+        VALUES
+          (${dogOne}, ${ada}, 'Dog One'),
+          (${dogTwo}, ${grace}, 'Dog Two'),
+          (${dogThree}, ${grace}, 'Dog Three'),
+          (${catOne}, ${ada}, 'Cat One'),
+          (${catTwo}, ${dana}, 'Cat Two')
+      `
+      await database.sql`
+        INSERT INTO "Dog" ("id", "trait", "mentor.id")
+        VALUES
+          (${dogOne}, 'good', ${grace}),
+          (${dogTwo}, 'good', ${ada}),
+          (${dogThree}, 'good', ${null})
+      `
+      await database.sql`
+        INSERT INTO "Cat" ("id", "lives")
+        VALUES (${catOne}, 9), (${catTwo}, 9)
+      `
 
-    expect(await ids('Person', "pets $contains (trait = 'good')")).toEqual([ada, grace])
-    expect(await ids('Person', "pets $contains (NOT (trait = 'good'))")).toEqual([])
-    expect(await ids('Person', containsNegatedTrait)).toEqual([])
-    expect(await ids('Person', "NOT(pets $contains (NOT (trait = 'good')))"))
-      .toEqual([ada, grace, linus, dana])
-    expect(await ids('Person', {
-      filters: [containsNegatedTrait],
-      operator: Operator.Logical.Not,
-    })).toEqual([ada, grace, linus, dana])
-    expect(await ids('Person', "pets $all (trait = 'good')")).toEqual([grace, linus])
-    expect(await ids('Person', universalTrait)).toEqual([grace, linus])
-    expect(await ids('Person', "pets !$contains (trait = 'good')")).toEqual([linus, dana])
-    expect(await ids('Person', 'pets $empty')).toEqual([linus])
-    expect(await ids('Person', 'pets $contains (lives = 9)')).toEqual([ada, dana])
-    expect(await ids('Person', "pets $contains (mentor.title = 'Grace')")).toEqual([ada])
-    expect(await ids('Person', `pets $contains (mentor = '${grace}')`)).toEqual([ada])
-    expect(await ids('Person', "pets $contains (mentor.manager.title = 'Ada')")).toEqual([ada])
-    expect(await ids('Person', "pets $contains (mentor.title = 'Ada')")).toEqual([grace])
-    expect(await ids('Person', "pets $all (mentor.title = 'Grace')")).toEqual([linus])
-    expect(await ids('Person', {
-      field: 'pets',
-      filters: [{
-        field: 'mentor.title',
+      const ids = async (entity: string, where: Filter | string): Promise<unknown[]> => (
+        await queryEntity<{ id: string }>(database.sql, entities, entity, {
+          fields: ['id'],
+          orderBy: 'id',
+          where,
+        })
+      ).map(row => row.id)
+      const goodTrait: Filter = {
+        field: 'trait',
         operator: Operator.Comparison.Equal,
-        value: 'Grace',
-      }],
-      operator: Operator.Collection.All,
-    })).toEqual([linus])
+        value: 'good',
+      }
+      const negatedTrait: Filter = {
+        filters: [goodTrait],
+        operator: Operator.Logical.Not,
+      }
+      const containsNegatedTrait: Filter = {
+        field: 'pets',
+        filters: [negatedTrait],
+        operator: Operator.Comparison.Contains,
+      }
+      const universalTrait: Filter = {
+        field: 'pets',
+        filters: [goodTrait],
+        operator: Operator.Collection.All,
+      }
 
-    const nineHops = Array.from({ length: 8 }, () => 'manager').join('.')
-    expect(() => compileEntityQuery(entities, 'Person', {
-      fields: ['id'],
-      where: `pets $contains (mentor.${nineHops}.title = 'x')`,
-    })).toThrow('maximum depth')
-  })
+      expect(await ids('Person', "pets $contains (trait = 'good')")).toEqual([ada, grace])
+      expect(await ids('Person', "pets $contains (NOT (trait = 'good'))")).toEqual([])
+      expect(await ids('Person', containsNegatedTrait)).toEqual([])
+      expect(await ids('Person', "NOT(pets $contains (NOT (trait = 'good')))"))
+        .toEqual([ada, grace, linus, dana])
+      expect(await ids('Person', {
+        filters: [containsNegatedTrait],
+        operator: Operator.Logical.Not,
+      })).toEqual([ada, grace, linus, dana])
+      expect(await ids('Person', "pets $all (trait = 'good')")).toEqual([grace, linus])
+      expect(await ids('Person', universalTrait)).toEqual([grace, linus])
+      expect(await ids('Person', "pets !$contains (trait = 'good')")).toEqual([linus, dana])
+      expect(await ids('Person', 'pets $empty')).toEqual([linus])
+      expect(await ids('Person', 'pets $contains (lives = 9)')).toEqual([ada, dana])
+      expect(await ids('Person', "pets $contains (mentor.title = 'Grace')")).toEqual([ada])
+      expect(await ids('Person', `pets $contains (mentor = '${grace}')`)).toEqual([ada])
+      expect(await ids('Person', "pets $contains (mentor.manager.title = 'Ada')")).toEqual([ada])
+      expect(await ids('Person', "pets $contains (mentor.title = 'Ada')")).toEqual([grace])
+      expect(await ids('Person', "pets $all (mentor.title = 'Grace')")).toEqual([linus])
+      expect(await ids('Person', {
+        field: 'pets',
+        filters: [{
+          field: 'mentor.title',
+          operator: Operator.Comparison.Equal,
+          value: 'Grace',
+        }],
+        operator: Operator.Collection.All,
+      })).toEqual([linus])
 
-  isolatedTest('evaluates native Array and opaque JSON predicates', async database => {
+      const nineHops = Array.from({ length: 8 }, () => 'manager').join('.')
+      expect(() => compileEntityQuery(entities, 'Person', {
+        fields: ['id'],
+        where: `pets $contains (mentor.${nineHops}.title = 'x')`,
+      })).toThrow('maximum depth')
+    }, undefined, { entities })
+  }
+
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [{
         fields: [
@@ -2122,92 +2152,94 @@ describe('Server database lifecycle', () => {
         name: 'Note',
       }],
     }))
-    await database.use(entities)
-    const one = '00000000-0000-4000-8000-000000000001'
-    const two = '00000000-0000-4000-8000-000000000002'
-    const three = '00000000-0000-4000-8000-000000000003'
-    const four = '00000000-0000-4000-8000-000000000004'
-    const five = '00000000-0000-4000-8000-000000000005'
-    const six = '00000000-0000-4000-8000-000000000006'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${one}, 'One', 'Note'),
-        (${two}, 'Two', 'Note'),
-        (${three}, 'Three', 'Note'),
-        (${four}, 'Four', 'Note'),
-        (${five}, 'Five', 'Note'),
-        (${six}, 'Six', 'Note')
-    `
-    await database.sql`
-      INSERT INTO "Note" ("id", "tags", "scores", "payload")
-      VALUES
-        (
-          ${one},
-          ARRAY ['urgent', 'important'],
-          ARRAY [1, 2, 2],
-          '{"kind":"note","meta":{"active":true}}'::JSONB
-        ),
-        (${two}, ARRAY ['urgent'], ARRAY [3], '{"kind":"other"}'::JSONB),
-        (${three}, ARRAY []::TEXT[], ARRAY []::DOUBLE PRECISION[], '{}'::JSONB),
-        (${four}, ARRAY ['b', 'a'], ARRAY [2, 1, 1], '["a","b"]'::JSONB),
-        (${five}, ARRAY ['a', 'b'], ARRAY [1, 2], '{"kind":"note"}'::JSONB),
-        (${six}, ARRAY ['c'], ARRAY [4], '{"kind":null}'::JSONB)
-    `
+    isolatedTest('evaluates native Array and opaque JSON predicates', async database => {
 
-    const ids = async (where: string): Promise<unknown[]> => (
-      await queryEntity<{ id: string }>(database.sql, entities, 'Note', {
+      const one = '00000000-0000-4000-8000-000000000001'
+      const two = '00000000-0000-4000-8000-000000000002'
+      const three = '00000000-0000-4000-8000-000000000003'
+      const four = '00000000-0000-4000-8000-000000000004'
+      const five = '00000000-0000-4000-8000-000000000005'
+      const six = '00000000-0000-4000-8000-000000000006'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${one}, 'One', 'Note'),
+          (${two}, 'Two', 'Note'),
+          (${three}, 'Three', 'Note'),
+          (${four}, 'Four', 'Note'),
+          (${five}, 'Five', 'Note'),
+          (${six}, 'Six', 'Note')
+      `
+      await database.sql`
+        INSERT INTO "Note" ("id", "tags", "scores", "payload")
+        VALUES
+          (
+            ${one},
+            ARRAY ['urgent', 'important'],
+            ARRAY [1, 2, 2],
+            '{"kind":"note","meta":{"active":true}}'::JSONB
+          ),
+          (${two}, ARRAY ['urgent'], ARRAY [3], '{"kind":"other"}'::JSONB),
+          (${three}, ARRAY []::TEXT[], ARRAY []::DOUBLE PRECISION[], '{}'::JSONB),
+          (${four}, ARRAY ['b', 'a'], ARRAY [2, 1, 1], '["a","b"]'::JSONB),
+          (${five}, ARRAY ['a', 'b'], ARRAY [1, 2], '{"kind":"note"}'::JSONB),
+          (${six}, ARRAY ['c'], ARRAY [4], '{"kind":null}'::JSONB)
+      `
+
+      const ids = async (where: string): Promise<unknown[]> => (
+        await queryEntity<{ id: string }>(database.sql, entities, 'Note', {
+          fields: ['id'],
+          orderBy: 'id',
+          where,
+        })
+      ).map(row => row.id)
+
+      expect(await ids("tags $contains 'urgent'")).toEqual([one, two])
+      expect(await ids("tags $contains ['urgent', 'important']")).toEqual([one])
+      expect(await ids("tags ~= ['urgent']")).toEqual([one, two])
+      expect(await ids("tags $overlaps ['important', 'missing']")).toEqual([one])
+      expect(await ids('tags $overlaps []')).toEqual([])
+      expect(await ids('tags $contains []')).toEqual([one, two, three, four, five, six])
+      expect(await ids('tags $empty')).toEqual([three])
+      expect(await ids('tags !$empty')).toEqual([one, two, four, five, six])
+      expect(await ids("tags == ['b', 'a']")).toEqual([four, five])
+      expect(await ids("tags === ['b', 'a']")).toEqual([four])
+      expect(await ids('tags == []')).toEqual([three])
+      expect(await ids('tags === []')).toEqual([three])
+      expect(await ids("tags == ['missing']")).toEqual([])
+      expect(await ids('scores == [1, 2]')).toEqual([one, four, five])
+      expect(await ids('scores === [1, 2]')).toEqual([five])
+      expect(await ids('scores $contains [2]')).toEqual([one, four, five])
+      expect(await ids('scores $contains (@ >= 2)')).toEqual([one, two, four, five, six])
+      expect(await ids('scores $all (@ > 0)')).toEqual([one, two, three, four, five, six])
+      expect(await ids('scores $all (@ > 1)')).toEqual([two, three, six])
+      expect(await ids('scores $contains (@ > 5 $and @ < 20)')).toEqual([])
+      expect(await ids('scores $contains [(@ = 1), (@ = 2)]')).toEqual([one, four, five])
+      expect(await ids('scores $contains (@ = 1 $and @ = 2)')).toEqual([])
+      expect(await ids("tags $all (@ != 'urgent')")).toEqual([three, four, five, six])
+      expect(await ids("tags $contains (@ != 'urgent')")).toEqual([one, four, five, six])
+      expect(await ids("tags $contains (@ $contains 'port')")).toEqual([one])
+      expect(await ids("payload $contains {kind: 'note'}")).toEqual([one, five])
+      expect(await ids('payload $contains {meta: {active: true}}')).toEqual([one])
+      expect(await ids('payload $contains {meta: {active: false}}')).toEqual([])
+      expect(await ids("payload $contains ['a', 'b']")).toEqual([four])
+      expect(await ids('payload $contains {kind: null}')).toEqual([six])
+      expect(() => compileEntityQuery(entities, 'Note', {
         fields: ['id'],
-        orderBy: 'id',
-        where,
-      })
-    ).map(row => row.id)
+        where: "scores $contains 'urgent'",
+      })).toThrow('not a valid number value')
+      expect(() => compileEntityQuery(entities, 'Note', {
+        fields: ['id'],
+        where: 'tags $contains [null]',
+      })).toThrow('cannot contain null')
+      expect(() => compileEntityQuery(entities, 'Note', {
+        fields: ['id'],
+        where: 'payload $eq {}',
+      })).toThrow('not valid')
+    }, undefined, { entities })
+  }
 
-    expect(await ids("tags $contains 'urgent'")).toEqual([one, two])
-    expect(await ids("tags $contains ['urgent', 'important']")).toEqual([one])
-    expect(await ids("tags ~= ['urgent']")).toEqual([one, two])
-    expect(await ids("tags $overlaps ['important', 'missing']")).toEqual([one])
-    expect(await ids('tags $overlaps []')).toEqual([])
-    expect(await ids('tags $contains []')).toEqual([one, two, three, four, five, six])
-    expect(await ids('tags $empty')).toEqual([three])
-    expect(await ids('tags !$empty')).toEqual([one, two, four, five, six])
-    expect(await ids("tags == ['b', 'a']")).toEqual([four, five])
-    expect(await ids("tags === ['b', 'a']")).toEqual([four])
-    expect(await ids('tags == []')).toEqual([three])
-    expect(await ids('tags === []')).toEqual([three])
-    expect(await ids("tags == ['missing']")).toEqual([])
-    expect(await ids('scores == [1, 2]')).toEqual([one, four, five])
-    expect(await ids('scores === [1, 2]')).toEqual([five])
-    expect(await ids('scores $contains [2]')).toEqual([one, four, five])
-    expect(await ids('scores $contains (@ >= 2)')).toEqual([one, two, four, five, six])
-    expect(await ids('scores $all (@ > 0)')).toEqual([one, two, three, four, five, six])
-    expect(await ids('scores $all (@ > 1)')).toEqual([two, three, six])
-    expect(await ids('scores $contains (@ > 5 $and @ < 20)')).toEqual([])
-    expect(await ids('scores $contains [(@ = 1), (@ = 2)]')).toEqual([one, four, five])
-    expect(await ids('scores $contains (@ = 1 $and @ = 2)')).toEqual([])
-    expect(await ids("tags $all (@ != 'urgent')")).toEqual([three, four, five, six])
-    expect(await ids("tags $contains (@ != 'urgent')")).toEqual([one, four, five, six])
-    expect(await ids("tags $contains (@ $contains 'port')")).toEqual([one])
-    expect(await ids("payload $contains {kind: 'note'}")).toEqual([one, five])
-    expect(await ids('payload $contains {meta: {active: true}}')).toEqual([one])
-    expect(await ids('payload $contains {meta: {active: false}}')).toEqual([])
-    expect(await ids("payload $contains ['a', 'b']")).toEqual([four])
-    expect(await ids('payload $contains {kind: null}')).toEqual([six])
-    expect(() => compileEntityQuery(entities, 'Note', {
-      fields: ['id'],
-      where: "scores $contains 'urgent'",
-    })).toThrow('not a valid number value')
-    expect(() => compileEntityQuery(entities, 'Note', {
-      fields: ['id'],
-      where: 'tags $contains [null]',
-    })).toThrow('cannot contain null')
-    expect(() => compileEntityQuery(entities, 'Note', {
-      fields: ['id'],
-      where: 'payload $eq {}',
-    })).toThrow('not valid')
-  })
-
-  isolatedTest('rejects unsafe JSON numeric literals without matching neighbors', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [{
         fields: [
@@ -2217,52 +2249,54 @@ describe('Server database lifecycle', () => {
         name: 'Note',
       }],
     }))
-    await database.use(entities)
-    const exact = '00000000-0000-4000-8000-000000000001'
-    const unsafe = '00000000-0000-4000-8000-000000000002'
-    const decimal = '00000000-0000-4000-8000-000000000003'
-    const precise = '00000000-0000-4000-8000-000000000004'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${exact}, 'Exact', 'Note'),
-        (${unsafe}, 'Unsafe', 'Note'),
-        (${decimal}, 'Decimal', 'Note'),
-        (${precise}, 'Precise', 'Note')
-    `
-    await database.sql`
-      INSERT INTO "Note" ("id", "payload")
-      VALUES
-        (${exact}, '{"account":9007199254740991}'::JSONB),
-        (${unsafe}, '{"account":9007199254740993}'::JSONB),
-        (${decimal}, '{"amount":1}'::JSONB),
-        (${precise}, '{"amount":1.0000000000000001}'::JSONB)
-    `
-    expect(await queryEntity<{ id: string }>(database.sql, entities, 'Note', {
-      fields: ['id'],
-      where: 'payload $contains {account: 9007199254740991}',
-    })).toEqual([{ id: exact }])
-    expect(await queryEntity<{ id: string }>(database.sql, entities, 'Note', {
-      fields: ['id'],
-      where: 'payload $contains {amount: 1}',
-    })).toEqual([{ id: decimal }])
-    expect(() => compileEntityQuery(entities, 'Note', {
-      fields: ['id'],
-      where: 'payload $contains {account: 9007199254740993}',
-    })).toThrow('safe integer range')
-    expect(() => compileEntityQuery(entities, 'Note', {
-      fields: ['id'],
-      where: 'payload $contains {amount: 1.0000000000000001}',
-    })).toThrow('cannot be represented exactly')
-    expect(() => compileEntityQuery(entities, 'Note', {
-      fields: ['id'],
-      where: {
-        field: 'payload',
-        operator: Operator.Comparison.Contains,
-        value: { account: 9007199254740992 },
-      },
-    })).toThrow('safe integer range')
-  })
+    isolatedTest('rejects unsafe JSON numeric literals without matching neighbors', async database => {
+
+      const exact = '00000000-0000-4000-8000-000000000001'
+      const unsafe = '00000000-0000-4000-8000-000000000002'
+      const decimal = '00000000-0000-4000-8000-000000000003'
+      const precise = '00000000-0000-4000-8000-000000000004'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${exact}, 'Exact', 'Note'),
+          (${unsafe}, 'Unsafe', 'Note'),
+          (${decimal}, 'Decimal', 'Note'),
+          (${precise}, 'Precise', 'Note')
+      `
+      await database.sql`
+        INSERT INTO "Note" ("id", "payload")
+        VALUES
+          (${exact}, '{"account":9007199254740991}'::JSONB),
+          (${unsafe}, '{"account":9007199254740993}'::JSONB),
+          (${decimal}, '{"amount":1}'::JSONB),
+          (${precise}, '{"amount":1.0000000000000001}'::JSONB)
+      `
+      expect(await queryEntity<{ id: string }>(database.sql, entities, 'Note', {
+        fields: ['id'],
+        where: 'payload $contains {account: 9007199254740991}',
+      })).toEqual([{ id: exact }])
+      expect(await queryEntity<{ id: string }>(database.sql, entities, 'Note', {
+        fields: ['id'],
+        where: 'payload $contains {amount: 1}',
+      })).toEqual([{ id: decimal }])
+      expect(() => compileEntityQuery(entities, 'Note', {
+        fields: ['id'],
+        where: 'payload $contains {account: 9007199254740993}',
+      })).toThrow('safe integer range')
+      expect(() => compileEntityQuery(entities, 'Note', {
+        fields: ['id'],
+        where: 'payload $contains {amount: 1.0000000000000001}',
+      })).toThrow('cannot be represented exactly')
+      expect(() => compileEntityQuery(entities, 'Note', {
+        fields: ['id'],
+        where: {
+          field: 'payload',
+          operator: Operator.Comparison.Contains,
+          value: { account: 9007199254740992 },
+        },
+      })).toThrow('safe integer range')
+    }, undefined, { entities })
+  }
 
   freshIsolatedTest('rejects index name collisions on fresh tables', async database => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2329,7 +2363,7 @@ describe('Server database lifecycle', () => {
       .rejects.toThrow('unexpected table: Pet_owner_fk_idx')
   })
 
-  isolatedTest('projects inverse navigations for inherited and multiple roots', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -2359,50 +2393,52 @@ describe('Server database lifecycle', () => {
         },
       ],
     }))
-    await database.use(entities)
-    const petOne = '00000000-0000-4000-8000-000000000001'
-    const petTwo = '00000000-0000-4000-8000-000000000002'
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${petOne}, 'Pet One', 'Pet'),
-        (${petTwo}, 'Pet Two', 'Pet'),
-        ('1001', 'Special Visit', 'SpecialVisit'),
-        ('1002', 'Second Special Visit', 'SpecialVisit')
-    `
-    await database.sql`
-      INSERT INTO "Pet" ("id")
-      VALUES (${petOne}), (${petTwo})
-    `
-    await database.sql`
-      INSERT INTO "Visit" ("id", "pet.id")
-      VALUES ('1001', ${petOne}), ('1002', ${petOne})
-    `
-    await database.sql`
-      INSERT INTO "SpecialVisit" ("id", "notes")
-      VALUES ('1001', 'note'), ('1002', 'other')
-    `
-    expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Pet', {
-      fields: ['id', 'visits'],
-      orderBy: 'id',
-    })).toEqual([
-      {
-        id: petOne,
-        visits: {
-          $matched: 2,
-          $total: 2,
-          items: [
-            { entity: 'SpecialVisit', id: '1001', name: 'Special Visit' },
-            { entity: 'SpecialVisit', id: '1002', name: 'Second Special Visit' },
-          ],
+    isolatedTest('projects inverse navigations for inherited and multiple roots', async database => {
+
+      const petOne = '00000000-0000-4000-8000-000000000001'
+      const petTwo = '00000000-0000-4000-8000-000000000002'
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${petOne}, 'Pet One', 'Pet'),
+          (${petTwo}, 'Pet Two', 'Pet'),
+          ('1001', 'Special Visit', 'SpecialVisit'),
+          ('1002', 'Second Special Visit', 'SpecialVisit')
+      `
+      await database.sql`
+        INSERT INTO "Pet" ("id")
+        VALUES (${petOne}), (${petTwo})
+      `
+      await database.sql`
+        INSERT INTO "Visit" ("id", "pet.id")
+        VALUES ('1001', ${petOne}), ('1002', ${petOne})
+      `
+      await database.sql`
+        INSERT INTO "SpecialVisit" ("id", "notes")
+        VALUES ('1001', 'note'), ('1002', 'other')
+      `
+      expect(await queryEntity<Record<string, unknown>>(database.sql, entities, 'Pet', {
+        fields: ['id', 'visits'],
+        orderBy: 'id',
+      })).toEqual([
+        {
+          id: petOne,
+          visits: {
+            $matched: 2,
+            $total: 2,
+            items: [
+              { entity: 'SpecialVisit', id: '1001', name: 'Special Visit' },
+              { entity: 'SpecialVisit', id: '1002', name: 'Second Special Visit' },
+            ],
+          },
         },
-      },
-      {
-        id: petTwo,
-        visits: { $matched: 0, $total: 0, items: [] },
-      },
-    ])
-  })
+        {
+          id: petTwo,
+          visits: { $matched: 0, $total: 0, items: [] },
+        },
+      ])
+    }, undefined, { entities })
+  }
 
   fixtureTest('enforces MTI final-state integrity for direct SQL', async database => {
     const id = randomUUID()
@@ -2464,54 +2500,56 @@ describe('Server database lifecycle', () => {
     expect(deleteFailure).toMatchObject({ errno: 'P0001' })
   })
 
-  isolatedTest('filters numeric values with each comparison operator', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [numberRowDefinition],
     }))
-    await database.use(entities)
-    await database.sql`
-      WITH rows AS (
-        SELECT gen_random_uuid()::TEXT AS id, value
-        FROM generate_series(1, 10) AS series(value)
-      ),
-      roots AS (
-        INSERT INTO "Entity"("id", "name", "entity") SELECT id,
-        'Number ' || value,
-        'NumberRow' FROM rows
+    isolatedTest('filters numeric values with each comparison operator', async database => {
+
+      await database.sql`
+        WITH rows AS (
+          SELECT gen_random_uuid()::TEXT AS id, value
+          FROM generate_series(1, 10) AS series(value)
+        ),
+        roots AS (
+          INSERT INTO "Entity"("id", "name", "entity") SELECT id,
+          'Number ' || value,
+          'NumberRow' FROM rows
+        )
+        INSERT INTO "NumberRow"("id", "value")
+        SELECT id, value
+        FROM rows
+      `
+
+      const query = (where: Filter | Readonly<Record<string, unknown>>) => (
+        database.query<{ value: number }>('NumberRow', {
+          fields: ['value'],
+          limit: null,
+          orderBy: { field: 'value' },
+          where,
+        })
       )
-      INSERT INTO "NumberRow"("id", "value")
-      SELECT id, value
-      FROM rows
-    `
 
-    const query = (where: Filter | Readonly<Record<string, unknown>>) => (
-      database.query<{ value: number }>('NumberRow', {
-        fields: ['value'],
-        limit: null,
-        orderBy: { field: 'value' },
-        where,
-      })
-    )
+      expect(await query({ field: 'value', operator: Operator.Comparison.Equal, value: 3 })).toEqual([{ value: 3 }])
+      expect(await query({ field: 'value', operator: Operator.Comparison.LessThan, value: 3 }))
+        .toEqual([{ value: 1 }, { value: 2 }])
+      expect(await query({ field: 'value', operator: Operator.Comparison.LessThanOrEqual, value: 3 }))
+        .toEqual([{ value: 1 }, { value: 2 }, { value: 3 }])
+      expect(await query({ field: 'value', operator: Operator.Comparison.GreaterThan, value: 8 }))
+        .toEqual([{ value: 9 }, { value: 10 }])
+      expect(await query({ field: 'value', operator: Operator.Comparison.GreaterThanOrEqual, value: 8 }))
+        .toEqual([{ value: 8 }, { value: 9 }, { value: 10 }])
+      expect(await query({
+        filters: [
+          { field: 'value', operator: Operator.Comparison.GreaterThanOrEqual, value: 3 },
+          { field: 'value', operator: Operator.Comparison.LessThanOrEqual, value: 6 },
+        ],
+        operator: Operator.Logical.And,
+      })).toEqual([{ value: 3 }, { value: 4 }, { value: 5 }, { value: 6 }])
+    }, undefined, { entities })
+  }
 
-    expect(await query({ field: 'value', operator: Operator.Comparison.Equal, value: 3 })).toEqual([{ value: 3 }])
-    expect(await query({ field: 'value', operator: Operator.Comparison.LessThan, value: 3 }))
-      .toEqual([{ value: 1 }, { value: 2 }])
-    expect(await query({ field: 'value', operator: Operator.Comparison.LessThanOrEqual, value: 3 }))
-      .toEqual([{ value: 1 }, { value: 2 }, { value: 3 }])
-    expect(await query({ field: 'value', operator: Operator.Comparison.GreaterThan, value: 8 }))
-      .toEqual([{ value: 9 }, { value: 10 }])
-    expect(await query({ field: 'value', operator: Operator.Comparison.GreaterThanOrEqual, value: 8 }))
-      .toEqual([{ value: 8 }, { value: 9 }, { value: 10 }])
-    expect(await query({
-      filters: [
-        { field: 'value', operator: Operator.Comparison.GreaterThanOrEqual, value: 3 },
-        { field: 'value', operator: Operator.Comparison.LessThanOrEqual, value: 6 },
-      ],
-      operator: Operator.Logical.And,
-    })).toEqual([{ value: 3 }, { value: 4 }, { value: 5 }, { value: 6 }])
-  })
-
-  isolatedTest('creates and enforces many-to-one foreign keys', async database => {
+  {
     const entities = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -2531,66 +2569,66 @@ describe('Server database lifecycle', () => {
         },
       ],
     }))
+    isolatedTest('creates and enforces many-to-one foreign keys', async database => {
 
-    await database.use(entities)
+      const constraints = await database.sql<{ definition: string }[]>`
+        SELECT pg_get_constraintdef(oid) AS definition
+        FROM pg_constraint
+        WHERE conrelid = '"Post"'::REGCLASS AND contype = 'f'
+        ORDER BY conname COLLATE "C"
+      `
+      expect(constraints).toEqual([
+        { definition: 'FOREIGN KEY (id) REFERENCES "Entity"(id) DEFERRABLE' },
+        { definition: 'FOREIGN KEY ("author.id") REFERENCES "MtiUser"(id) DEFERRABLE' },
+      ])
 
-    const constraints = await database.sql<{ definition: string }[]>`
-      SELECT pg_get_constraintdef(oid) AS definition
-      FROM pg_constraint
-      WHERE conrelid = '"Post"'::REGCLASS AND contype = 'f'
-      ORDER BY conname COLLATE "C"
-    `
-    expect(constraints).toEqual([
-      { definition: 'FOREIGN KEY (id) REFERENCES "Entity"(id) DEFERRABLE' },
-      { definition: 'FOREIGN KEY ("author.id") REFERENCES "MtiUser"(id) DEFERRABLE' },
-    ])
+      const userId = '9223372036854775807'
+      const postId = randomUUID()
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES
+          (${userId}, ${'Ada'}, ${'MtiUser'}),
+          (${postId}, ${'Hello'}, ${'Post'})
+      `
+      await database.sql`
+        INSERT INTO "MtiUser" ("id", "label")
+        VALUES (${userId}, ${'Ada'})
+      `
+      await database.sql`
+        INSERT INTO "Post" ("id", "author.id", "title")
+        VALUES (${postId}, ${userId}, ${'Hello'})
+      `
+      expect(await database.sql<{ userId: string }[]>`
+        SELECT "author.id"::TEXT AS "userId"
+        FROM "Post"
+      `).toEqual([{ userId }])
 
-    const userId = '9223372036854775807'
-    const postId = randomUUID()
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES
-        (${userId}, ${'Ada'}, ${'MtiUser'}),
-        (${postId}, ${'Hello'}, ${'Post'})
-    `
-    await database.sql`
-      INSERT INTO "MtiUser" ("id", "label")
-      VALUES (${userId}, ${'Ada'})
-    `
-    await database.sql`
-      INSERT INTO "Post" ("id", "author.id", "title")
-      VALUES (${postId}, ${userId}, ${'Hello'})
-    `
-    expect(await database.sql<{ userId: string }[]>`
-      SELECT "author.id"::TEXT AS "userId"
-      FROM "Post"
-    `).toEqual([{ userId }])
-
-    const invalidId = randomUUID()
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES (${invalidId}, ${'Invalid'}, ${'Post'})
-    `
-    const invalidInsert = await database.tx(async tx => {
-      await tx.sql`
+      const invalidId = randomUUID()
+      await database.sql`
+        INSERT INTO "Entity" ("id", "name", "entity")
+        VALUES (${invalidId}, ${'Invalid'}, ${'Post'})
+      `
+      const invalidInsert = await database.tx(async tx => {
+        await tx.sql`
         INSERT INTO "Post" ("id", "author.id", "title")
         VALUES (${invalidId}, ${'1'}, ${'Invalid'})
       `
-    }).catch((error: unknown) => error)
-    expect(invalidInsert).toMatchObject({ errno: '23503' })
+      }).catch((error: unknown) => error)
+      expect(invalidInsert).toMatchObject({ errno: '23503' })
 
-    const blockedDelete = await database.tx(async tx => {
-      await tx.sql`
+      const blockedDelete = await database.tx(async tx => {
+        await tx.sql`
         DELETE FROM "MtiUser"
         WHERE "id" = ${'9223372036854775807'}
       `
-    }).catch((error: unknown) => error)
-    expect(blockedDelete).toMatchObject({ errno: '23503' })
-    expect(await database.sql<{ count: number }[]>`
-      SELECT COUNT(*)::INT AS count
-      FROM "Post"
-    `).toEqual([{ count: 1 }])
-  })
+      }).catch((error: unknown) => error)
+      expect(blockedDelete).toMatchObject({ errno: '23503' })
+      expect(await database.sql<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS count
+        FROM "Post"
+      `).toEqual([{ count: 1 }])
+    }, undefined, { entities })
+  }
 
   fixtureTest('creates cyclic foreign keys and validates deferred references', async database => {
     const constraints = await database.tx(async tx => tx.sql<{

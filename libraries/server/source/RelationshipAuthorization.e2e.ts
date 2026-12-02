@@ -112,7 +112,7 @@ test('authorized relationship creation succeeds through the owner predicate', as
   const member = randomUUID()
   const nativeMember = randomUUID()
   const projectId = randomUUID()
-  await withDatabase('relationship-owner-create', owner, async database => {
+  await withDatabase('relationship-owner-create', async database => {
     expect(await database.create('Membership', {
       project: projectId,
       role: 'viewer',
@@ -138,6 +138,7 @@ test('authorized relationship creation succeeds through the owner predicate', as
       WHERE "project.id" = ${projectId}
     `).toEqual([{ count: 2 }])
   }, {
+    actor: owner,
     graph,
     setup: async ownerDatabase => seedProject(ownerDatabase, projectId, owner, [member, nativeMember]),
   })
@@ -147,7 +148,7 @@ test('a proposed membership cannot satisfy its own admin authorization predicate
   const owner = randomUUID()
   const actor = randomUUID()
   const projectId = randomUUID()
-  await withDatabase('relationship-self-authorization', actor, async database => {
+  await withDatabase('relationship-self-authorization', async database => {
     await expect(database.tx(async tx => {
       await tx.create('Membership', { project: projectId, role: 'admin', user: actor })
     })).rejects.toThrow(/authoriz|row-level security/u)
@@ -163,6 +164,7 @@ test('a proposed membership cannot satisfy its own admin authorization predicate
       WHERE "project.id" = ${projectId}
     `).toEqual([{ count: 0 }])
   }, {
+    actor: actor,
     graph,
     setup: async ownerDatabase => seedProject(ownerDatabase, projectId, owner, [actor]),
   })
@@ -173,7 +175,7 @@ test('an unauthorized relationship creation leaves no persisted change', async (
   const stranger = randomUUID()
   const projectId = randomUUID()
   const otherProjectId = randomUUID()
-  await withDatabase('relationship-stranger-create', stranger, async database => {
+  await withDatabase('relationship-stranger-create', async database => {
     expect(await database.query('Project', {
       fields: ['id'],
       where: { id: projectId },
@@ -199,6 +201,7 @@ test('an unauthorized relationship creation leaves no persisted change', async (
       `
     ))).toEqual([{ count: 0 }])
   }, {
+    actor: stranger,
     graph,
     setup: async ownerDatabase => {
       await seedProject(ownerDatabase, projectId, owner, [stranger])
@@ -221,7 +224,7 @@ test('an existing delegated admin can create another membership', async () => {
   const admin = randomUUID()
   const member = randomUUID()
   const projectId = randomUUID()
-  await withDatabase('relationship-admin-create', admin, async database => {
+  await withDatabase('relationship-admin-create', async database => {
     expect(await database.create('Membership', {
       project: projectId,
       role: 'viewer',
@@ -241,6 +244,7 @@ test('an existing delegated admin can create another membership', async () => {
       WHERE "project.id" = ${projectId}
     `).toEqual([{ count: 2 }])
   }, {
+    actor: admin,
     graph,
     setup: async ownerDatabase => {
       await seedProject(ownerDatabase, projectId, owner, [admin, member])

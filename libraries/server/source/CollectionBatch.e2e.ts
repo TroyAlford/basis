@@ -64,7 +64,7 @@ const graph = new Graph({
 
 describe('batched collection execution', () => {
   test('returns entity and record collections from one batched projection', async () => {
-    await withDatabase('collection-batch', null, async database => {
+    await withDatabase('collection-batch', async database => {
       const rows = await database.query<BatchRow>('Group', {
         fields: [
           'id',
@@ -88,6 +88,7 @@ describe('batched collection execution', () => {
       expect(rows[0]?.members.items.find(item => item.label === 'B')?.badges?.items.map(badge => badge.label))
         .toEqual(['Badge B'])
     }, {
+      actor: null,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('Group', { id: group, label: 'Group', name: 'Group' })

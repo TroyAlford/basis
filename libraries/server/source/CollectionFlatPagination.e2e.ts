@@ -1,6 +1,6 @@
-import { withDatabase } from 'basis/testing'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
@@ -105,7 +105,7 @@ const graph = new Graph({
 
 describe('flat collection pagination', () => {
   test('scopes nested collections to the selected parent page', async () => {
-    await withDatabase('flat-collection-pagination', ownerUser, async database => {
+    await withDatabase('flat-collection-pagination', async database => {
       const options = {
         fields: [
           'id',
@@ -230,6 +230,7 @@ describe('flat collection pagination', () => {
       expect(targetRows.length).toBeGreaterThan(0)
       expect(Math.max(...targetRows)).toBeLessThanOrEqual(10)
     }, {
+      actor: ownerUser,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('User', [
@@ -291,7 +292,7 @@ describe('flat collection pagination', () => {
   })
 
   test('keeps independent item and matched edge filters for one target', async () => {
-    await withDatabase('flat-edge-filter', ownerUser, async database => {
+    await withDatabase('flat-edge-filter', async database => {
       const definition = database.entities.entity('Parent')
       if (definition === undefined) throw new Error('Parent definition missing')
       const compiled = compilePolymorphicQuery(database.entities, definition, {
@@ -320,6 +321,7 @@ describe('flat collection pagination', () => {
       expect(reverse.children.$matched).toBe(1)
       expect(reverse.children.$total).toBe(1)
     }, {
+      actor: ownerUser,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('User', { id: ownerUser, label: 'Owner', name: 'Owner' })
@@ -350,7 +352,7 @@ describe('flat collection pagination', () => {
   })
 
   test('keeps asymmetric item and matched domains across distinct targets with paging', async () => {
-    await withDatabase('flat-edge-filter-asymmetric', ownerUser, async database => {
+    await withDatabase('flat-edge-filter-asymmetric', async database => {
       const definition = database.entities.entity('Parent')
       if (definition === undefined) throw new Error('Parent definition missing')
       const compile = (offset: number) => compilePolymorphicQuery(
@@ -392,6 +394,7 @@ describe('flat collection pagination', () => {
       expect(secondPage.children.$matched).toBe(1)
       expect(secondPage.children.$total).toBe(2)
     }, {
+      actor: ownerUser,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('User', { id: ownerUser, label: 'Owner', name: 'Owner' })

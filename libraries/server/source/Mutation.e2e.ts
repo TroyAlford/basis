@@ -153,14 +153,11 @@ describe('Graph mutations', () => {
         title: 'Bulk',
       }])
       expect(bulk).toEqual({ created: 1 })
-      const invalid = await database.tx(async tx => {
-        void tx
-        return database.create('Article', {
-          name: 'Invalid',
-          owner: '00000000-0000-4000-8000-000000000099',
-          title: 'Invalid',
-        })
-      }).catch((error: unknown) => error)
+      const invalid = await database.tx(async tx => tx.create('Article', {
+        name: 'Invalid',
+        owner: '00000000-0000-4000-8000-000000000099',
+        title: 'Invalid',
+      })).catch((error: unknown) => error)
       expect(invalid).toBeInstanceOf(MutationError)
       expect((invalid as MutationError).code).toBe('constraint')
       expect(await database.query('Article', {
@@ -283,13 +280,10 @@ describe('Graph mutations', () => {
         owner: { entity: 'User', id: ada.id, name: 'Ada' },
         title: 'Duplicate',
       })
-      const duplicate = await database.tx(async tx => {
-        void tx
-        return database.create('Article', [
-          { name: 'Third', owner: ada.id, title: 'Third' },
-          { id, name: 'Fourth', owner: ada.id, title: 'Fourth' },
-        ])
-      }).catch((error: unknown) => error)
+      const duplicate = await database.tx(async tx => tx.create('Article', [
+        { name: 'Third', owner: ada.id, title: 'Third' },
+        { id, name: 'Fourth', owner: ada.id, title: 'Fourth' },
+      ])).catch((error: unknown) => error)
       expect(duplicate).toBeInstanceOf(MutationError)
       expect((duplicate as MutationError).code).toBe('constraint')
       expect(await database.query('Article', { fields: ['title'], orderBy: 'title' }))
@@ -379,10 +373,8 @@ describe('Graph mutations', () => {
         name: 'Comment',
       })
 
-      const blocked = await database.tx(async tx => {
-        void tx
-        return database.delete('Article', 'title == \'A\'')
-      }).catch((error: unknown) => error)
+      const blocked = await database.tx(async tx => tx.delete('Article', 'title == \'A\''))
+        .catch((error: unknown) => error)
       expect(blocked).toBeInstanceOf(MutationError)
       expect((blocked as MutationError).code).toBe('constraint')
       expect(await database.query('Article', { fields: ['title'] })).toEqual([{ title: 'A' }])

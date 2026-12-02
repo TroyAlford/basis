@@ -224,7 +224,7 @@ async function failure(work: () => Promise<unknown>): Promise<MutationError> {
 
 describe('Graph relationship and collection mutations', () => {
   test('supports named relationship create, edit, upsert, delete, and composite identity', async () => {
-    await withDatabase('relationship-mutations', null, async database => {
+    await withDatabase('relationship-mutations', async database => {
       await database.tx(async tx => {
         const project = await tx.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const ada = await tx.create('User', { email: 'ada@example.com', name: 'Ada' })
@@ -306,11 +306,11 @@ describe('Graph relationship and collection mutations', () => {
           record: { project: otherProject.id, role: 'member', user: graceId },
         })
       })
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('creates, associates, edits, removes, and clears reference-backed collections', async () => {
-    await withDatabase('reference-collection-mutations', null, async database => {
+    await withDatabase('reference-collection-mutations', async database => {
       let expired: MutationRecord | undefined
       await database.tx(async tx => {
         const parent = await tx.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
@@ -383,11 +383,11 @@ describe('Graph relationship and collection mutations', () => {
       if (!expired) throw new Error('Expired parent was not created')
       await expect((expired as NavigableRecord).children.add({ name: 'Late', title: 'Late' }))
         .rejects.toThrow(/after their transaction completed/u)
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('creates, associates, edits, removes, and clears relationship-backed collections', async () => {
-    await withDatabase('relationship-collection-mutations', null, async database => {
+    await withDatabase('relationship-collection-mutations', async database => {
       await database.tx(async tx => {
         const project = await tx.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const projectId = identify(project)
@@ -550,11 +550,11 @@ describe('Graph relationship and collection mutations', () => {
           where: { id: projectId },
         })).toMatchObject([{ memberships: { $matched: 0, $total: 0 } }])
       })
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('associates and removes existing records through polymorphic collections', async () => {
-    await withDatabase('polymorphic-collection-mutations', null, async database => {
+    await withDatabase('polymorphic-collection-mutations', async database => {
       await database.tx(async tx => {
         const project = await tx.create('Project', { name: 'Project', title: 'Project' }) as NavigableRecord
         const image = await tx.create('ImageAsset', { name: 'Image', title: 'Image', url: 'image.png' })
@@ -578,11 +578,11 @@ describe('Graph relationship and collection mutations', () => {
         expect(await tx.query('ImageAsset', { fields: ['id'], where: { id: image.id } }))
           .toEqual([{ id: image.id }])
       })
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('applies endpoint predicates to the scoped relationship population', async () => {
-    await withDatabase('relationship-endpoint-predicates', null, async database => {
+    await withDatabase('relationship-endpoint-predicates', async database => {
       await database.tx(async tx => {
         const primary = await tx.create('Project', { name: 'Primary', title: 'Primary' }) as NavigableRecord
         const control = await tx.create('Project', { name: 'Control', title: 'Control' })
@@ -736,11 +736,11 @@ describe('Graph relationship and collection mutations', () => {
           { role: 'member', user: linus.id },
         ].sort((left, right) => left.user.localeCompare(right.user)))
       })
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('applies relationship constraints and invalid references', async () => {
-    await withDatabase('collection-validation-lifecycle', null, async database => {
+    await withDatabase('collection-validation-lifecycle', async database => {
       let projectId = ''
       let adaId = ''
       await database.tx(async tx => {
@@ -768,7 +768,7 @@ describe('Graph relationship and collection mutations', () => {
         fields: ['memberships.user'],
         where: { id: projectId },
       })).toMatchObject([{ memberships: { $matched: 0, $total: 0 } }])
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('applies restricted-actor authorization and removes only the authorized population', async () => {
@@ -777,7 +777,7 @@ describe('Graph relationship and collection mutations', () => {
     const hiddenProject = randomUUID()
     const editor = restrictedGraph.role('editor')
     if (!editor) throw new Error('Editor role was not loaded')
-    await withDatabase('collection-authorization', actor, async database => {
+    await withDatabase('collection-authorization', async database => {
       await database.tx(async tx => {
         const project = await tx.create('Project', {
           name: 'Project',
@@ -833,6 +833,7 @@ describe('Graph relationship and collection mutations', () => {
         expect(remainingHidden?.count).toBe(1)
       })
     }, {
+      actor: actor,
       graph: restrictedGraph,
       setup: async owner => {
         await owner.sql`
@@ -865,7 +866,7 @@ describe('Graph relationship and collection mutations', () => {
   })
 
   test('rewrites multi-row composite identities without disturbing unaffected relationships', async () => {
-    await withDatabase('relationship-composite-rewrite', null, async database => {
+    await withDatabase('relationship-composite-rewrite', async database => {
       await database.tx(async tx => {
         const source = await tx.create('Project', { name: 'Source', title: 'Source' })
         const target = await tx.create('Project', { name: 'Target', title: 'Target' })
@@ -924,7 +925,7 @@ describe('Graph relationship and collection mutations', () => {
             { role: 'member', user: users[2]?.id as string },
           ].sort((left, right) => left.user.localeCompare(right.user)))
       })
-    }, { graph })
+    }, { actor: null, graph })
   })
 
   test('returns zero when an entire relationship update population is unauthorized', async () => {
@@ -932,7 +933,7 @@ describe('Graph relationship and collection mutations', () => {
     const projectId = randomUUID()
     const userA = randomUUID()
     const userB = randomUUID()
-    await withDatabase('collection-unauthorized-update', actor, async database => {
+    await withDatabase('collection-unauthorized-update', async database => {
       expect(await database.edit('Membership', { project: projectId }, { role: 'viewer' }))
         .toEqual({ edited: 0 })
 
@@ -946,6 +947,7 @@ describe('Graph relationship and collection mutations', () => {
         })
       })
     }, {
+      actor: actor,
       graph: restrictedGraph,
       setup: async owner => {
         await owner.sql`
@@ -978,7 +980,7 @@ describe('Graph relationship and collection mutations', () => {
   })
 
   test('rolls back the complete operation when an authorized row fails to write', async () => {
-    await withDatabase('relationship-partial-write', null, async database => {
+    await withDatabase('relationship-partial-write', async database => {
       await database.tx(async tx => {
         const project = await tx.create('Project', { name: 'Partial', title: 'Partial' })
         const keep = await tx.create('User', { email: 'keep@example.com', name: 'Keep' })
@@ -1009,6 +1011,7 @@ describe('Graph relationship and collection mutations', () => {
           ].sort((left, right) => left.user.localeCompare(right.user)))
       })
     }, {
+      actor: null,
       graph,
       setup: async setup => {
         await setup.sql.unsafe(`

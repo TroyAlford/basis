@@ -49,7 +49,7 @@ const options: DatabaseTestOptions = {
 }
 
 test('preserves an optional concrete reference when its target is inaccessible', async () => {
-  await withDatabase('concrete-identity-optional', outsider, async database => {
+  await withDatabase('concrete-identity-optional', async database => {
     expect(await database.query('Document', {
       fields: ['id', 'workspace.name', 'backup.name'],
       where: { id: document },
@@ -58,11 +58,11 @@ test('preserves an optional concrete reference when its target is inaccessible',
       id: document,
       workspace: { entity: 'Workspace', id: workspace, name: 'Shared' },
     }])
-  }, options)
+  }, { ...options, actor: outsider })
 })
 
 test('resolves the inherited name and optional target for an authorized reader', async () => {
-  await withDatabase('concrete-identity-owner', owner, async database => {
+  await withDatabase('concrete-identity-owner', async database => {
     expect(await database.query('Document', {
       fields: ['id', 'workspace.name', 'backup.name'],
       where: { id: document },
@@ -71,5 +71,5 @@ test('resolves the inherited name and optional target for an authorized reader',
       id: document,
       workspace: { entity: 'Workspace', id: workspace, name: 'Shared' },
     }])
-  }, options)
+  }, { ...options, actor: owner })
 })

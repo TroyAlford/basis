@@ -1,6 +1,6 @@
-import { withDatabase } from 'basis/testing'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
 
@@ -70,7 +70,7 @@ interface Collection {
 
 describe('inverse reference identity', () => {
   test('uses the resolved inverse target identity for nested collections', async () => {
-    await withDatabase('inverse-reference-identity', owner, async database => {
+    await withDatabase('inverse-reference-identity', async database => {
       const rows = await queryEntity<{
         readonly id: string,
         readonly profile?: { readonly id: string, readonly items: Collection },
@@ -93,6 +93,7 @@ describe('inverse reference identity', () => {
       expect(offset[0]?.profile?.items.$matched).toBe(2)
       expect(offset[0]?.profile?.items.$total).toBe(2)
     }, {
+      actor: owner,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('User', [

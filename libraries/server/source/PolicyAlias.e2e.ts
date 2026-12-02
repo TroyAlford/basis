@@ -74,7 +74,7 @@ test('installs nested member-read and administrator-write policies', async () =>
   const first = graph.physicalSchema('basis_app', true)
   const second = graph.physicalSchema('basis_app', true)
   expect(second).toEqual(first)
-  await withDatabase('policy-alias-nested', null, async database => {
+  await withDatabase('policy-alias-nested', async database => {
     const policies = await database.sql<{ name: string }[]>`
       SELECT policyname AS name
       FROM pg_policies
@@ -87,7 +87,7 @@ test('installs nested member-read and administrator-write policies', async () =>
       'basis_PanelFace_read',
       'basis_PanelFace_update',
     ])
-  }, { graph })
+  }, { actor: null, graph })
 })
 
 test('keeps member SELECT and administrator writes separate on a composite relationship', async () => {
@@ -101,7 +101,7 @@ test('keeps member SELECT and administrator writes separate on a composite relat
   const panel2 = randomUUID()
   const face = randomUUID()
   const face2 = randomUUID()
-  const seed = async (database: Parameters<Parameters<typeof withDatabase>[2]>[0]): Promise<void> => {
+  const seed = async (database: Parameters<Parameters<typeof withDatabase>[1]>[0]): Promise<void> => {
     await database.sql`
       INSERT INTO "Entity" ("id", "name", "entity")
       VALUES
@@ -148,7 +148,7 @@ test('keeps member SELECT and administrator writes separate on a composite relat
     `
   }
 
-  await withDatabase('policy-alias-admin-and-member', admin, async database => {
+  await withDatabase('policy-alias-admin-and-member', async database => {
     await database.sql`
       INSERT INTO "PanelFace" ("panel.id", "face.id", "position")
       VALUES (${panel}, ${face}, 0), (${panel2}, ${face2}, 0)
@@ -187,5 +187,5 @@ test('keeps member SELECT and administrator writes separate on a composite relat
       WHERE "panel.id" = ${panel} AND "face.id" = ${face2}
       RETURNING "position"
     `).toEqual([{ position: 2 }])
-  }, { graph, setup: seed })
+  }, { actor: admin, graph, setup: seed })
 })

@@ -303,12 +303,14 @@ async function startApplicationOnce(
 /**
  * Build the deterministic page visitor for one running application.
  * @param url - Base application URL.
- * @param headers - Extra same-origin headers for every request.
+ * @param options - Extra headers attached only to the exact application origin.
+ * @param options.headers - Headers to attach on same-origin requests.
+ * @param options.origin - Exact origin allowed to receive the headers.
  * @returns The visit function.
  */
 export function createVisit(
   url: string,
-  headers: Readonly<Record<string, string>> = {},
+  options: { readonly headers?: Readonly<Record<string, string>>, readonly origin?: string } = {},
 ): ApplicationHandle['visit'] {
   return async <T>(
     path: string,
@@ -319,8 +321,11 @@ export function createVisit(
     const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
 
     return await withPage(async page => {
-      await installNetwork(page, visitOptions)
-      if (Object.keys(headers).length > 0) await page.setExtraHTTPHeaders(headers)
+      await installNetwork(page, {
+        ...visitOptions,
+        ...(options.headers === undefined ? {} : { headers: options.headers }),
+        ...(options.origin === undefined ? {} : { headerOrigin: options.origin }),
+      })
       if (visitOptions.init) await visitOptions.init(page)
       await page.goto(`${url}${path}`, { waitUntil: 'load' })
       return await callback(page)

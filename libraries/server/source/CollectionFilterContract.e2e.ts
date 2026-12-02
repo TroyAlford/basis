@@ -1,7 +1,7 @@
-import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { Action, Graph, Security } from './Graph'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 
@@ -94,7 +94,7 @@ describe('flat collection filter contract', () => {
   })
 
   test('keeps entity and record item/count filters independently bound', async () => {
-    await withDatabase('flat-filter-contract', null, async database => {
+    await withDatabase('flat-filter-contract', async database => {
       const definition = database.entities.entity('Printing')
       if (definition === undefined) throw new Error('Printing definition missing')
       const options = {
@@ -158,6 +158,7 @@ describe('flat collection filter contract', () => {
       const expected = readFileSync(new URL('./FlatFilteredCollection.expected.sql', import.meta.url), 'utf8')
       expect(compiled.sql.replace(/\), "/gu, '),\n"')).toMatchIndented(expected)
     }, {
+      actor: null,
       graph,
       setup: async (database: DatabaseContext) => {
         await database.create('Printing', { id: printing, name: 'Printing' })
