@@ -2008,12 +2008,28 @@ async function writeKeyedIdentities(
     ? sqlFragment` WHERE ${sqlText(quote('updated'))}.${sqlText(quote('ord'))} IS NOT NULL`
     : sqlFragment``
   const transitions: IdentityTransition[] = []
+  const failure = `The resulting ${target.target} state is not authorized for update`
   for (const population of keyedPopulations(
     target.keyColumns,
     identities,
     assignmentValues + comparisonValues,
   )) {
-    const statement = sqlFragment`WITH ${population.cte}, ${
+    const targeting = comparisons.length === 0
+      ? sqlFragment``
+      : sqlFragment`, ${sqlText(quote('targeted'))} AS (
+        SELECT ${sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))}
+        FROM ${sqlText(quote(target.table))} AS ${sqlText(quote('r'))}
+        JOIN ${sqlText(quote('population'))} ON ${sqlText(population.join)}
+        WHERE ${sqlConcat(comparisons, ' OR ')}
+      )`
+    const targeted = comparisons.length === 0
+      ? sqlFragment`FALSE AS ${sqlText(quote('targeted'))}`
+      : sqlFragment`EXISTS (
+        SELECT 1 FROM ${sqlText(quote('targeted'))} ${sqlText(quote('t'))}
+        WHERE ${sqlText(quote('t'))}.${sqlText(quote('ord'))} = ${
+          sqlText(quote('population'))}.${sqlText(quote('ord'))}
+      ) AS ${sqlText(quote('targeted'))}`
+    const statement = sqlFragment`WITH ${population.cte}${targeting}, ${
       sqlText(quote('updated'))} AS (UPDATE ${sqlText(quote(target.table))} AS ${
       sqlText(quote('r'))} SET ${sqlConcat(sets, ', ')} FROM ${
       sqlText(quote('population'))} WHERE ${sqlText(population.join)}${changed} RETURNING ${
@@ -2021,17 +2037,21 @@ async function writeKeyedIdentities(
       sqlText(updatedKeys.join(', '))})
       SELECT ${sqlText(quote('population'))}.${sqlText(quote('ord'))} AS ${sqlText(quote('ord'))},
         ${sqlText(changedKeys.join(', '))},
+        ${targeted},
         (${sqlText(quote('updated'))}.${sqlText(quote('ord'))} IS NOT NULL) AS ${
           sqlText(quote('changed'))}
       FROM ${sqlText(quote('population'))}
       ${join} ${sqlText(quote('updated'))} ON ${sqlText(quote('updated'))}.${
         sqlText(quote('ord'))} = ${sqlText(quote('population'))}.${sqlText(quote('ord'))}${filter}`
     const rows = await execute(sql, fragmentStatement(statement))
+    if (requireComplete && rows.some(row => row.targeted === true && row.changed !== true)) {
+      throw new MutationError('authorization', failure)
+    }
     transitions.push(...keyedTransitions(
       population,
       rows,
       target.target,
-      `The resulting ${target.target} state is not authorized for update`,
+      failure,
       requireComplete,
     ))
   }

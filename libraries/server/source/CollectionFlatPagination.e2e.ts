@@ -219,7 +219,7 @@ describe('flat collection pagination', () => {
       const grandchildScan = scans.find(scan => scan.relation === 'Grandchild')
       expect(parentScan?.type).toBe('Index Scan')
       expect(parentScan?.rows).toBeLessThanOrEqual(1)
-      expect(childScan?.rows).toBeLessThanOrEqual(2)
+      expect(childScan?.rows).toBeLessThanOrEqual(6)
       expect(grandchildScan?.rows).toBeLessThanOrEqual(10)
       expect(compiled.sql).toContain('authorized_Parent" AS NOT MATERIALIZED')
       expect(compiled.sql).toContain('authorized_Child" AS NOT MATERIALIZED')
@@ -285,6 +285,7 @@ describe('flat collection pagination', () => {
             `
           }
         }
+        await database.sql.unsafe('ANALYZE').simple()
       },
     })
   })

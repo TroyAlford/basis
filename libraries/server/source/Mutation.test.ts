@@ -446,21 +446,31 @@ describe('Mutation', () => {
       { id: '00000000-0000-4000-8000-000000000001' },
       { status: 'done' },
     )
-    const jobUpdate = job.calls.find(call => call.sql.includes('SET "status" = $2'))
+    const jobUpdate = job.calls.find(call => call.sql.includes('SET "status" = $3'))
     expect(jobUpdate?.sql).toMatchSQL(`
-WITH "population"("ord", "k0") AS (VALUES (0, $1)), "updated" AS (
-  UPDATE "Job" AS "r" SET "status" = $2 FROM "population"
-  WHERE "r"."id" = "population"."k0" AND ("r"."status" IS DISTINCT FROM $3)
+WITH "population"("ord", "k0") AS (VALUES (0, $1)), "targeted" AS (
+  SELECT "population"."ord" AS "ord"
+  FROM "Job" AS "r"
+  JOIN "population" ON "r"."id" = "population"."k0"
+  WHERE "r"."status" IS DISTINCT FROM $2
+), "updated" AS (
+  UPDATE "Job" AS "r" SET "status" = $3 FROM "population"
+  WHERE "r"."id" = "population"."k0" AND ("r"."status" IS DISTINCT FROM $4)
   RETURNING "population"."ord" AS "ord", "r"."id" AS "id"
 )
 SELECT "population"."ord" AS "ord",
   CASE WHEN "updated"."ord" IS NULL THEN "population"."k0" ELSE "updated"."id" END AS "id",
+  EXISTS (
+    SELECT 1 FROM "targeted" "t"
+    WHERE "t"."ord" = "population"."ord"
+  ) AS "targeted",
   ("updated"."ord" IS NOT NULL) AS "changed"
 FROM "population"
 LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
 `)
     expect(jobUpdate?.values).toEqual([
       '00000000-0000-4000-8000-000000000001',
+      'done',
       'done',
       'done',
     ])
@@ -476,22 +486,31 @@ LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
       { pet: '00000000-0000-4000-8000-000000000003' },
     )
     const relationshipUpdate = relationship.calls.find(call => (
-      call.sql.includes('SET "pet.id" = $3')
+      call.sql.includes('SET "pet.id" = $4')
     ))
     expect(relationshipUpdate?.sql).toMatchSQL(`
-WITH "population"("ord", "k0", "k1") AS (VALUES (0, $1, $2)), "updated" AS (
+WITH "population"("ord", "k0", "k1") AS (VALUES (0, $1, $2)), "targeted" AS (
+  SELECT "population"."ord" AS "ord"
+  FROM "PetJob" AS "r"
+  JOIN "population" ON "r"."pet.id" = "population"."k0" AND "r"."job.id" = "population"."k1"
+  WHERE "r"."pet.id" IS DISTINCT FROM $3
+), "updated" AS (
   UPDATE "PetJob" AS "r"
-  SET "pet.id" = $3, "lastUpdatedAt" = statement_timestamp(),
+  SET "pet.id" = $4, "lastUpdatedAt" = statement_timestamp(),
     "lastUpdatedBy.id" = (SELECT u."id" FROM "User" u
       WHERE u."id" = nullif(current_setting('actor.id', true), '') LIMIT 1)
   FROM "population"
   WHERE "r"."pet.id" = "population"."k0" AND "r"."job.id" = "population"."k1"
-    AND ("r"."pet.id" IS DISTINCT FROM $4)
+    AND ("r"."pet.id" IS DISTINCT FROM $5)
   RETURNING "population"."ord" AS "ord", "r"."pet.id" AS "pet.id", "r"."job.id" AS "job.id"
 )
 SELECT "population"."ord" AS "ord",
   CASE WHEN "updated"."ord" IS NULL THEN "population"."k0" ELSE "updated"."pet.id" END AS "pet.id",
   CASE WHEN "updated"."ord" IS NULL THEN "population"."k1" ELSE "updated"."job.id" END AS "job.id",
+  EXISTS (
+    SELECT 1 FROM "targeted" "t"
+    WHERE "t"."ord" = "population"."ord"
+  ) AS "targeted",
   ("updated"."ord" IS NOT NULL) AS "changed"
 FROM "population"
 LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
@@ -499,6 +518,7 @@ LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
     expect(relationshipUpdate?.values).toEqual([
       '00000000-0000-4000-8000-000000000002',
       '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000003',
       '00000000-0000-4000-8000-000000000003',
       '00000000-0000-4000-8000-000000000003',
     ])
