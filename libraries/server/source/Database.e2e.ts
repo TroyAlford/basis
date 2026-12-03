@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { accountDefinition, noteDefinition, numberRowDefinition, useDatabaseFixture } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
+import type { Database } from './Database'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Operator } from './Operator'
@@ -90,6 +91,32 @@ describe('Server database lifecycle', () => {
       })).rejects.toMatchObject({ errno: '42P01' })
       expect(await count()).toBe(1)
     }, { fresh: true })
+  })
+
+  test('preserves awaited callback arrays across pooled and savepoint boundaries', async () => {
+    let thenInvoked = false
+    const opaque = {
+      then(resolve: (value: string) => void) {
+        thenInvoked = true
+        resolve('resolved')
+      },
+    }
+    const run = (database: Pick<Database, 'tx'>) => database.tx(async sql => {
+      void sql
+      return [1, opaque] as const
+    })
+    const { database } = await useDatabaseFixture('transaction-result-pooled')
+    const pooled = await run(database)
+    expect(pooled).toHaveLength(2)
+    expect(pooled[1]).toBe(opaque)
+    expect(thenInvoked).toBe(false)
+
+    await withDatabase('transaction-result-savepoint', async fixture => {
+      const nested = await run(fixture)
+      expect(nested).toHaveLength(2)
+      expect(nested[1]).toBe(opaque)
+      expect(thenInvoked).toBe(false)
+    })
   })
 
   test('creates physical tables from canonical entities and reruns safely', async () => {

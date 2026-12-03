@@ -184,16 +184,18 @@ describe('Graph validation constraints', () => {
   })
 
   test('restores Graph write tracking when a savepoint rolls back', async () => {
+    let deleteRan = false
     await expect(withDatabase('validation-savepoint-invalid', null, async database => {
-      const savepoint = database.sql.savepoint as unknown as <T>(
-        work: (sql: DatabaseTransaction) => T | Promise<T>,
-      ) => Promise<T>
-      await database.edit('Document', { id: rows.validDocument }, { flag: false })
-      await savepoint(async sql => {
-        await sql.delete('Document', { id: rows.validDocument })
-        throw new Error('roll back only the delete')
-      }).catch(() => undefined)
+      await database.tx(async sql => {
+        await sql.edit('Document', { id: rows.validDocument }, { flag: false })
+        await sql.savepoint(async nested => {
+          deleteRan = true
+          await nested.delete('Document', { id: rows.validDocument })
+          throw new Error('roll back only the delete')
+        }).catch(() => undefined)
+      })
     })).rejects.toThrow('documentFlag')
+    expect(deleteRan).toBe(true)
 
     await withDatabase('validation-savepoint-valid', null, async database => {
       const savepoint = database.sql.savepoint as unknown as <T>(
@@ -243,10 +245,59 @@ describe('Graph validation constraints', () => {
       await expect(savepoint(async () => {
         throw new Error('savepoint rollback')
       })).rejects.toThrow('savepoint rollback')
-      expect(await database.sql.test(async sql => {
-        await sql.create('Owner', { label: 'Test', name: 'Test' })
+      expect(await database.tx(async sql => sql.test(async nested => {
+        await nested.create('Owner', { label: 'Test', name: 'Test' })
         return 'test'
-      })).toBe('test')
+      }))).toBe('test')
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: 'Test' },
+      })).toEqual([])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: 'Savepoint' },
+      })).toHaveLength(1)
+    })
+  })
+
+  test('owner elevation uses canonical validation for direct CRUD and transactions', async () => {
+    await withDatabase('validation-owner-crud', null, async database => {
+      await database.asOwner(async owner => {
+        await expect(owner.create('Document', {
+          flag: true,
+          name: 'Owner invalid',
+          note: 'note',
+          owner: rows.ownerB,
+          revision: rows.revisionA,
+          status: 'ok',
+          title: 'Owner invalid',
+        })).rejects.toThrow('consistentRevisionOwner')
+        expect(await owner.query('Document', {
+          fields: ['id'],
+          where: { title: 'Owner invalid' },
+        })).toEqual([])
+
+        await owner.tx(async sql => {
+          const document = await sql.create('Document', {
+            flag: true,
+            name: 'Owner repair',
+            note: 'note',
+            owner: rows.ownerB,
+            revision: rows.revisionA,
+            status: 'ok',
+            title: 'Owner repair',
+          })
+          await sql.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
+        })
+      })
+      expect(await database.query('Document', {
+        fields: ['title'],
+        where: { title: 'Owner repair' },
+      })).toEqual([{ title: 'Owner repair' }])
+      expect(await database.query('Document', {
+        fields: ['id'],
+        where: { title: 'Owner invalid' },
+      })).toEqual([])
     })
   })
 })

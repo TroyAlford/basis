@@ -1,4 +1,4 @@
-import type { SQL as BunSQL } from 'bun'
+import type { TransactionSQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { toMatchSQL } from '../testing/toMatchSQL'
 import { EntityDefinitions } from './EntityDefinitions'
@@ -146,7 +146,7 @@ class FakeSQL {
  * @returns The mutation vocabulary.
  */
 function runner(sql: FakeSQL) {
-  return mutationRunner(definitions, sql as unknown as BunSQL)
+  return mutationRunner(definitions, sql as unknown as TransactionSQL)
 }
 
 /**

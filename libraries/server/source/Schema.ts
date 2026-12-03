@@ -2151,24 +2151,11 @@ export async function applyMigration(
       version: artifact.version,
     }
   }
-  return withMigrationContext(sql, execute)
-}
-
-/**
- * Run migration work in the caller transaction when one exists, otherwise start one.
- * @param sql - Administrative SQL capability.
- * @param work - Transaction-scoped migration work.
- * @returns The work result.
- */
-async function withMigrationContext<T>(
-  sql: BunSQL,
-  work: (tx: BunSQL) => Promise<T>,
-): Promise<T> {
   const savepoint = (sql as Partial<TransactionSQL>).savepoint
   if (typeof savepoint === 'function') {
-    return await savepoint.call(sql, async () => work(sql)) as T
+    return await savepoint.call(sql, (tx: BunSQL) => execute(tx)) as MigrationApplyResult
   }
-  return sql.begin(work)
+  return sql.begin(execute)
 }
 
 /**
@@ -2312,7 +2299,7 @@ export async function readiness(
   if (artifactChecksum(artifact) !== artifact.checksum) {
     throw new MigrationError('MIGRATION_CHECKSUM', 'Migration artifact checksum does not match its contents')
   }
-  return withMigrationContext(sql, async tx => {
+  const execute = async (tx: BunSQL): Promise<MigrationReadiness> => {
     if (artifact.schema) await tx.unsafe(`SET LOCAL search_path TO ${quote(artifact.schema)}`).simple()
     const actual = withoutSubstrateFunctions(stripMigrationLedger(await introspect(tx)))
     const expected = withoutSubstrateFunctions(artifact.expected)
@@ -2332,7 +2319,12 @@ export async function readiness(
       ready: discrepancies.length === 0,
       targetHash: artifact.targetHash,
     }
-  })
+  }
+  const savepoint = (sql as Partial<TransactionSQL>).savepoint
+  if (typeof savepoint === 'function') {
+    return await savepoint.call(sql, (tx: BunSQL) => execute(tx)) as MigrationReadiness
+  }
+  return sql.begin(execute)
 }
 
 /**

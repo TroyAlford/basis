@@ -8,7 +8,7 @@ import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { runAsActor } from '../source/ActorContext'
-import type { DatabaseTransaction, DatabaseTransactionExtensions, OwnerDatabase } from '../source/Database'
+import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
 import { PostgresDatabase, RollbackSignal } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
@@ -519,9 +519,8 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   use(entities: EntityDefinitions): Promise<void>,
 }
 
-/** Mutable fixture-only metadata over one canonical transaction capability. */
+/** Mutable fixture-only schema metadata over one canonical database capability. */
 interface FixtureContextState {
-  entities: EntityDefinitions,
   schema: string,
 }
 
@@ -535,10 +534,35 @@ interface FixtureContextOptions {
   readonly schemaFor?: (entities: EntityDefinitions) => Promise<string>,
 }
 
+/** The canonical operations exposed by one fixture database scope. */
+type DatabaseOperations = Omit<OwnerDatabase, 'sql'> & {
+  /** Callable Graph transaction capability. */
+  readonly sql: DatabaseTransaction,
+}
+
 /**
- * Expose canonical database operations without connection lifecycle methods.
+ * Bind the canonical database operations to one narrow fixture projection.
  * @param database - Canonical database capability.
- * @param state - Mutable fixture metadata over the same transaction.
+ * @returns Already-bound canonical operations.
+ */
+function databaseOperations(database: PostgresDatabase): DatabaseOperations {
+  return {
+    create: database.create.bind(database) as OwnerDatabase['create'],
+    delete: database.delete.bind(database),
+    edit: database.edit.bind(database),
+    query: database.query.bind(database),
+    get sql() {
+      return database.sql as DatabaseTransaction
+    },
+    tx: database.tx.bind(database),
+    upsert: database.upsert.bind(database),
+  }
+}
+
+/**
+ * Expose canonical database operations plus fixture-only orchestration.
+ * @param database - Canonical database capability.
+ * @param state - Mutable fixture schema metadata.
  * @param options - Fixture-only elevation and schema selection.
  * @returns The consumer-facing fixture context.
  */
@@ -547,26 +571,11 @@ function fixtureContext(
   state: FixtureContextState,
   options: FixtureContextOptions = {},
 ): DatabaseContext {
-  const transaction = database.sql as DatabaseTransaction
-  const restrictedSql = new Proxy(transaction, {
-    apply: (target, _thisArg, args) => {
-      options.assertRestricted?.()
-      return Reflect.apply(target, target, args)
-    },
-    get: (target, property) => {
-      options.assertRestricted?.()
-      const value = Reflect.get(target, property, target)
-      if (typeof value !== 'function') return value
-      return (...args: unknown[]) => {
-        options.assertRestricted?.()
-        return Reflect.apply(value, target, args)
-      }
-    },
-  }) as DatabaseTransaction
-  const extras = {
+  const operations = databaseOperations(database)
+  const context: DatabaseContext = {
     get asOwner() {
-      return options.asOwner ?? (<T>(work: (database: OwnerDatabase) => Promise<T>) => (
-        work(context as OwnerDatabase)
+      return options.asOwner ?? (<T>(work: (owner: OwnerDatabase) => Promise<T>) => (
+        work(databaseOperations(database))
       ))
     },
     get captureError() {
@@ -574,7 +583,7 @@ function fixtureContext(
         options.assertRestricted?.()
         let failure: unknown
         try {
-          await (database.sql as DatabaseTransaction).savepoint(async () => {
+          await operations.sql.savepoint(async () => {
             try {
               await work(context)
             } catch (error) {
@@ -589,78 +598,39 @@ function fixtureContext(
         return failure
       }
     },
+    create: operations.create,
+    delete: operations.delete,
+    edit: operations.edit,
     get entities() {
-      return state.entities
+      const entities = database.entities
+      if (!entities) throw new Error('No entity definitions are configured for this database')
+      return entities
     },
+    query: operations.query,
     get schema() {
       return state.schema
     },
     get sql() {
-      return restrictedSql
+      return operations.sql
     },
+    tx: operations.tx,
+    upsert: operations.upsert,
     get use() {
       return async (entities: EntityDefinitions): Promise<void> => {
         options.assertRestricted?.()
         if (!options.schemaFor) throw new Error('Schema selection is not available')
         const schema = await options.schemaFor(entities)
+        database.use(entities)
         if (schema !== state.schema) {
           await database.sql.unsafe(
             `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
           ).simple()
           state.schema = schema
         }
-        state.entities = entities
       }
     },
   }
-  const hidden = new Set(['close', 'closed', 'connect'])
-  const context = new Proxy(database, {
-    get: (target, property) => {
-      if (hidden.has(String(property))) return undefined
-      if (property in extras) return Reflect.get(extras, property, extras)
-      options.assertRestricted?.()
-      const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  }) as unknown as DatabaseContext
   return context
-}
-
-/**
- * Expose one canonical transaction as an owner capability with a fixed lifetime.
- * @param transaction - Canonical Graph transaction for the owner savepoint.
- * @param state - Fixture metadata over the same transaction.
- * @param assertLive - Lifetime assertion owned by the elevation scope.
- * @param transactionWork - Canonical transaction operation for this scope.
- * @returns The owner database capability.
- */
-function ownerContext(
-  transaction: DatabaseTransaction,
-  state: FixtureContextState,
-  assertLive: () => void,
-  transactionWork: <T>(work: (database: DatabaseTransaction) => T | Promise<T>) => Promise<T>,
-): OwnerDatabase {
-  const owner = new Proxy(transaction, {
-    apply: (target, _thisArg, args) => {
-      assertLive()
-      return Reflect.apply(target, target, args)
-    },
-    get: (target, property) => {
-      assertLive()
-      if (property === 'entities') return state.entities
-      if (property === 'schema') return state.schema
-      if (property === 'sql') return owner
-      if (property === 'tx') {
-        return <T>(work: (database: DatabaseTransaction) => T | Promise<T>) => {
-          assertLive()
-          return transactionWork(work)
-        }
-      }
-      const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  }) as unknown as OwnerDatabase
-  return owner
 }
 
 /** A started in-process database fixture. */
@@ -1201,11 +1171,10 @@ export async function withDatabase<T>(
   const schema = custom
     ? await fixture.schemaFor(entities, { appRole, graph: options.graph })
     : fixture.fixtureSchema
-  const state: FixtureContextState = { entities, schema }
-  const connection = await fixture.database.sql.reserve()
-  let database: PostgresDatabase | null = null
+  const state: FixtureContextState = { schema }
   let appRoleActive = false
   let ownerActive = false
+  let activeDatabase: PostgresDatabase | null = null
   const assertRestricted = (): void => {
     if (ownerActive) {
       throw new Error('Ordinary database access is unavailable during fixture owner elevation')
@@ -1216,48 +1185,37 @@ export async function withDatabase<T>(
   ): Promise<Result> => {
     if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
     assertRestricted()
-    if (!database) throw new Error('The fixture transaction is not active')
-    const activeDatabase = database
+    if (!activeDatabase) throw new Error('The fixture transaction is not active')
+    const database = activeDatabase
     const restoreAppRole = appRoleActive
-    let live = true
-    const assertLive = (): void => {
-      if (!live) throw new Error('Fixture owner capability is no longer active')
-    }
     ownerActive = true
     try {
-      const savepoint = (database.sql as DatabaseTransaction)
-        .savepoint as DatabaseTransactionExtensions['savepoint']
-      return await savepoint(async ownerTransaction => {
-        assertLive()
-        await ownerTransaction.unsafe('reset role').simple()
-        return await work(ownerContext(
-          ownerTransaction,
-          state,
-          assertLive,
-          innerWork => activeDatabase.tx(innerWork),
-        ))
-      })
+      return await database.withinSavepoint(
+        async ownerDatabase => {
+          await ownerDatabase.sql.unsafe('reset role').simple()
+          return await work(databaseOperations(ownerDatabase))
+        },
+        async transaction => {
+          if (restoreAppRole) {
+            await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+          }
+        },
+      )
     } finally {
-      try {
-        if (restoreAppRole) {
-          await database.sql.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
-        }
-      } finally {
-        live = false
-        ownerActive = false
-      }
+      ownerActive = false
     }
   }
-  let safeToRelease = true
-  try {
-    return await runAsActor({ id: actor }, async () => {
-      let result!: T
-      try {
-        await connection.begin(async transaction => {
-          database = new PostgresDatabase({
-            entities: () => state.entities,
-            transaction,
-          })
+  return runAsActor({ id: actor }, async () => {
+    let result!: T
+    try {
+      const completed = await fixture.database.sql.begin(async transaction => {
+        const database = new PostgresDatabase({
+          entities,
+          guard: assertRestricted,
+          transaction,
+        })
+        activeDatabase = database
+        try {
           await database.connect()
           await transaction.unsafe(
             `set local search_path to ${quoteIdentifier(state.schema)}, public, basis, pg_temp`,
@@ -1271,23 +1229,23 @@ export async function withDatabase<T>(
           await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
           appRoleActive = true
           await database.connect()
-          await (database.sql as DatabaseTransaction).test(async () => callback(context))
-        })
-      } catch (error) {
-        if (error instanceof RollbackSignal) result = error.value as T
-        else throw error
-      }
-      return result
-    })
-  } finally {
-    await database?.close()
-    try {
-      await connection.unsafe('reset all').simple()
-    } catch {
-      safeToRelease = false
+          return {
+            result: await (database.sql as DatabaseTransaction).test(
+              () => callback(context),
+            ),
+          }
+        } finally {
+          await database.close()
+          activeDatabase = null
+        }
+      })
+      result = completed.result
+    } catch (error) {
+      if (error instanceof RollbackSignal) result = error.value as T
+      else throw error
     }
-    if (safeToRelease) connection.release()
-  }
+    return result
+  })
 }
 
 /** Entity and schema options for one internal owner proof. */
@@ -1318,49 +1276,47 @@ export async function withOwnerDatabase<T>(
   const fixture = await useDatabaseFixture(label)
   const entities = options.entities ?? fixture.entities
   const schema = options.fresh ? committedSchemaName() : await fixture.schemaFor(entities)
-  const state: FixtureContextState = { entities, schema }
-  const connection = await fixture.database.sql.reserve()
-  let database: PostgresDatabase | null = null
-  let safeToRelease = true
+  const state: FixtureContextState = { schema }
+  if (options.fresh) {
+    await fixture.database.sql.unsafe(`create schema ${quoteIdentifier(schema)}`).simple()
+  }
   try {
-    await connection.unsafe('reset role').simple()
-    if (options.fresh) {
-      await connection.unsafe(`create schema ${quoteIdentifier(schema)}`).simple()
-    }
     let result!: T
-    const rollback = new RollbackSignal()
     try {
-      await connection.begin(async transaction => {
-        database = new PostgresDatabase({
-          entities: () => state.entities,
+      const completed = await fixture.database.sql.begin(async transaction => {
+        const database = new PostgresDatabase({
+          entities,
           transaction,
         })
-        await database.connect()
-        await transaction.unsafe(
-          `set local search_path to ${quoteIdentifier(state.schema)}`,
-        ).simple()
-        const context = fixtureContext(database, state, {
-          schemaFor: nextEntities => fixture.schemaFor(nextEntities),
-        })
-        result = await callback(context)
-        if (!options.commit) throw rollback
+        try {
+          await database.connect()
+          await transaction.unsafe('reset role').simple()
+          await transaction.unsafe(
+            `set local search_path to ${quoteIdentifier(state.schema)}`,
+          ).simple()
+          const context = fixtureContext(database, state, {
+            schemaFor: nextEntities => fixture.schemaFor(nextEntities),
+          })
+          return {
+            result: options.commit
+              ? await callback(context)
+              : await (database.sql as DatabaseTransaction).test(() => callback(context)),
+          }
+        } finally {
+          await database.close()
+        }
       })
+      result = completed.result
     } catch (error) {
-      if (error !== rollback) throw error
+      if (error instanceof RollbackSignal) result = error.value as T
+      else throw error
     }
     return result
   } finally {
-    await database?.close()
-    try {
-      await connection.unsafe('reset all').simple()
-    } catch {
-      safeToRelease = false
-    }
     if (options.fresh) {
-      await connection.unsafe(`drop schema if exists ${quoteIdentifier(schema)} cascade`)
+      await fixture.database.sql.unsafe(`drop schema if exists ${quoteIdentifier(schema)} cascade`)
         .simple().catch(() => undefined)
     }
-    if (safeToRelease) connection.release()
   }
 }
 

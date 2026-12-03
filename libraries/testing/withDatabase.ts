@@ -24,9 +24,7 @@ type WithDatabaseCallback<T> = (database: WithDatabaseContext) => Promise<T>
 function publicOptions(options: WithDatabaseOptions | undefined): DatabaseTestOptions {
   return {
     ...(options?.graph === undefined ? {} : { graph: options.graph }),
-    ...(options?.setup === undefined ? {} : {
-      setup: async (database: DatabaseContext) => options.setup?.(database),
-    }),
+    ...(options?.setup === undefined ? {} : { setup: options.setup }),
   }
 }
 
@@ -66,14 +64,14 @@ export function withDatabase<T>(
     return withInternalDatabase(
       label,
       null,
-      database => actorOrCallback(database),
+      actorOrCallback,
       publicOptions(callbackOrOptions as WithDatabaseOptions | undefined),
     )
   }
   return withInternalDatabase(
     label,
     actorOrCallback,
-    database => (callbackOrOptions as WithDatabaseCallback<T>)(database),
+    callbackOrOptions as WithDatabaseCallback<T>,
     publicOptions(maybeOptions),
   )
 }
