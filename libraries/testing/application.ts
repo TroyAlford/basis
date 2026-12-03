@@ -447,13 +447,22 @@ export interface WithApplicationServices<AppContext extends object = Record<stri
   },
 }
 
+/** One immutable per-test application scope record. */
+interface ApplicationScopeRecord {
+  /** Whether this record still accepts work. */
+  active: boolean,
+  /** Scoped database capability for the test. */
+  readonly database: PostgresDatabase,
+  /** Work currently in flight. */
+  readonly pending: Set<Promise<unknown>>,
+  /** Opaque listener token. */
+  readonly token: string,
+}
+
 /** Per-server binding for the active application test scope. */
 class ApplicationScope {
-  readonly #als = new AsyncLocalStorage<DatabaseTransactionScope>()
-  #active = false
-  #database: PostgresDatabase | null = null
-  #inflight = 0
-  #token: string | null = null
+  readonly #als = new AsyncLocalStorage<ApplicationScopeRecord>()
+  #record: ApplicationScopeRecord | null = null
   readonly origin: string
 
   /**
@@ -465,56 +474,82 @@ class ApplicationScope {
   }
 
   /**
-   * Begin one application test scope.
+   * Begin one immutable application test scope.
    * @param database - Scoped fixture database capability.
-   * @returns The opaque request token.
+   * @returns The scope record.
    */
-  begin(database: PostgresDatabase): string {
-    if (this.#active) throw new Error('withApplication: the previous scope is still active')
-    this.#active = true
-    this.#database = database
-    this.#inflight = 0
-    this.#token = randomUUID()
-    return this.#token
+  begin(database: PostgresDatabase): ApplicationScopeRecord {
+    if (this.#record?.active) throw new Error('withApplication: the previous scope is still active')
+    const record: ApplicationScopeRecord = {
+      active: true,
+      database,
+      pending: new Set(),
+      token: randomUUID(),
+    }
+    this.#record = record
+    return record
   }
 
   /**
-   * The active transaction in this application's call tree.
-   * @returns The active root, or undefined outside the callback.
+   * The root for the exact live record in this application's call tree.
+   * @param record - Expected record.
+   * @returns The root, or undefined when the record is not current and live.
    */
-  get current(): DatabaseTransactionScope | undefined {
-    return this.#als.getStore()
-  }
-
-  /** Mark the scope closed so late work fails closed. */
-  close(): void {
-    this.#active = false
+  rootFor(record: ApplicationScopeRecord): DatabaseTransactionScope | undefined {
+    const current = this.#als.getStore()
+    return current === record && record === this.#record && record.active
+      ? record.database.scope
+      : undefined
   }
 
   /**
-   * Wait for every request already inside the scope to settle.
+   * The root of the current live record.
+   * @returns The root, or undefined outside the callback.
+   */
+  currentRoot(): DatabaseTransactionScope | undefined {
+    const record = this.#als.getStore()
+    return record && record === this.#record && record.active ? record.database.scope : undefined
+  }
+
+  /**
+   * Mark one record closed so late work fails closed.
+   * @param record - Record to close.
+   */
+  close(record: ApplicationScopeRecord): void {
+    if (record === this.#record) record.active = false
+  }
+
+  /**
+   * Wait for every owned unit in one record to settle.
+   * @param record - Record to drain.
    * @returns A promise that resolves once no work remains.
    */
-  async drained(): Promise<void> {
-    const deadline = Date.now() + 5_000
-    while (this.#inflight > 0) {
-      if (Date.now() > deadline) throw new Error('withApplication: request did not drain')
-      await Bun.sleep(5)
-    }
+  async drained(record: ApplicationScopeRecord): Promise<void> {
+    const timeout = Bun.sleep(5_000).then(() => {
+      throw new Error('withApplication: request did not drain')
+    })
+    await Promise.race([
+      Promise.allSettled([...record.pending]),
+      timeout,
+    ])
   }
 
   /**
-   * Run work under this scope.
+   * Run work under one exact live record.
+   * @param record - Expected record.
    * @param work - Request work.
    * @returns The work result.
    */
-  async run<T>(work: () => T | Promise<T>): Promise<T> {
-    if (!this.#active || !this.#database) throw new Error('Test application scope is missing or expired')
-    this.#inflight += 1
+  async run<T>(record: ApplicationScopeRecord, work: () => T | Promise<T>): Promise<T> {
+    if (record !== this.#record || !record.active) {
+      throw new Error('Test application scope is missing or expired')
+    }
+    const pending = this.#als.run(record, async () => await work()) as Promise<T>
+    record.pending.add(pending)
     try {
-      return await this.#als.run(this.#database.scope, work)
+      return await pending
     } finally {
-      this.#inflight -= 1
+      record.pending.delete(pending)
     }
   }
 
@@ -526,16 +561,18 @@ class ApplicationScope {
    */
   runRequest = async <T>(request: Request, work: () => T | Promise<T>): Promise<T> => {
     try {
-      if (this.current) return await work()
+      const record = this.#als.getStore()
+      if (record && record === this.#record && record.active) return await work()
       const token = request.headers.get('x-basis-test-scope')
       if (!token) throw new Error('Database-backed application request requires an active test scope')
       if (new URL(request.url).origin !== this.origin) {
         throw new Error('Test application scope token is only valid on the fixture origin')
       }
-      if (token !== this.#token || !this.#active) {
+      const current = this.#record
+      if (!current || !current.active || token !== current.token) {
         throw new Error('Test application scope is missing or expired')
       }
-      return await this.run(work)
+      return await this.run(current, work)
     } catch (error) {
       return new Response(error instanceof Error ? error.message : String(error), {
         status: 500,
@@ -630,28 +667,31 @@ async function withApplicationDatabase<T, AppContext extends object = Record<str
   await previous
   try {
     return await withDatabase(`application:${schema}`, async db => {
-      const token = app.scope.begin(db as PostgresDatabase)
+      const record = app.scope.begin(db as PostgresDatabase)
+      const token = record.token
       try {
         const visit = createVisit(app.url, { token })
-        return await app.scope.run(async () => await work({
+        return await app.scope.run(record, async () => await work({
           db,
           request: async (path, init) => {
             const target = new URL(path, app.url)
             if (target.origin !== app.url) {
               throw new Error('withApplication: request path must stay on the fixture origin')
             }
-            return await app.scope.run(() => fetchScoped(target, init, app.url, token))
+            return await app.scope.run(record, () => fetchScoped(target, init, app.url, token))
           },
           server: app.server as Server<AppContext>,
           url: app.url,
-          visit: (async (path: string, optionsOrFn: unknown, maybeFn?: unknown) => await app.scope.run(async () => {
-            if (typeof optionsOrFn === 'function') return await visit(path, optionsOrFn as never)
-            return await visit(path, optionsOrFn as never, maybeFn as never)
-          })) as WithApplicationServices<AppContext>['visit'],
+          visit: (async (path: string, optionsOrFn: unknown, maybeFn?: unknown) => (
+            await app.scope.run(record, async () => {
+              if (typeof optionsOrFn === 'function') return await visit(path, optionsOrFn as never)
+              return await visit(path, optionsOrFn as never, maybeFn as never)
+            })
+          )) as WithApplicationServices<AppContext>['visit'],
         }))
       } finally {
-        app.scope.close()
-        await app.scope.drained()
+        app.scope.close(record)
+        await app.scope.drained(record)
       }
     }, {
       actor: options.actor ?? null,
@@ -678,15 +718,19 @@ async function fetchScoped(
   token: string,
 ): Promise<Response> {
   const headers = new Headers(init?.headers)
+  const manual = init?.redirect === 'manual'
   let target = url
   for (let hop = 0; hop < 5; hop += 1) {
-    if (target.origin === origin) headers.set('x-basis-test-scope', token)
-    else headers.delete('x-basis-test-scope')
+    if (target.origin !== origin) {
+      throw new Error('withApplication: redirect left the fixture origin')
+    }
+    headers.set('x-basis-test-scope', token)
     const response = await fetch(target, {
       ...init,
       headers,
       redirect: 'manual',
     })
+    if (manual) return response
     const location = response.headers.get('location')
     if (!location || response.status < 300 || response.status >= 400) return response
     target = new URL(location, target)
@@ -737,7 +781,7 @@ async function startInProcessApplication(
   let scope: ApplicationScope | null = null
   const database = PostgresDatabase.scoped(
     () => {
-      const root = scope?.current
+      const root = scope?.currentRoot()
       if (!root) throw new Error('Database-backed application request requires an active test scope')
       return root
     },

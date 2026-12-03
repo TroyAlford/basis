@@ -64,16 +64,20 @@ export const isRequestAllowed = (url: string, options: NetworkOptions = {}): boo
  * @param options - Allowed hosts and stubs.
  */
 export async function installNetwork(page: Page, options: NetworkOptions = {}): Promise<void> {
-  await page.route('**', route => {
+  await page.route('**', async route => {
     const request = route.request()
     if (!isRequestAllowed(request.url(), options)) return route.abort()
     const scoped = options.scopeToken !== undefined
       && options.scopeOrigin !== undefined
       && new URL(request.url()).origin === options.scopeOrigin
     if (!scoped) return route.continue()
-    return route.continue({
-      headers: { ...request.headers(), 'x-basis-test-scope': options.scopeToken as string },
+    const headers = new Headers(request.headers())
+    headers.set('x-basis-test-scope', options.scopeToken as string)
+    const response = await route.fetch({
+      headers: Object.fromEntries(headers.entries()),
+      maxRedirects: 0,
     })
+    return route.fulfill({ response })
   })
 
   for (const [url, response] of Object.entries(options.stubs ?? {})) {
