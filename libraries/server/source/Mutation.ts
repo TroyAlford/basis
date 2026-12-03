@@ -47,6 +47,15 @@ const retiredRecords = new WeakSet<object>()
  */
 export class MutationLifecycle {
   #active = true
+  readonly #guard: (() => void) | undefined
+
+  /**
+   * Create one transaction lifecycle.
+   * @param guard - Optional scope guard evaluated while the lifecycle is active.
+   */
+  constructor(guard?: () => void) {
+    this.#guard = guard
+  }
 
   /**
    * Whether the originating transaction still accepts work.
@@ -61,14 +70,15 @@ export class MutationLifecycle {
     this.#active = false
   }
 
-  /** Fail unless the originating transaction is still active. */
+  /** Fail unless the originating transaction is still active and authorized. */
   assertActive(): void {
     if (!this.#active) {
       throw new MutationError(
         'operation',
-        'Collection mutation targets cannot be used after their transaction completed',
+        'Transaction is no longer active; collection mutation targets cannot be used after their transaction completed',
       )
     }
+    this.#guard?.()
   }
 }
 

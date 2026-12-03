@@ -386,6 +386,39 @@ describe('Graph relationship and collection mutations', () => {
     }, { graph })
   })
 
+  test('guards record and collection capabilities during owner elevation', async () => {
+    await withDatabase('collection-owner-guard', null, async database => {
+      await database.tx(async sql => {
+        const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' }) as NavigableRecord
+        const child = await sql.create('Child', { name: 'Child', title: 'Original' })
+        const childId = identify(child)
+        await parent.children.add({ name: 'Existing', title: 'Existing' })
+
+        await database.asOwner(async () => {
+          await expect(child.edit({ title: 'Owner edit' }))
+            .rejects.toThrow(/Ordinary database access/u)
+          await expect(parent.children.add({ name: 'Blocked', title: 'Blocked' }))
+            .rejects.toThrow(/Ordinary database access/u)
+        })
+
+        expect(await sql.query<{ readonly title: string }>('Child', {
+          fields: ['title'],
+          where: { id: childId },
+        })).toEqual([{ title: 'Original' }])
+        expect(await sql.query('Child', {
+          fields: ['id'],
+          where: { title: 'Blocked' },
+        })).toEqual([])
+        expect(await child.edit({ title: 'Allowed' })).toMatchObject({
+          edited: 1,
+          record: { title: 'Allowed' },
+        })
+        expect(await parent.children.add({ name: 'Allowed', title: 'Allowed' }))
+          .toMatchObject({ $matched: 1 })
+      })
+    }, { graph })
+  })
+
   test('creates, associates, edits, removes, and clears relationship-backed collections', async () => {
     await withDatabase('relationship-collection-mutations', null, async database => {
       await database.tx(async sql => {

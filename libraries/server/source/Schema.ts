@@ -2151,11 +2151,23 @@ export async function applyMigration(
       version: artifact.version,
     }
   }
+  return withMigrationContext(sql, execute)
+}
+
+/**
+ * Run migration work in the caller transaction when one exists, otherwise start one.
+ * @param sql - Administrative SQL capability.
+ * @param work - Transaction-scoped migration work.
+ * @returns The work result.
+ */
+async function withMigrationContext<T>(
+  sql: BunSQL,
+  work: (tx: BunSQL) => Promise<T>,
+): Promise<T> {
   const savepoint = (sql as Partial<TransactionSQL>).savepoint
-  if (typeof savepoint === 'function') {
-    return await savepoint.call(sql, (tx: BunSQL) => execute(tx)) as MigrationApplyResult
-  }
-  return sql.begin(execute)
+  return typeof savepoint === 'function'
+    ? await savepoint.call(sql, work) as T
+    : sql.begin(work)
 }
 
 /**
@@ -2320,11 +2332,7 @@ export async function readiness(
       targetHash: artifact.targetHash,
     }
   }
-  const savepoint = (sql as Partial<TransactionSQL>).savepoint
-  if (typeof savepoint === 'function') {
-    return await savepoint.call(sql, (tx: BunSQL) => execute(tx)) as MigrationReadiness
-  }
-  return sql.begin(execute)
+  return withMigrationContext(sql, execute)
 }
 
 /**

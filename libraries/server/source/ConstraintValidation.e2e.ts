@@ -260,6 +260,37 @@ describe('Graph validation constraints', () => {
     })
   })
 
+  test('rolls back the enclosing transaction from explicit savepoint controls', async () => {
+    await withDatabase('validation-savepoint-rollback', null, async database => {
+      const rolledBack = await database.tx(async sql => {
+        await sql.create('Owner', { label: 'savepoint rollback', name: 'savepoint rollback' })
+        await sql.savepoint(child => child.rollback())
+      })
+      expect(rolledBack).toBeUndefined()
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: 'savepoint rollback' },
+      })).toEqual([])
+
+      const returned = await database.tx(async sql => {
+        await sql.create('Owner', { label: 'savepoint test', name: 'savepoint test' })
+        return await sql.savepoint(child => child.test(async nested => {
+          await nested.create('Owner', { label: 'nested test', name: 'nested test' })
+          return 'savepoint-test-result'
+        }))
+      })
+      expect(returned).toBe('savepoint-test-result')
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: 'savepoint test' },
+      })).toEqual([])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: 'nested test' },
+      })).toEqual([])
+    })
+  })
+
   test('owner elevation uses canonical validation for direct CRUD and transactions', async () => {
     await withDatabase('validation-owner-crud', null, async database => {
       await database.asOwner(async owner => {

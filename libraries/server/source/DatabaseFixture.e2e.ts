@@ -280,9 +280,10 @@ describe('Public database fixture isolation', () => {
         expect(() => escapedChild`SELECT 1`).toThrow(/no longer active/u)
         expect(() => escapedSql`SELECT 1`).toThrow(/no longer active/u)
       })
-      await expect(database.asOwner(ownerDatabase => (
+      const missing = await database.asOwner(ownerDatabase => (
         ownerDatabase.sql`SELECT * FROM "MissingOwnerProof"`
-      ))).rejects.toThrow()
+      )).catch((error: unknown) => error)
+      expect(missing).toMatchObject({ errno: '42P01' })
 
       const [role] = await database.sql<{ role: string }[]>`
         SELECT current_role AS role

@@ -382,33 +382,6 @@ export class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
-   * Run work inside one native savepoint over this active transaction.
-   * @param work - Work using a canonical database bound to the savepoint.
-   * @param after - Cleanup run after the scoped database closes and before release.
-   * @returns The work result after savepoint release or rollback.
-   */
-  async withinSavepoint<T>(
-    work: (database: PostgresDatabase) => Promise<T>,
-    after?: (transaction: TransactionSQL) => Promise<void>,
-  ): Promise<T> {
-    this.#assertOpen()
-    const transaction = this.#nativeTransaction
-    if (!transaction) return Promise.reject(new Error('No transaction is active'))
-    return runSavepoint(transaction, async () => {
-      const database = new PostgresDatabase({
-        entities: this.#entities,
-        transaction,
-      })
-      try {
-        return await work(database)
-      } finally {
-        await database.close()
-        await after?.(transaction)
-      }
-    })
-  }
-
-  /**
    * Create one entity, named relationship, or a finite batch atomically.
    * @param target - Exact concrete entity or relationship name.
    * @param values - One value object or finite iterable.
@@ -418,7 +391,6 @@ export class PostgresDatabase implements OwnerDatabase {
     target: string,
     values: MutationValues | Iterable<MutationValues>,
   ): Promise<RecordShape | CreateResult> {
-    this.#assertUsable()
     return this.tx(transaction => (
       transaction.create(target, values as MutationValues)
     )) as Promise<RecordShape | CreateResult>
@@ -436,7 +408,6 @@ export class PostgresDatabase implements OwnerDatabase {
     filter: MutationFilter,
     options?: DeleteOptions,
   ): Promise<DeleteResult> {
-    this.#assertUsable()
     return this.tx(transaction => transaction.delete(entity, filter, options))
   }
 
@@ -448,7 +419,6 @@ export class PostgresDatabase implements OwnerDatabase {
    * @returns The edited count.
    */
   edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    this.#assertUsable()
     return this.tx(transaction => transaction.edit(entity, filter, changes))
   }
 
@@ -460,7 +430,6 @@ export class PostgresDatabase implements OwnerDatabase {
    * @throws {Error} When no definitions are configured, the pool is closed, or the query is invalid.
    */
   query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    this.#assertUsable()
     return this.tx(transaction => transaction.query<T>(entity, options))
   }
 
@@ -483,24 +452,27 @@ export class PostgresDatabase implements OwnerDatabase {
     }
     const active = this.#activeTransaction
     const native = this.#nativeTransaction
+    let operation: Promise<T>
     if (active && native) {
       const savepoint = active.savepoint as DatabaseTransactionExtensions['savepoint']
-      return savepoint(child => execute(child, native))
-    }
-    const lifecycle = new MutationLifecycle()
-    return (this.#sql as SQL).begin(async transaction => {
-      try {
-        await this.#bindActor(transaction)
-        return {
-          result: await execute(
-            transactionWithMutations(this.#entities, transaction, lifecycle, this.#guard),
-            transaction,
-          ),
+      operation = savepoint(child => execute(child, native))
+    } else {
+      operation = (this.#sql as SQL).begin(async transaction => {
+        const lifecycle = new MutationLifecycle(this.#guard)
+        try {
+          await this.#bindActor(transaction)
+          return {
+            result: await execute(
+              transactionWithMutations(this.#entities, transaction, lifecycle),
+              transaction,
+            ),
+          }
+        } finally {
+          lifecycle.close()
         }
-      } finally {
-        lifecycle.close()
-      }
-    }).then(({ result }) => result).catch((error: unknown) => {
+      }).then(({ result }) => result)
+    }
+    return operation.catch((error: unknown) => {
       if (error instanceof RollbackSignal) return error.value as T
       throw error
     })
@@ -514,7 +486,6 @@ export class PostgresDatabase implements OwnerDatabase {
    * @returns Which branch ran.
    */
   upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    this.#assertUsable()
     return this.tx(transaction => transaction.upsert(entity, filter, values))
   }
 
@@ -523,12 +494,11 @@ export class PostgresDatabase implements OwnerDatabase {
     const transaction = this.#nativeTransaction
     if (!transaction) return
     this.#activeLifecycle?.close()
-    this.#activeLifecycle = new MutationLifecycle()
+    this.#activeLifecycle = new MutationLifecycle(this.#guard)
     this.#activeTransaction = transactionWithMutations(
       this.#entities,
       transaction,
       this.#activeLifecycle,
-      this.#guard,
     )
   }
 
@@ -573,7 +543,7 @@ type NamedSavepoint = <T>(work: () => Promise<SavepointResult<T>>, name: string)
  * @param name - Optional caller-provided savepoint name.
  * @returns The work result after release or rollback.
  */
-async function runSavepoint<T>(
+export async function runSavepoint<T>(
   tx: TransactionSQL,
   work: () => T | Promise<T>,
   name?: string,
@@ -587,7 +557,6 @@ async function runSavepoint<T>(
     return outcome.result
   } catch (error) {
     restore()
-    if (error instanceof RollbackSignal) return error.value as T
     throw error
   }
 }
@@ -597,40 +566,34 @@ async function runSavepoint<T>(
  * @param entities - Canonical definitions, or undefined when unconfigured.
  * @param tx - Bun transaction client.
  * @param lifecycle - Lifecycle shared by returned collection targets.
- * @param guard - Optional scope guard evaluated at each invocation.
  * @returns The same transaction with mutation verbs.
  */
 export function transactionWithMutations(
   entities: EntityDefinitions | undefined,
   tx: TransactionSQL,
   lifecycle: MutationLifecycle = new MutationLifecycle(),
-  guard?: () => void,
 ): DatabaseTransaction {
-  const assertActive = (): void => {
-    if (!lifecycle.active) throw new Error('Database transaction is no longer active')
-    guard?.()
-  }
   const missing = (): Promise<never> => (
     Promise.reject(new Error('No entity definitions are configured for this database'))
   )
   const mutations = entities ? mutationRunner(entities, tx, lifecycle) : undefined
   const create = ((target: string, values: MutationValues | Iterable<MutationValues>) => {
-    assertActive()
+    lifecycle.assertActive()
     if (!mutations) return missing()
     return mutations.create(target, values as MutationValues)
   }) as DatabaseTransaction['create']
   const remove = ((target: string, filter: MutationFilter, deleteOptions?: DeleteOptions) => {
-    assertActive()
+    lifecycle.assertActive()
     if (!mutations) return missing()
     return mutations.delete(target, filter, deleteOptions)
   }) as DatabaseTransaction['delete']
   const edit = ((target: string, filter: MutationFilter, changes: MutationValues) => {
-    assertActive()
+    lifecycle.assertActive()
     if (!mutations) return missing()
     return mutations.edit(target, filter, changes)
   }) as DatabaseTransaction['edit']
   const upsert = ((target: string, filter: MutationFilter, values: MutationValues) => {
-    assertActive()
+    lifecycle.assertActive()
     if (!mutations) return missing()
     return mutations.upsert(target, filter, values)
   }) as DatabaseTransaction['upsert']
@@ -638,7 +601,7 @@ export function transactionWithMutations(
     entity: string,
     options: QueryOptions,
   ): Promise<T[]> => {
-    assertActive()
+    lifecycle.assertActive()
     if (!entities) return missing()
     return queryEntity<T>(tx, entities, entity, options)
   }
@@ -648,20 +611,20 @@ export function transactionWithMutations(
   const control: DatabaseTransactionExtensions = {
     query,
     rollback: () => {
-      assertActive()
+      lifecycle.assertActive()
       throw new RollbackSignal()
     },
     savepoint: async <T>(
       nameOrWork: string | ((transaction: DatabaseTransaction) => T | Promise<T>),
       maybeWork?: (transaction: DatabaseTransaction) => T | Promise<T>,
     ) => {
-      assertActive()
+      lifecycle.assertActive()
       const work = typeof nameOrWork === 'string' ? maybeWork : nameOrWork
       if (!work) throw new Error('Savepoint requires a callback')
       const name = typeof nameOrWork === 'string' ? nameOrWork : undefined
       return runSavepoint(tx, async () => {
-        const childLifecycle = new MutationLifecycle()
-        const child = transactionWithMutations(entities, tx, childLifecycle, guard)
+        const childLifecycle = new MutationLifecycle(() => lifecycle.assertActive())
+        const child = transactionWithMutations(entities, tx, childLifecycle)
         try {
           return await work(child)
         } finally {
@@ -670,18 +633,18 @@ export function transactionWithMutations(
       }, name)
     },
     test: async <T>(work: (transaction: DatabaseTransaction) => T | Promise<T>) => {
-      assertActive()
+      lifecycle.assertActive()
       const result = await work(self)
       throw new RollbackSignal(result)
     },
   }
   const proxy = new Proxy(tx, {
     apply: (target, _thisArg, args) => {
-      assertActive()
+      lifecycle.assertActive()
       return Reflect.apply(target, target, args)
     },
     get: (target, property) => {
-      assertActive()
+      lifecycle.assertActive()
       if (property === 'create') return create
       if (property === 'delete') return remove
       if (property === 'edit') return edit
@@ -693,7 +656,7 @@ export function transactionWithMutations(
       const value = Reflect.get(target, property, target)
       if (typeof value !== 'function') return value
       return (...args: unknown[]) => {
-        assertActive()
+        lifecycle.assertActive()
         return Reflect.apply(value, target, args)
       }
     },

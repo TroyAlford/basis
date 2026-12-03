@@ -9,7 +9,7 @@ import { reapDeadTestContainers, testContainerLabels } from '../../testing/conta
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
-import { PostgresDatabase, RollbackSignal } from '../source/Database'
+import { PostgresDatabase, RollbackSignal, runSavepoint } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
@@ -519,17 +519,10 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   use(entities: EntityDefinitions): Promise<void>,
 }
 
-/** Mutable fixture-only schema metadata over one canonical database capability. */
-interface FixtureContextState {
-  schema: string,
-}
-
 /** Fixture orchestration around one canonical database capability. */
 interface FixtureContextOptions {
   /** Explicit owner elevation implementation owned by the fixture scope. */
   readonly asOwner?: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
-  /** Guard ordinary access while an owner scope is active. */
-  readonly assertRestricted?: () => void,
   /** Resolve the cached schema for a definition switch. */
   readonly schemaFor?: (entities: EntityDefinitions) => Promise<string>,
 }
@@ -562,16 +555,17 @@ function databaseOperations(database: PostgresDatabase): DatabaseOperations {
 /**
  * Expose canonical database operations plus fixture-only orchestration.
  * @param database - Canonical database capability.
- * @param state - Mutable fixture schema metadata.
+ * @param schema - Initial schema selected for this fixture scope.
  * @param options - Fixture-only elevation and schema selection.
  * @returns The consumer-facing fixture context.
  */
 function fixtureContext(
   database: PostgresDatabase,
-  state: FixtureContextState,
+  schema: string,
   options: FixtureContextOptions = {},
 ): DatabaseContext {
   const operations = databaseOperations(database)
+  let currentSchema = schema
   const context: DatabaseContext = {
     get asOwner() {
       return options.asOwner ?? (<T>(work: (owner: OwnerDatabase) => Promise<T>) => (
@@ -580,7 +574,6 @@ function fixtureContext(
     },
     get captureError() {
       return async (work: (database: DatabaseContext) => Promise<unknown>): Promise<unknown> => {
-        options.assertRestricted?.()
         let failure: unknown
         try {
           await operations.sql.savepoint(async () => {
@@ -608,7 +601,7 @@ function fixtureContext(
     },
     query: operations.query,
     get schema() {
-      return state.schema
+      return currentSchema
     },
     get sql() {
       return operations.sql
@@ -617,16 +610,16 @@ function fixtureContext(
     upsert: operations.upsert,
     get use() {
       return async (entities: EntityDefinitions): Promise<void> => {
-        options.assertRestricted?.()
         if (!options.schemaFor) throw new Error('Schema selection is not available')
-        const schema = await options.schemaFor(entities)
-        database.use(entities)
-        if (schema !== state.schema) {
-          await database.sql.unsafe(
-            `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
+        const sql = database.sql as DatabaseTransaction
+        const nextSchema = await options.schemaFor(entities)
+        if (nextSchema !== currentSchema) {
+          await sql.unsafe(
+            `set local search_path to ${quoteIdentifier(nextSchema)}, public, basis, pg_temp`,
           ).simple()
-          state.schema = schema
+          currentSchema = nextSchema
         }
+        database.use(entities)
       }
     },
   }
@@ -1156,168 +1149,109 @@ export async function withDatabase<T>(
   const options = inline
     ? (callbackOrOptions as DatabaseTestOptions | undefined) ?? {}
     : maybeOptions
-  if (inline || options.owner || options.commit) {
-    return withOwnerDatabase(label, callback, {
-      commit: options.commit,
-      entities: options.entities,
-      fresh: options.fresh,
-    })
-  }
+  const owner = inline || options.owner === true || options.commit === true
+  const fresh = owner && options.fresh === true
   const fixture = await useDatabaseFixture(label)
-  const custom = options.graph !== undefined || options.entities !== undefined
-  const entities = options.entities ?? options.graph?.definitions ?? fixtureGraph.definitions
   const appRole = FIXTURE_APP_ROLE
-  if (!custom) await ensureGraphSchema(fixture.database)
-  const schema = custom
-    ? await fixture.schemaFor(entities, { appRole, graph: options.graph })
-    : fixture.fixtureSchema
-  const state: FixtureContextState = { schema }
-  let appRoleActive = false
-  let ownerActive = false
-  let activeDatabase: PostgresDatabase | null = null
-  const assertRestricted = (): void => {
-    if (ownerActive) {
-      throw new Error('Ordinary database access is unavailable during fixture owner elevation')
-    }
+  let entities: EntityDefinitions
+  let schema: string
+  if (owner) {
+    entities = options.entities ?? fixture.entities
+    schema = fresh ? committedSchemaName() : await fixture.schemaFor(entities)
+  } else {
+    const custom = options.graph !== undefined || options.entities !== undefined
+    entities = options.entities ?? options.graph?.definitions ?? fixtureGraph.definitions
+    if (!custom) await ensureGraphSchema(fixture.database)
+    schema = custom
+      ? await fixture.schemaFor(entities, { appRole, graph: options.graph })
+      : fixture.fixtureSchema
   }
-  const asOwner = async <Result>(
-    work: (owner: OwnerDatabase) => Promise<Result>,
-  ): Promise<Result> => {
-    if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
-    assertRestricted()
-    if (!activeDatabase) throw new Error('The fixture transaction is not active')
-    const database = activeDatabase
-    const restoreAppRole = appRoleActive
-    ownerActive = true
-    try {
-      return await database.withinSavepoint(
-        async ownerDatabase => {
-          await ownerDatabase.sql.unsafe('reset role').simple()
-          return await work(databaseOperations(ownerDatabase))
-        },
-        async transaction => {
-          if (restoreAppRole) {
-            await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
-          }
-        },
-      )
-    } finally {
-      ownerActive = false
-    }
-  }
-  return runAsActor({ id: actor }, async () => {
-    let result!: T
-    try {
-      const completed = await fixture.database.sql.begin(async transaction => {
-        const database = new PostgresDatabase({
-          entities,
-          guard: assertRestricted,
-          transaction,
-        })
-        activeDatabase = database
-        try {
-          await database.connect()
-          await transaction.unsafe(
-            `set local search_path to ${quoteIdentifier(state.schema)}, public, basis, pg_temp`,
-          ).simple()
-          const context = fixtureContext(database, state, {
-            asOwner,
-            assertRestricted,
-            schemaFor: nextEntities => fixture.schemaFor(nextEntities),
-          })
-          await options.setup?.(context)
-          await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
-          appRoleActive = true
-          await database.connect()
-          return {
-            result: await (database.sql as DatabaseTransaction).test(
-              () => callback(context),
-            ),
-          }
-        } finally {
-          await database.close()
-          activeDatabase = null
-        }
-      })
-      result = completed.result
-    } catch (error) {
-      if (error instanceof RollbackSignal) result = error.value as T
-      else throw error
-    }
-    return result
-  })
-}
-
-/** Entity and schema options for one internal owner proof. */
-export interface OwnerDatabaseOptions {
-  /** Commit instead of rolling back for an explicit commit proof. */
-  readonly commit?: boolean,
-  /** Entity definitions to prepare and query; defaults to the fixture model. */
-  readonly entities?: EntityDefinitions,
-  /** Allocate a disposable unique schema for the proof. */
-  readonly fresh?: boolean,
-}
-
-/**
- * Run one internal owner-role proof inside the fixture transaction.
- *
- * This is the fixture/engine proof path. It does not select the app role and it
- * does not publish a second consumer testing API.
- * @param label - Fixture acquisition label.
- * @param callback - Work using the owner transaction context.
- * @param options - Entity definitions and disposable-schema selection.
- * @returns The callback result after rollback.
- */
-export async function withOwnerDatabase<T>(
-  label: string,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options: OwnerDatabaseOptions = {},
-): Promise<T> {
-  const fixture = await useDatabaseFixture(label)
-  const entities = options.entities ?? fixture.entities
-  const schema = options.fresh ? committedSchemaName() : await fixture.schemaFor(entities)
-  const state: FixtureContextState = { schema }
-  if (options.fresh) {
+  if (fresh) {
     await fixture.database.sql.unsafe(`create schema ${quoteIdentifier(schema)}`).simple()
   }
-  try {
-    let result!: T
+  return runAsActor({ id: actor }, async () => {
     try {
-      const completed = await fixture.database.sql.begin(async transaction => {
-        const database = new PostgresDatabase({
-          entities,
-          transaction,
-        })
-        try {
-          await database.connect()
-          await transaction.unsafe('reset role').simple()
-          await transaction.unsafe(
-            `set local search_path to ${quoteIdentifier(state.schema)}`,
-          ).simple()
-          const context = fixtureContext(database, state, {
-            schemaFor: nextEntities => fixture.schemaFor(nextEntities),
-          })
-          return {
-            result: options.commit
-              ? await callback(context)
-              : await (database.sql as DatabaseTransaction).test(() => callback(context)),
+      let result!: T
+      try {
+        const completed = await fixture.database.sql.begin(async transaction => {
+          let appRoleActive = false
+          let ownerActive = false
+          const assertRestricted = (): void => {
+            if (ownerActive) {
+              throw new Error('Ordinary database access is unavailable during fixture owner elevation')
+            }
           }
-        } finally {
-          await database.close()
-        }
-      })
-      result = completed.result
-    } catch (error) {
-      if (error instanceof RollbackSignal) result = error.value as T
-      else throw error
+          const database = new PostgresDatabase({
+            entities,
+            ...(owner ? {} : { guard: assertRestricted }),
+            transaction,
+          })
+          const asOwner = async <Result>(
+            work: (owner: OwnerDatabase) => Promise<Result>,
+          ): Promise<Result> => {
+            if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
+            assertRestricted()
+            ownerActive = true
+            try {
+              return await runSavepoint(transaction, async () => {
+                await transaction.unsafe('reset role').simple()
+                const ownerDatabase = new PostgresDatabase({
+                  entities: database.entities,
+                  transaction,
+                })
+                let ownerResult: Result
+                try {
+                  ownerResult = await work(databaseOperations(ownerDatabase))
+                } finally {
+                  await ownerDatabase.close()
+                }
+                if (appRoleActive) {
+                  await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+                }
+                return ownerResult
+              })
+            } finally {
+              ownerActive = false
+            }
+          }
+          try {
+            await database.connect()
+            await transaction.unsafe(
+              `set local search_path to ${quoteIdentifier(schema)}${owner ? '' : ', public, basis, pg_temp'}`,
+            ).simple()
+            if (owner) await transaction.unsafe('reset role').simple()
+            const context = fixtureContext(database, schema, {
+              asOwner,
+              schemaFor: nextEntities => fixture.schemaFor(nextEntities),
+            })
+            if (!owner) {
+              await options.setup?.(context)
+              await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+              appRoleActive = true
+              await database.connect()
+            }
+            return {
+              result: owner && options.commit
+                ? await callback(context)
+                : await (database.sql as DatabaseTransaction).test(() => callback(context)),
+            }
+          } finally {
+            await database.close()
+          }
+        })
+        result = completed.result
+      } catch (error) {
+        if (error instanceof RollbackSignal) result = error.value as T
+        else throw error
+      }
+      return result
+    } finally {
+      if (fresh) {
+        await fixture.database.sql.unsafe(`drop schema if exists ${quoteIdentifier(schema)} cascade`)
+          .simple().catch(() => undefined)
+      }
     }
-    return result
-  } finally {
-    if (options.fresh) {
-      await fixture.database.sql.unsafe(`drop schema if exists ${quoteIdentifier(schema)} cascade`)
-        .simple().catch(() => undefined)
-    }
-  }
+  })
 }
 
 /**
