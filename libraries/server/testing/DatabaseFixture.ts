@@ -1171,7 +1171,6 @@ export async function withDatabase<T>(
   }
   return runAsActor({ id: actor }, async () => {
     try {
-      let result!: T
       try {
         const completed = await fixture.database.sql.begin(async transaction => {
           let appRoleActive = false
@@ -1239,12 +1238,11 @@ export async function withDatabase<T>(
             await database.close()
           }
         })
-        result = completed.result
+        return completed.result
       } catch (error) {
-        if (error instanceof RollbackSignal) result = error.value as T
-        else throw error
+        if (error instanceof RollbackSignal) return error.value as T
+        throw error
       }
-      return result
     } finally {
       if (fresh) {
         await fixture.database.sql.unsafe(`drop schema if exists ${quoteIdentifier(schema)} cascade`)
