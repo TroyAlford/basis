@@ -315,8 +315,8 @@ describe('Public database fixture isolation', () => {
           .toThrow(/Ordinary database access/u)
         expect(() => database.create('OwnerProof', { id: randomUUID(), name: 'ordinary' }))
           .toThrow(/Ordinary database access/u)
-        await expect(database.asOwner(async () => undefined))
-          .rejects.toThrow(/Nested fixture owner elevation/u)
+        await expect(database.asOwner(nestedOwner => nestedOwner.query('OwnerProof', { fields: ['id'] })))
+          .resolves.toEqual([])
       })
 
       expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))

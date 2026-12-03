@@ -661,7 +661,20 @@ export class PostgresDatabase implements Database {
     if (fixture) {
       if (fixture.owner) throw new Error('Nested fixture owner elevation is not supported')
       const root = fixture.resolve()
-      if (root.state.elevated) throw new Error('Nested fixture owner elevation is not supported')
+      if (root.state.elevated) {
+        const owner = PostgresDatabase.scoped(
+          () => root,
+          this.entities,
+          fixture.schema,
+          true,
+          true,
+        )
+        try {
+          return await work(owner as unknown as OwnerDatabase)
+        } finally {
+          owner.#expire()
+        }
+      }
       root.state.elevated = true
       try {
         const run = async (): Promise<T> => await root.savepoint(async child => {
@@ -773,7 +786,7 @@ export class PostgresDatabase implements Database {
         callback,
         fixture,
         root.state,
-        root.authorized,
+        fixture.owner || root.authorized,
         true,
       ))
       return await (fixture.queueHeld ? run() : root.serialize(run))
