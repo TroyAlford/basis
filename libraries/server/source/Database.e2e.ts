@@ -159,7 +159,7 @@ describe('Server database lifecycle', () => {
     }))
     isolatedTest('creates physical tables from canonical entities and reruns safely', async database => {
 
-      await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true })
 
       const noteColumns = await database.sql<{
         columnName: string,
@@ -228,7 +228,7 @@ describe('Server database lifecycle', () => {
         INSERT INTO "Account" ("id", "label")
         VALUES (${accountId}, ${'Troy'})
       `
-      await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true })
       expect(await database.sql<{ count: number }[]>`
         SELECT COUNT(*)::INT AS count
         FROM "Note"
@@ -738,7 +738,7 @@ describe('Server database lifecycle', () => {
     const entities = EntityDefinitions.load(JSON.stringify({ entities: [noteDefinition] }))
     isolatedTest('creates and indexes the universal identity root', async database => {
 
-      await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true })
 
       expect(await database.sql<{ columnName: string, dataType: string, isNullable: string }[]>`
         SELECT column_name AS "columnName", data_type AS "dataType", is_nullable AS "isNullable"
@@ -1673,8 +1673,8 @@ describe('Server database lifecycle', () => {
     }))
     freshIsolatedTest('supports reciprocal One and Many navigation with unique ownership', async database => {
 
-      await installSchema(database.sql, entities)
-      await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true })
+      await installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true })
 
       expect(await database.sql<{ indexName: string, isUnique: boolean }[]>`
         SELECT indexname AS "indexName", indisunique AS "isUnique"
@@ -1695,7 +1695,7 @@ describe('Server database lifecycle', () => {
       await database.sql`
         CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("id")
       `
-      await expect(installSchema(database.sql, entities))
+      await expect(installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true }))
         .rejects.toThrow('index definition changed: Pet.Pet_guardian_fk_idx')
       await database.sql`
         DROP INDEX "Pet_guardian_fk_idx"
@@ -1703,7 +1703,7 @@ describe('Server database lifecycle', () => {
       await database.sql`
         CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id") WHERE FALSE
       `
-      await expect(installSchema(database.sql, entities))
+      await expect(installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true }))
         .rejects.toThrow('Migration plan has blocking drift')
       await database.sql`
         DROP INDEX "Pet_guardian_fk_idx"
@@ -1711,7 +1711,7 @@ describe('Server database lifecycle', () => {
       await database.sql`
         CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id", LOWER("id"))
       `
-      await expect(installSchema(database.sql, entities))
+      await expect(installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true }))
         .rejects.toThrow('Migration plan has blocking drift')
       await database.sql`
         DROP INDEX "Pet_guardian_fk_idx"
@@ -1719,12 +1719,12 @@ describe('Server database lifecycle', () => {
       await database.sql`
         CREATE UNIQUE INDEX "Pet_guardian_fk_idx" ON "Pet"("guardian.id") NULLS NOT DISTINCT
       `
-      await expect(installSchema(database.sql, entities))
+      await expect(installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true }))
         .rejects.toThrow('Migration plan has blocking drift')
       await database.sql`
         DROP INDEX "Pet_guardian_fk_idx"
       `
-      await installSchema(database.sql, entities)
+      await installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true })
 
       const personOne = '00000000-0000-4000-8000-000000000001'
       const personTwo = '00000000-0000-4000-8000-000000000002'
@@ -2328,7 +2328,7 @@ describe('Server database lifecycle', () => {
     await database.sql`
       CREATE UNIQUE INDEX "Pet_owner_fk_idx" ON "Other"("id")
     `
-    await expect(installSchema(database.sql, entities))
+    await expect(installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true }))
       .rejects.toThrow('Migration plan has blocking drift')
   })
 
@@ -2359,7 +2359,7 @@ describe('Server database lifecycle', () => {
         "id" TEXT PRIMARY KEY
       )
     `
-    await expect(installSchema(database.sql, entities))
+    await expect(installSchema(database.sql, entities, { appRole: 'basis_app', superuser: true }))
       .rejects.toThrow('unexpected table: Pet_owner_fk_idx')
   })
 
