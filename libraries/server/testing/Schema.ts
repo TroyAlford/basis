@@ -21,6 +21,38 @@ export interface InstallSchemaOptions {
   readonly version?: string,
 }
 
+let installSavepoint = 0
+
+/**
+ * Serialize test-schema planning and application against the migration substrate.
+ * @param sql - Caller SQL capability, possibly already inside a transaction.
+ * @param work - Work to run while the migration lock is held.
+ * @returns The callback result.
+ */
+async function withMigrationLock<T>(sql: BunSQL, work: (tx: BunSQL) => Promise<T>): Promise<T> {
+  const savepoint = `basis_test_install_${installSavepoint += 1}`
+  try {
+    await sql.unsafe(`SAVEPOINT ${savepoint}`).simple()
+  } catch (error) {
+    if (!/transaction/i.test(error instanceof Error ? error.message : String(error))) throw error
+    return await sql.begin(async tx => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended('basis.schema_migration', 0))`
+      return await work(tx)
+    })
+  }
+  try {
+    await sql`
+      SELECT pg_advisory_xact_lock(hashtextextended('basis.schema_migration', 0))
+    `
+    const result = await work(sql)
+    await sql.unsafe(`RELEASE SAVEPOINT ${savepoint}`).simple()
+    return result
+  } catch (error) {
+    await sql.unsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`).simple()
+    throw error
+  }
+}
+
 /**
  * Install or upgrade a canonical model through the one reviewed DDL path.
  *
@@ -38,24 +70,26 @@ export async function installSchema(
 ): Promise<ReturnType<typeof DDL.review>> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const actual = await DDL.introspect(sql)
-      const plan = DDL.plan({
-        actual,
-        appRole: options.appRole,
-        desired,
-        previous: options.previous,
-        previousPhysical: options.previousPhysical,
-        superuser: options.superuser,
+      return await withMigrationLock(sql, async tx => {
+        const actual = await DDL.introspect(tx)
+        const plan = DDL.plan({
+          actual,
+          appRole: options.appRole,
+          desired,
+          previous: options.previous,
+          previousPhysical: options.previousPhysical,
+          superuser: options.superuser,
+        })
+        const artifact = DDL.review(plan, {
+          appRole: options.appRole,
+          resolutions: options.resolutions,
+          schema: options.schema,
+          superuser: options.superuser,
+          version: options.version ?? `test-${randomUUID()}`,
+        })
+        if (artifact.operations.length > 0) await DDL.apply(tx, artifact)
+        return artifact
       })
-      const artifact = DDL.review(plan, {
-        appRole: options.appRole,
-        resolutions: options.resolutions,
-        schema: options.schema,
-        superuser: options.superuser,
-        version: options.version ?? `test-${randomUUID()}`,
-      })
-      if (artifact.operations.length > 0) await DDL.apply(sql, artifact)
-      return artifact
     } catch (error) {
       const starting = typeof error === 'object' && error !== null
         && (error as { errno?: string }).errno === '57P03'

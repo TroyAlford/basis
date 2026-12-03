@@ -535,10 +535,12 @@ export class PostgresDatabase implements Database {
     this.#entities = entities
     if (typeof source === 'string' || source instanceof URL) {
       this.#poolUrl = source
+      this.#ownerUrl = String(source)
       return
     }
     if ('pool' in source) {
       this.#poolUrl = source.pool
+      this.#ownerUrl = String(source.pool)
       return
     }
     if ('managed' in source) {
