@@ -14,6 +14,7 @@ import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
 import { managedDatabaseIdentity } from '../source/ManagedPostgresService'
+import type { MigrationArtifact } from '../source/Schema'
 import { installBasis } from '../source/Schema'
 import { ensureSeedImage } from './DatabaseImage'
 import { installSchema } from './Schema'
@@ -525,6 +526,15 @@ export interface DatabaseFixture {
   readonly install: string,
   /** Resolve or create the schema for one exact entity definition set. */
   readonly schemaFor: (entities: EntityDefinitions, options?: FixtureSchemaOptions) => Promise<string>,
+  /** Resolve or create the schema for one exact entity definition set. */
+  readonly schemaInfo: (
+    entities: EntityDefinitions,
+    options?: FixtureSchemaOptions,
+  ) => Promise<{
+    readonly artifact?: MigrationArtifact,
+    readonly graph?: Graph,
+    readonly schema: string,
+  }>,
   /** Fixture service name used for cleanup and activity evidence. */
   readonly service: string,
 }
@@ -640,11 +650,16 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
     database = new PostgresDatabase(`postgres://basis@127.0.0.1:${port}/basis`, sharedEntities)
     await database.connect()
 
-    const schemas = new Map<string, Promise<string>>()
-    const schemaFor = (
+    interface SchemaInfo {
+      readonly artifact?: MigrationArtifact,
+      readonly graph?: Graph,
+      readonly schema: string,
+    }
+    const schemas = new Map<string, Promise<SchemaInfo>>()
+    const schemaInfo = (
       entities: EntityDefinitions,
       options: FixtureSchemaOptions = {},
-    ): Promise<string> => {
+    ): Promise<SchemaInfo> => {
       const schema = assertTestSchema(fixtureSchemaName(entities, options.appRole, options.graph))
       let pending = schemas.get(schema)
       if (!pending) {
@@ -653,6 +668,13 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
         void pending.catch(() => schemas.delete(schema))
       }
       return pending
+    }
+    const schemaFor = async (
+      entities: EntityDefinitions,
+      options: FixtureSchemaOptions = {},
+    ): Promise<string> => {
+      const info = await schemaInfo(entities, options)
+      return info.schema
     }
 
     await ensureApplicationRole(database)
@@ -663,6 +685,7 @@ async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFix
       fixtureSchema: FIXTURE_SCHEMA,
       install,
       schemaFor,
+      schemaInfo,
       service,
     }
     await fixture.schemaFor(sharedEntities)
@@ -1116,31 +1139,32 @@ async function ensureSchema(
   schema: string,
   entities: EntityDefinitions,
   options: FixtureSchemaOptions = {},
-): Promise<string> {
+): Promise<{ readonly artifact?: MigrationArtifact, readonly graph?: Graph, readonly schema: string }> {
   assertTestSchema(schema)
   const appRole = options.appRole
   if (appRole !== undefined) await ensureApplicationRole(database, appRole)
-  await database.tx(async tx => {
+  return await database.tx(async tx => {
     await tx.sql`
       SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT(${schema}))
     `
     const present = await tx.sql<{ present: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS present
     `
-    if (present[0]?.present) return
+    if (present[0]?.present) return { schema }
 
     await tx.sql.unsafe(`create schema ${quoteIdentifier(schema)}`).simple()
     await tx.sql.unsafe(`set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`).simple()
-    const desired = options.graph === undefined
-      ? entities
+    const installedGraph = options.graph === undefined
+      ? undefined
       : new Graph({ ...options.graph.toJSON(), schema })
-    await installSchema(tx.sql, desired, {
+    const desired = installedGraph ?? entities
+    const artifact = await installSchema(tx.sql, desired, {
       appRole,
       schema,
       superuser: appRole === undefined ? undefined : true,
       version: `fixture:${schema}`,
     })
-    if (appRole !== undefined) {
+    if (appRole !== undefined && options.graph === undefined) {
       await tx.sql.unsafe(
         `grant usage on schema ${quoteIdentifier(schema)} to ${quoteIdentifier(appRole)}`,
       ).simple()
@@ -1150,8 +1174,8 @@ async function ensureSchema(
       ).simple()
     }
     record(`schema ${schema}`)
+    return { artifact, ...(installedGraph === undefined ? {} : { graph: installedGraph }), schema }
   })
-  return schema
 }
 
 /**
@@ -1238,13 +1262,6 @@ async function ensureGraphSchema(database: Omit<Database, 'asOwner'>): Promise<s
       superuser: true,
       version: `fixture-graph:${schema}:${randomUUID()}`,
     })
-    await tx.sql.unsafe(
-      `grant usage on schema ${quoteIdentifier(schema)} to ${quoteIdentifier(FIXTURE_APP_ROLE)}`,
-    ).simple()
-    await tx.sql.unsafe(
-      `grant select, insert, update, delete on all tables in schema ${quoteIdentifier(schema)} ` +
-      `to ${quoteIdentifier(FIXTURE_APP_ROLE)}`,
-    ).simple()
     await seedFixtureRows(tx.sql)
     record(`fixture graph schema ${schema}`)
   })

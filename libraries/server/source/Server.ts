@@ -1619,7 +1619,6 @@ export class Server<
    * @returns A promise that resolves when the database path is ready.
    */
   #databaseReady(): Promise<void> {
-    if (!this.#ownsDatabase) return this.#database.connect()
     if (this.#database instanceof NullDatabase) {
       if (this.#schemaExpectation) {
         return Promise.reject(new Error('Schema readiness requires a database'))

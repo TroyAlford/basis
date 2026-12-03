@@ -9,8 +9,10 @@ import type { DatabaseTransactionScope, OperationalDatabase } from '../server/so
 import { PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { Graph as GraphModel } from '../server/source/Graph'
+import type { MigrationArtifact } from '../server/source/Schema'
 import type { Server } from '../server/source/Server'
 import { TEST_DATABASE, TEST_SCOPE } from '../server/source/Server'
+import type { DatabaseFixture } from '../server/testing/DatabaseFixture'
 import { useDatabaseFixture } from '../server/testing/DatabaseFixture'
 import type { Viewport } from './browser'
 import { withPage } from './browser'
@@ -463,7 +465,7 @@ interface ApplicationScopeRecord {
 class ApplicationScope {
   readonly #als = new AsyncLocalStorage<ApplicationScopeRecord>()
   #record: ApplicationScopeRecord | null = null
-  readonly origin: string
+  origin: string
 
   /**
    * Create the request binding for one application listener.
@@ -653,12 +655,20 @@ async function withApplicationDatabase<T, AppContext extends object = Record<str
   work: (services: WithApplicationServices<AppContext>) => Promise<T>,
 ): Promise<T> {
   const fixture = await useDatabaseFixture('application')
-  const schema = await fixture.schemaFor(options.graph.definitions, {
+  const info = await fixture.schemaInfo(options.graph.definitions, {
     appRole: 'basis_app',
     graph: options.graph,
   })
-  const installedGraph = new GraphModel({ ...options.graph.toJSON(), schema })
-  const app = await applicationFor(options.factory as unknown as ApplicationFactory, installedGraph, schema)
+  const { artifact, schema } = info
+  const installedGraph = info.graph ?? new GraphModel({ ...options.graph.toJSON(), schema })
+  if (!artifact) throw new Error('withApplication: the installed schema has no reviewed artifact')
+  const app = await applicationFor(
+    options.factory as unknown as ApplicationFactory,
+    installedGraph,
+    schema,
+    fixture,
+    artifact,
+  )
   const previous = app.queue
   let release!: () => void
   app.queue = new Promise<void>(resolve => {
@@ -743,26 +753,29 @@ async function fetchScoped(
  * @param factory - Stable application factory.
  * @param graph - Installed Graph.
  * @param schema - Installed schema name.
+ * @param fixture - Shared database fixture.
+ * @param artifact - Reviewed migration artifact.
  * @returns The cached application.
  */
 async function applicationFor(
   factory: ApplicationFactory,
   graph: Graph,
   schema: string,
+  fixture: DatabaseFixture,
+  artifact: MigrationArtifact,
 ): Promise<InProcessApplication> {
-  const { handles } = registry()
-  const key = `in-process:${schema}`
-  const existing = handles.get(key) as Promise<InProcessApplication> | undefined
-  if (existing) {
-    const application = await existing
-    if (application.factory !== factory) {
-      throw new Error('withApplication: the same Graph is already running from a different factory')
-    }
-    return application
+  const { inProcess, stopped } = registry()
+  if (stopped) throw new Error('withApplication cannot start after applications were stopped')
+  let byGraph = inProcess.get(factory)
+  if (!byGraph) {
+    byGraph = new Map()
+    inProcess.set(factory, byGraph)
   }
-  const booting = startInProcessApplication(factory, graph, schema)
-  handles.set(key, booting)
-  void booting.catch(() => handles.delete(key))
+  const existing = byGraph.get(schema)
+  if (existing) return await existing
+  const booting = startInProcessApplication(factory, graph, schema, fixture, artifact)
+  byGraph.set(schema, booting)
+  void booting.catch(() => byGraph?.delete(schema))
   return await booting
 }
 
@@ -771,41 +784,61 @@ async function applicationFor(
  * @param factory - Stable application factory.
  * @param graph - Installed Graph.
  * @param schema - Installed schema name.
+ * @param fixture - Shared database fixture.
+ * @param artifact - Reviewed migration artifact.
  * @returns The running application.
  */
 async function startInProcessApplication(
   factory: ApplicationFactory,
   graph: Graph,
   schema: string,
+  fixture: DatabaseFixture,
+  artifact: MigrationArtifact,
 ): Promise<InProcessApplication> {
-  let scope: ApplicationScope | null = null
+  let lifecycleRoot: DatabaseTransactionScope | null = null
+  const scope = new ApplicationScope('')
   const database = PostgresDatabase.scoped(
     () => {
-      const root = scope?.currentRoot()
+      const root = scope.currentRoot() ?? lifecycleRoot
       if (!root) throw new Error('Database-backed application request requires an active test scope')
       return root
     },
     graph.definitions,
     schema,
   )
-  const server = factory(graph)[TEST_DATABASE](database)
-  server.start({
-    hmr: false,
-    hostname: '127.0.0.1',
-    logger: new Logger({ silent: true }),
-    port: 0,
-  })
-  await server.ready()
-  const url = `http://127.0.0.1:${server.port ?? 0}`
-  scope = new ApplicationScope(url)
+  const server = factory(graph)
+    .migration(artifact)[TEST_DATABASE](database)
   server[TEST_SCOPE](scope.runRequest)
+  await fixture.database.tx(async root => {
+    lifecycleRoot = root as DatabaseTransactionScope
+    try {
+      server.start({
+        hmr: false,
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+      })
+      await server.ready()
+    } finally {
+      lifecycleRoot = null
+    }
+  })
+  const url = `http://127.0.0.1:${server.port ?? 0}`
+  scope.origin = url
   return {
     factory,
     queue: Promise.resolve(),
     scope,
     server,
     stop: async () => {
-      await server.shutdown()
+      await fixture.database.tx(async root => {
+        lifecycleRoot = root as DatabaseTransactionScope
+        try {
+          await server.shutdown()
+        } finally {
+          lifecycleRoot = null
+        }
+      })
     },
     url,
   }
@@ -814,6 +847,8 @@ async function startInProcessApplication(
 interface ApplicationRegistry {
   /** Handles being booted or already running, keyed by application identity. */
   handles: Map<string, Promise<CachedApplication>>,
+  /** In-process applications grouped by stable factory identity. */
+  inProcess: Map<ApplicationFactory, Map<string, Promise<InProcessApplication>>>,
   /** Whether teardown has run; guards the idempotent stop and post-stop boots. */
   stopped: boolean,
 }
@@ -827,7 +862,7 @@ function registry(): ApplicationRegistry {
   const existing = scope[REGISTRY_PROPERTY] as ApplicationRegistry | undefined
   if (existing) return existing
 
-  const created: ApplicationRegistry = { handles: new Map(), stopped: false }
+  const created: ApplicationRegistry = { handles: new Map(), inProcess: new Map(), stopped: false }
   scope[REGISTRY_PROPERTY] = created
   return created
 }
@@ -901,8 +936,10 @@ export async function stopApplications(): Promise<void> {
   if (scope.stopped) return
   scope.stopped = true
 
-  const pending = [...scope.handles.values()]
+  const pending: Promise<CachedApplication>[] = [...scope.handles.values()]
+  for (const byGraph of scope.inProcess.values()) pending.push(...byGraph.values())
   scope.handles.clear()
+  scope.inProcess.clear()
   await Promise.allSettled(pending.map(handle => handle.then(async app => {
     await app.stop()
   }, () => undefined)))

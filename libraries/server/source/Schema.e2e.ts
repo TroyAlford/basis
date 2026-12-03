@@ -842,6 +842,40 @@ describe('DDL schema planning', () => {
     ))).toBe(true)
   })
 
+  test('grants schema usage for the configured Graph schema', () => {
+    const model = new Graph({
+      entities: [noteEntity()],
+      schema: 'custom_schema',
+    })
+    const grants = model.physicalSchema('basis_app', false, true).grants ?? []
+    expect(grants.filter(grant => grant.name === 'grant:basis_app:schema:public:USAGE')).toHaveLength(1)
+    expect(grants.some(grant => grant.name === 'grant:basis_app:schema:custom_schema:USAGE')).toBe(true)
+    const custom = grants.find(grant => grant.name === 'grant:basis_app:schema:custom_schema:USAGE')
+    expect(custom?.sql).toBe('GRANT USAGE ON SCHEMA "custom_schema" TO "basis_app"')
+  })
+
+  test('installs and validates a custom-schema Graph grant through readiness', async () => {
+    await withDatabase('schema-custom-usage', async database => {
+      const schema = database.schema
+      const model = new Graph({
+        entities: [noteEntity()],
+        schema,
+      })
+      const artifact = await installSchema(database.sql, model, {
+        appRole: 'basis_app',
+        schema,
+        superuser: true,
+      })
+      expect(await DDL.readiness(database.sql, artifact)).toMatchObject({ discrepancies: [], ready: true })
+      await database.sql.unsafe(
+        `REVOKE USAGE ON SCHEMA ${JSON.stringify(schema)} FROM "basis_app"`,
+      ).simple()
+      const missing = await DDL.readiness(database.sql, artifact)
+      expect(missing.ready).toBe(false)
+      expect(missing.discrepancies.join(' ')).toContain('USAGE')
+    }, { fresh: true })
+  }, 30_000)
+
   test('does not equate policy literals or Boolean precedence', () => {
     const fields = [
       { field: 'title', type: 'String' },

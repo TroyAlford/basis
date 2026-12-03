@@ -2036,8 +2036,9 @@ export class Graph {
         })
       }
     }
-    for (const schema of ['public', 'basis']) {
+    for (const schema of new Set(['public', 'basis', this.#schema])) {
       const grantName = `grant:${appRole}:schema:${schema}:USAGE`
+      const schemaIdentifier = schema === 'public' || schema === 'basis' ? schema : quoteIdentifier(schema)
       grants.push({
         grantName,
         grantee: appRole,
@@ -2045,7 +2046,7 @@ export class Graph {
         name: grantName,
         object: 'schema',
         privilege: 'USAGE',
-        sql: `GRANT USAGE ON SCHEMA ${schema} TO ${role}`,
+        sql: `GRANT USAGE ON SCHEMA ${schemaIdentifier} TO ${role}`,
         table: schema,
       })
     }
