@@ -1,6 +1,5 @@
-import { tempDirectory, useApplication } from 'basis/testing'
+import { useApplication } from 'basis/testing'
 import { expect, setDefaultTimeout } from 'bun:test'
-import { cp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, test } from './test'
 
@@ -32,24 +31,9 @@ describe('testing/vendor-script', () => {
       await directApplication.stop()
     }
 
-    const applicationRoot = tempDirectory('basis-vendor-script-')
-    await cp(join(root, 'testing', 'server', 'Application.tsx'), join(applicationRoot, 'Application.tsx'))
-    await cp(
-      join(root, 'testing', 'server', 'Application.styles.ts'),
-      join(applicationRoot, 'Application.styles.ts'),
-    )
-    await writeFile(join(applicationRoot, 'serve.ts'), `
-import { Server } from 'basis/server'
-
-new Server().root(import.meta.dir).main('./Application.tsx').start()
-    `.trim())
-
     let application: Awaited<ReturnType<typeof useApplication>> | undefined
     try {
-      application = await useApplication({
-        cwd: root,
-        entry: join(applicationRoot, 'serve.ts'),
-      })
+      application = await useApplication({ cwd: root, entry: './testing/server/serve.ts' })
       const html = await Bun.fetch(`${application.url}/`).then(response => response.text())
       expect(html).toContain('<script src="/assets/vendor/vendor.js"></script>')
       expect(html).not.toContain('document.write')
@@ -61,7 +45,6 @@ new Server().root(import.meta.dir).main('./Application.tsx').start()
       })
     } finally {
       await application?.stop()
-      await rm(applicationRoot, { force: true, recursive: true })
     }
   })
 })

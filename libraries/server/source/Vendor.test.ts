@@ -518,7 +518,7 @@ export class Application extends Component {
       await rm(root, { force: true, recursive: true })
     }
   }, 120_000)
-  test('fails production readiness but preserves development fallback when vendor discovery fails', async () => {
+  test('does not retry generic Bundle failures and preserves development fallback', async () => {
     const root = tempDirectory('basis-vendor-failure-')
     await writeFile(join(root, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
     await symlink(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir')
@@ -527,7 +527,7 @@ const realBuild = Bun.build
 let builds = 0
 Bun.build = ((options) => {
   builds += 1
-  if (builds === 1) return Promise.reject(new Error('injected vendor failure'))
+  if (builds === 1) return Promise.reject(new Error('Bundle failed'))
   return realBuild(options)
 }) as typeof Bun.build
 
@@ -565,7 +565,7 @@ export class Application extends Component {
           const body = await response.json() as { error?: string, status?: string }
           return body.status === 'error' ? body : null
         }, { timeout: 10_000 })
-        expect(health.error).toContain('injected vendor failure')
+        expect(health.error).toContain('Bundle failed')
       } finally {
         await production.stop()
       }
@@ -584,7 +584,7 @@ export class Application extends Component {
           expect(await page.textContent('h1')).toBe('Vendor fallback')
         })
         expect(readFileSync(join(root, 'server.log'), 'utf8'))
-          .toContain('client vendor discovery failed: injected vendor failure')
+          .toContain('client vendor discovery failed: vendor discovery failed: Bundle failed')
       } finally {
         await development.stop()
       }

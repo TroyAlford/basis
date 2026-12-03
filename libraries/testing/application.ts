@@ -198,28 +198,6 @@ async function waitForReady(
 export async function startApplication(
   options: StartApplicationOptions,
 ): Promise<ApplicationHandle> {
-  let lastError: unknown
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      return await startApplicationOnce(options)
-    } catch (error) {
-      lastError = error
-      const message = error instanceof Error ? error.message : String(error)
-      if (!message.includes('exited before ready')) throw error
-      await Bun.sleep(50)
-    }
-  }
-  throw lastError
-}
-
-/**
- * Boot one application attempt.
- * @param options - Startup options.
- * @returns A handle with the base URL, an idempotent stop, and `visit`.
- */
-async function startApplicationOnce(
-  options: StartApplicationOptions,
-): Promise<ApplicationHandle> {
   const {
     cwd = process.cwd(),
     development = false,
@@ -282,8 +260,8 @@ async function startApplicationOnce(
     ])
     /*
      * A different process can win the free port after the probe releases it.
-     * If this child lost that race it exits immediately; retry with a new port
-     * instead of handing the caller a dead URL.
+     * If this child lost that race it exits immediately; reject instead of
+     * handing the caller a dead URL.
      */
     await Bun.sleep(20)
     if (exitCode !== null) {
