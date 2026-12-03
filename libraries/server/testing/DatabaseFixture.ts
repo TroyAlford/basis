@@ -1106,6 +1106,7 @@ export async function withDatabase<T>(
         schema,
       )
       database.setActor(actor)
+      await scope.native`SELECT set_config('actor.id', ${actor ?? ''}, true)`
       value = actor === null
         ? await callback(database)
         : await runAsActor({ id: actor }, () => callback(database))
