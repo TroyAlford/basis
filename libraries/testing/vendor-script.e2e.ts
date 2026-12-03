@@ -1,11 +1,14 @@
 import { useApplication } from 'basis/testing'
 import { expect, setDefaultTimeout } from 'bun:test'
+import { existsSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from './test'
 
 setDefaultTimeout(60_000)
 
 const root = join(import.meta.dir, '..', '..')
+const basisLink = join(root, 'node_modules', 'basis')
+if (!existsSync(basisLink)) symlinkSync(root, basisLink, 'dir')
 const fixture = './testing/vendor/serve.ts'
 
 describe('testing/vendor-script', () => {

@@ -171,23 +171,18 @@ export async function discoverVendorSpecifiers(options: DiscoverVendorOptions): 
     },
   }
 
-  let build: Awaited<ReturnType<typeof Bun.build>>
-  try {
-    build = await Bun.build({
-      define: {
-        'Bun.env.NODE_ENV': JSON.stringify(Bun.env.NODE_ENV ?? 'production'),
-        'process.env.NODE_ENV': JSON.stringify(Bun.env.NODE_ENV ?? 'production'),
-      },
-      entrypoints: [entrypoint],
-      format: 'iife',
-      plugins: [...(options.plugins ?? []), discovery],
-      target: 'browser',
-      write: false,
-    } as unknown as Bun.BuildConfig)
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`vendor discovery failed: ${detail}`, { cause: error })
-  }
+  const build = await Bun.build({
+    define: {
+      'Bun.env.NODE_ENV': JSON.stringify(Bun.env.NODE_ENV ?? 'production'),
+      'process.env.NODE_ENV': JSON.stringify(Bun.env.NODE_ENV ?? 'production'),
+    },
+    entrypoints: [entrypoint],
+    format: 'iife',
+    plugins: [...(options.plugins ?? []), discovery],
+    target: 'browser',
+    throw: false,
+    write: false,
+  } as unknown as Bun.BuildConfig)
 
   if (!build.success) {
     const details = build.logs.map(log => log.message).join('\n')
@@ -273,26 +268,21 @@ export async function buildVendor(options: VendorBuildOptions): Promise<VendorBu
     if (entry.globals && Object.keys(entry.globals).length > 0) plugins.push(exactGlobals(entry.globals))
     if (entry.plugins) plugins.push(...entry.plugins)
 
-    let build: Awaited<ReturnType<typeof Bun.build>>
-    try {
-      build = await Bun.build({
-        define: {
-          'Bun.env.NODE_ENV': JSON.stringify(nodeEnv),
-          'process.env.NODE_ENV': JSON.stringify(nodeEnv),
-        },
-        entrypoints: [entrypoint],
-        format: 'iife',
-        minify: true,
-        naming: { entry: `${entry.name}.js` },
-        outdir,
-        plugins,
-        sourcemap: 'linked',
-        target: 'browser',
-      })
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new Error(`vendor/${entry.name} failed: ${detail}`, { cause: error })
-    }
+    const build = await Bun.build({
+      define: {
+        'Bun.env.NODE_ENV': JSON.stringify(nodeEnv),
+        'process.env.NODE_ENV': JSON.stringify(nodeEnv),
+      },
+      entrypoints: [entrypoint],
+      format: 'iife',
+      minify: true,
+      naming: { entry: `${entry.name}.js` },
+      outdir,
+      plugins,
+      sourcemap: 'linked',
+      target: 'browser',
+      throw: false,
+    })
 
     if (!build.success) {
       const details = build.logs.map(log => log.message).join('\n')
