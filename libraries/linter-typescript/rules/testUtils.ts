@@ -1,8 +1,6 @@
 import { Logger } from 'basis/logger'
-import { tempDirectory } from 'basis/testing'
 import { run } from 'basis/utilities'
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** Options for a fixture lint run. */
@@ -13,7 +11,7 @@ export interface BunLintOptions {
   filename?: string,
   /** Whether to apply autofixes. */
   fix?: boolean,
-  /** The fixture root. Defaults to a run-scoped directory under `tmp/`. */
+  /** The fixture root. Defaults to a disposable directory under `.basis/`. */
   root?: string,
   /** The exported rule name. */
   ruleExport: string,
@@ -48,7 +46,9 @@ export const lintWithBun = (options: BunLintOptions): BunLintResult => {
     ruleName,
     rulePath,
   } = options
-  const root = options.root ?? tempDirectory(`bun-lint-${randomUUID()}`)
+  const ownedRoot = options.root === undefined
+  if (ownedRoot) mkdirSync(join(process.cwd(), '.basis'), { recursive: true })
+  const root = options.root ?? mkdtempSync(join(process.cwd(), '.basis', 'lint-'))
   const fixture = join(root, filename)
   const config = join(root, 'eslint.config.mjs')
   const extension = filename.slice(filename.lastIndexOf('.') + 1)
@@ -77,18 +77,22 @@ export const lintWithBun = (options: BunLintOptions): BunLintResult => {
     '',
   ].join('\n'))
 
-  const result = run(process.execPath, [
-    'lint',
-    '--config',
-    config,
-    ...(fix ? ['--fix'] : []),
-    fixture,
-  ], { cwd: root, logger: silent })
-  const output = readFileSync(fixture, 'utf8')
+  try {
+    const result = run(process.execPath, [
+      'lint',
+      '--config',
+      config,
+      ...(fix ? ['--fix'] : []),
+      fixture,
+    ], { cwd: root, logger: silent })
+    const output = readFileSync(fixture, 'utf8')
 
-  return {
-    fixed: output !== code,
-    output,
-    report: `${result.stdout.toString()}${result.stderr.toString()}`,
+    return {
+      fixed: output !== code,
+      output,
+      report: `${result.stdout.toString()}${result.stderr.toString()}`,
+    }
+  } finally {
+    if (ownedRoot) rmSync(root, { force: true, recursive: true })
   }
 }

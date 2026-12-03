@@ -374,15 +374,15 @@ describe('Automatic entity audit metadata', () => {
       const before = await auditRow(database, created.id)
 
       await Bun.sleep(5)
-      await database.sql.unsafe('SAVEPOINT audit_rollback')
-      try {
+      const rollback = new Error('rollback audit')
+      await database.sql.savepoint(async () => {
         await database.edit('Item', { field: 'id', operator: '$eq', value: created.id }, {
           title: 'Discarded',
         })
-      } finally {
-        await database.sql.unsafe('ROLLBACK TO SAVEPOINT audit_rollback')
-        await database.sql.unsafe('RELEASE SAVEPOINT audit_rollback')
-      }
+        throw rollback
+      }).catch(error => {
+        if (error !== rollback) throw error
+      })
 
       expect(await auditRow(database, created.id)).toEqual(before)
     }, auditFixture)

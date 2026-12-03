@@ -17,28 +17,6 @@ export interface WithDatabaseOptions {
 type WithDatabaseCallback<T> = (database: WithDatabaseContext) => Promise<T>
 
 /**
- * Build the public view of one fixture context.
- * @param context - Internal fixture context, including privileged capabilities.
- * @returns Only the consumer-safe members.
- */
-function publicContext(context: DatabaseContext): WithDatabaseContext {
-  return {
-    asOwner: context.asOwner,
-    captureError: context.captureError,
-    create: context.create,
-    delete: context.delete,
-    edit: context.edit,
-    entities: context.entities,
-    query: context.query,
-    schema: context.schema,
-    sql: context.sql,
-    tx: context.tx,
-    upsert: context.upsert,
-    use: context.use,
-  }
-}
-
-/**
  * Narrow one public options object to the consumer surface.
  * @param options - Public options, possibly carrying internal fields through a cast.
  * @returns Only the public graph and setup fields.
@@ -46,9 +24,7 @@ function publicContext(context: DatabaseContext): WithDatabaseContext {
 function publicOptions(options: WithDatabaseOptions | undefined): DatabaseTestOptions {
   return {
     ...(options?.graph === undefined ? {} : { graph: options.graph }),
-    ...(options?.setup === undefined ? {} : {
-      setup: async (database: DatabaseContext) => options.setup?.(publicContext(database)),
-    }),
+    ...(options?.setup === undefined ? {} : { setup: options.setup }),
   }
 }
 
@@ -88,14 +64,14 @@ export function withDatabase<T>(
     return withInternalDatabase(
       label,
       null,
-      database => actorOrCallback(publicContext(database)),
+      actorOrCallback,
       publicOptions(callbackOrOptions as WithDatabaseOptions | undefined),
     )
   }
   return withInternalDatabase(
     label,
     actorOrCallback,
-    database => (callbackOrOptions as WithDatabaseCallback<T>)(publicContext(database)),
+    callbackOrOptions as WithDatabaseCallback<T>,
     publicOptions(maybeOptions),
   )
 }

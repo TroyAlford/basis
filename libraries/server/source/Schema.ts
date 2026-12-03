@@ -1,4 +1,4 @@
-import type { SQL as BunSQL } from 'bun'
+import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { checksum } from '../../utilities'
 
 /** The category of one physical schema object. */
@@ -2154,8 +2154,6 @@ export async function applyMigration(
   return withMigrationContext(sql, execute)
 }
 
-let migrationSavepoint = 0
-
 /**
  * Run migration work in the caller transaction when one exists, otherwise start one.
  * @param sql - Administrative SQL capability.
@@ -2166,21 +2164,10 @@ async function withMigrationContext<T>(
   sql: BunSQL,
   work: (tx: BunSQL) => Promise<T>,
 ): Promise<T> {
-  const savepoint = `basis_migration_${migrationSavepoint += 1}`
-  try {
-    await sql.unsafe(`SAVEPOINT ${savepoint}`).simple()
-  } catch (error) {
-    if (!/transaction/i.test(error instanceof Error ? error.message : String(error))) throw error
-    return sql.begin(work)
-  }
-  try {
-    const result = await work(sql)
-    await sql.unsafe(`RELEASE SAVEPOINT ${savepoint}`).simple()
-    return result
-  } catch (error) {
-    await sql.unsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`).simple()
-    throw error
-  }
+  const savepoint = (sql as Partial<TransactionSQL>).savepoint
+  return typeof savepoint === 'function'
+    ? await savepoint.call(sql, work) as T
+    : sql.begin(work)
 }
 
 /**
@@ -2324,7 +2311,7 @@ export async function readiness(
   if (artifactChecksum(artifact) !== artifact.checksum) {
     throw new MigrationError('MIGRATION_CHECKSUM', 'Migration artifact checksum does not match its contents')
   }
-  return withMigrationContext(sql, async tx => {
+  const execute = async (tx: BunSQL): Promise<MigrationReadiness> => {
     if (artifact.schema) await tx.unsafe(`SET LOCAL search_path TO ${quote(artifact.schema)}`).simple()
     const actual = withoutSubstrateFunctions(stripMigrationLedger(await introspect(tx)))
     const expected = withoutSubstrateFunctions(artifact.expected)
@@ -2344,7 +2331,8 @@ export async function readiness(
       ready: discrepancies.length === 0,
       targetHash: artifact.targetHash,
     }
-  })
+  }
+  return withMigrationContext(sql, execute)
 }
 
 /**

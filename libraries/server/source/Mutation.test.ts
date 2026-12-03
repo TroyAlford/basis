@@ -1,4 +1,4 @@
-import type { SQL as BunSQL } from 'bun'
+import type { TransactionSQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { toMatchSQL } from '../testing/toMatchSQL'
 import { EntityDefinitions } from './EntityDefinitions'
@@ -70,6 +70,21 @@ class FakeSQL {
   lastKeyedRows: Record<string, unknown>[] = []
 
   /**
+   * Run one fake savepoint callback against the same recorded client.
+   * @param nameOrWork - Optional savepoint name, or the work callback.
+   * @param maybeWork - Work callback when a name was supplied.
+   * @returns The work result.
+   */
+  async savepoint<T>(
+    nameOrWork: string | ((sql: FakeSQL) => T | Promise<T>),
+    maybeWork?: (sql: FakeSQL) => T | Promise<T>,
+  ): Promise<T> {
+    const work = typeof nameOrWork === 'string' ? maybeWork : nameOrWork
+    if (!work) throw new Error('Savepoint requires a callback')
+    return await work(this)
+  }
+
+  /**
    * Record and answer one statement.
    * @param sql - SQL text.
    * @param values - Bound values.
@@ -131,7 +146,7 @@ class FakeSQL {
  * @returns The mutation vocabulary.
  */
 function runner(sql: FakeSQL) {
-  return mutationRunner(definitions, sql as unknown as BunSQL)
+  return mutationRunner(definitions, sql as unknown as TransactionSQL)
 }
 
 /**

@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/max-len -- dprint cannot break this trigger statement. */
-import type { Database, OwnerDatabase } from 'basis/server'
+import type { Database, DatabaseTransaction, OwnerDatabase } from 'basis/server'
 import { Action, Graph, Security } from 'basis/server'
 import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
@@ -231,35 +231,59 @@ describe('Public database fixture isolation', () => {
 
   test('owner elevation guards ordinary access and restores after failure', async () => {
     await withDatabase('public-owner-guard', publicActor, async database => {
+      const blockedId = randomUUID()
       const cachedSql = database.sql
+      const cachedCreate = database.create
+      let cachedChild: DatabaseTransaction | undefined
       let escaped: OwnerDatabase | undefined
       let escapedSql: OwnerDatabase['sql'] | undefined
-      await database.asOwner(async ownerDatabase => {
-        escaped = ownerDatabase
-        escapedSql = ownerDatabase.sql
-        expect(() => database.sql`
-          SELECT 1
-        `).toThrow(/Ordinary database access/u)
-        expect(() => cachedSql`SELECT 1`).toThrow(/Ordinary database access/u)
-        expect(() => database.query('OwnerProof', { fields: ['id'] }))
-          .toThrow(/Ordinary database access/u)
-        expect(() => database.create('OwnerProof', { id: randomUUID(), name: 'ordinary' }))
-          .toThrow(/Ordinary database access/u)
-        await expect(database.asOwner(async () => undefined))
-          .rejects.toThrow(/Nested fixture owner elevation/u)
+      let escapedCreate: OwnerDatabase['create'] | undefined
+      let escapedChild: DatabaseTransaction | undefined
+      await database.sql.savepoint(async child => {
+        cachedChild = child
+        await database.asOwner(async ownerDatabase => {
+          escaped = ownerDatabase
+          escapedSql = ownerDatabase.sql
+          escapedCreate = ownerDatabase.create
+          expect(() => database.sql`
+            SELECT 1
+          `).toThrow(/Ordinary database access/u)
+          expect(() => cachedSql`SELECT 1`).toThrow(/Ordinary database access/u)
+          expect(() => cachedChild`SELECT 1`).toThrow(/Ordinary database access/u)
+          expect(() => database.query('OwnerProof', { fields: ['id'] }))
+            .toThrow(/Ordinary database access/u)
+          expect(() => database.create('OwnerProof', { id: blockedId, name: 'ordinary' }))
+            .toThrow(/Ordinary database access/u)
+          expect(() => cachedCreate('OwnerProof', { id: blockedId, name: 'cached' }))
+            .toThrow(/Ordinary database access/u)
+          expect(() => cachedChild?.create('OwnerProof', { id: blockedId, name: 'child' }))
+            .toThrow(/Ordinary database access/u)
+          await (ownerDatabase.sql as DatabaseTransaction).savepoint(async ownerChild => {
+            escapedChild = ownerChild
+          })
+          await expect(database.asOwner(async () => undefined))
+            .rejects.toThrow(/Nested fixture owner elevation/u)
+        })
       })
 
       expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
         .toThrow(/no longer active/u)
+      expect(() => escapedCreate?.('OwnerProof', { id: randomUUID(), name: 'expired' }))
+        .toThrow(/no longer active/u)
+      expect(() => escapedChild`SELECT 1`).toThrow(/no longer active/u)
       await database.asOwner(async ownerDatabase => {
         expect(ownerDatabase).not.toBe(escaped)
         expect(() => escaped?.query('OwnerProof', { fields: ['id'] }))
           .toThrow(/no longer active/u)
+        expect(() => escapedCreate?.('OwnerProof', { id: randomUUID(), name: 'expired' }))
+          .toThrow(/no longer active/u)
+        expect(() => escapedChild`SELECT 1`).toThrow(/no longer active/u)
         expect(() => escapedSql`SELECT 1`).toThrow(/no longer active/u)
       })
-      await expect(database.asOwner(ownerDatabase => (
+      const missing = await database.asOwner(ownerDatabase => (
         ownerDatabase.sql`SELECT * FROM "MissingOwnerProof"`
-      ))).rejects.toThrow()
+      )).catch((error: unknown) => error)
+      expect(missing).toMatchObject({ errno: '42P01' })
 
       const [role] = await database.sql<{ role: string }[]>`
         SELECT current_role AS role
@@ -267,7 +291,7 @@ describe('Public database fixture isolation', () => {
       expect(role?.role).toBe('basis_app')
       expect(await database.query('OwnerProof', {
         fields: ['id'],
-        where: { id: randomUUID() },
+        where: { id: blockedId },
       })).toEqual([])
     }, ownerProofOptions)
   })
