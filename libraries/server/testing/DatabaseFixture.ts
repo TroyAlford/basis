@@ -1058,7 +1058,23 @@ export async function withDatabase<T>(
           : await runAsActor({ id: actor }, () => callback(ownerDatabase))
         throw rollback
       }
-      await options.setup?.(ownerDatabase)
+      if (options.setup) {
+        await scope.savepoint(async setupChild => {
+          const setupDatabase = PostgresDatabase.scoped(
+            () => setupChild as DatabaseTransactionScope,
+            entities,
+            schema,
+            true,
+            true,
+          )
+          setupDatabase.setActor(actor)
+          try {
+            await options.setup?.(setupDatabase)
+          } finally {
+            setupDatabase.close()
+          }
+        })
+      }
       await scope.native.unsafe(`set local role ${quoteIdentifier(FIXTURE_APP_ROLE)}`).simple()
       const appSearchPath = `${quoteIdentifier(schema)}, public, basis, pg_temp`
       await scope.native`SELECT set_config('search_path', ${appSearchPath}, true)`

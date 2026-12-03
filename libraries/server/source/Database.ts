@@ -90,32 +90,42 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   readonly #mutations: MutationDatabase | undefined
   readonly #native: SQL
   readonly #publicSql: SQL
-  #assertAllowed: (() => void) | null = null
+  readonly #authorized: boolean
   readonly #queue: ConnectionQueue
+  readonly #state: { elevated: boolean }
 
   /**
    * Create one transaction scope.
    * @param entities - Canonical definitions, or undefined when unconfigured.
    * @param native - Bun transaction or savepoint client.
    * @param lifecycle - Lifecycle owning this scope and its mutation state.
-   * @param options - Shared queue and optional authorization assertion.
-   * @param options.assertAllowed - Optional authorization assertion for guarded SQL use.
+   * @param options - Shared queue and root state.
+   * @param options.authorized - Whether this scope may run during owner elevation.
    * @param options.queue - Shared queue for logical units on one fixture connection.
+   * @param options.state - Shared role/elevation state.
+   * @param options.state.elevated - Whether owner elevation is active on the root.
    */
   constructor(
     entities: EntityDefinitions | undefined,
     native: SQL,
     lifecycle: MutationLifecycle,
-    options: { readonly assertAllowed?: () => void, readonly queue?: ConnectionQueue } = {},
+    options: {
+      readonly authorized?: boolean,
+      readonly queue?: ConnectionQueue,
+      readonly state?: { elevated: boolean },
+    } = {},
   ) {
     this.#entities = entities
     this.#lifecycle = lifecycle
     this.#native = native
-    this.#assertAllowed = options.assertAllowed ?? null
+    this.#authorized = options.authorized ?? false
     this.#queue = options.queue ?? new ConnectionQueue()
+    this.#state = options.state ?? { elevated: false }
     this.#publicSql = guardedSql(native, () => {
       this.#assertActive()
-      this.#assertAllowed?.()
+      if (this.#state.elevated && !this.#authorized) {
+        throw new Error('Ordinary database access is unavailable during fixture owner elevation')
+      }
     })
     this.#mutations = entities
       ? mutationRunner(entities, native, lifecycle, work => this.savepoint(async () => work()))
@@ -131,11 +141,19 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   }
 
   /**
-   * Set the authorization assertion applied to every public SQL use.
-   * @param assertAllowed - Assertion, or undefined to clear it.
+   * Whether this scope may run during owner elevation.
+   * @returns The immutable authorization flag.
    */
-  setAssertAllowed(assertAllowed?: () => void): void {
-    this.#assertAllowed = assertAllowed ?? null
+  get authorized(): boolean {
+    return this.#authorized
+  }
+
+  /**
+   * Shared role/elevation state for the connection.
+   * @returns The mutable root state.
+   */
+  get state(): { elevated: boolean } {
+    return this.#state
   }
 
   /**
@@ -211,14 +229,19 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
     return queryEntity<T>(this.#native, this.#entities, entity, options)
   }
 
-  async savepoint<T>(work: (transaction: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+  async savepoint<T>(
+    work: (transaction: DatabaseTransaction) => T | Promise<T>,
+    options: { readonly authorized?: boolean } = {},
+  ): Promise<T> {
     this.#assertActive()
     const lifecycle = this.#lifecycle.child()
     const restore = this.#lifecycle.snapshot()
     try {
       return await (this.#native as TransactionSQL).savepoint(async sql => {
         const child = new DatabaseTransactionScope(this.#entities, sql, lifecycle, {
+          authorized: options.authorized ?? this.#authorized,
           queue: this.#queue,
+          state: this.#state,
         })
         try {
           return await work(child)
@@ -423,8 +446,6 @@ export async function queryEntity<T = Record<string, unknown>>(
 
 /** One scoped database root and the state shared by every logical unit. */
 interface ScopedDatabase {
-  /** Whether the restricted application role is active for restoration. */
-  readonly appRoleActive: boolean,
   /** Whether this capability is an elevated owner scope. */
   readonly owner: boolean,
   /** Whether the caller already holds the shared connection queue. */
@@ -456,7 +477,6 @@ export class PostgresDatabase implements Database {
   #entities: EntityDefinitions | undefined
   #live = true
   #managed: { readonly authorization: boolean, readonly image?: string } | null = null
-  #ownerActive = false
   #ownerUrl: string | null = null
   #poolUrl: string | URL | null = null
   #pool: SQL | null = null
@@ -492,7 +512,6 @@ export class PostgresDatabase implements Database {
    * @param entities - Definitions selected for the scope.
    * @param schema - Installed schema selected for the scope.
    * @param owner - Whether this capability is an elevated owner scope.
-   * @param appRoleActive - Whether the restricted application role is active for restoration.
    * @param queueHeld - Whether the caller already holds the shared connection queue.
    * @returns The scoped capability.
    */
@@ -501,11 +520,10 @@ export class PostgresDatabase implements Database {
     entities: EntityDefinitions,
     schema: string,
     owner = false,
-    appRoleActive = false,
     queueHeld = false,
   ): PostgresDatabase {
     return new PostgresDatabase({
-      scoped: { appRoleActive, owner, queueHeld, resolve, schema },
+      scoped: { owner, queueHeld, resolve, schema },
     }, entities)
   }
 
@@ -541,9 +559,7 @@ export class PostgresDatabase implements Database {
   get sql(): SQL {
     if (this.#scoped) {
       this.#assertUsable()
-      const root = this.#scoped.resolve()
-      root.setAssertAllowed(() => this.#assertUsable())
-      return root.sql
+      return this.#scoped.resolve().sql
     }
     if (!this.#pool) throw new Error('Database is not connected')
     return this.#pool
@@ -613,10 +629,10 @@ export class PostgresDatabase implements Database {
     const fixture = this.#scoped
     if (fixture) {
       if (fixture.owner) throw new Error('Nested fixture owner elevation is not supported')
-      if (this.#ownerActive) throw new Error('Nested fixture owner elevation is not supported')
-      this.#ownerActive = true
+      const root = fixture.resolve()
+      if (root.state.elevated) throw new Error('Nested fixture owner elevation is not supported')
+      root.state.elevated = true
       try {
-        const root = fixture.resolve()
         const run = async (): Promise<T> => await root.savepoint(async child => {
           await (child as DatabaseTransactionScope).native.unsafe('reset role').simple()
           const owner = PostgresDatabase.scoped(
@@ -624,26 +640,22 @@ export class PostgresDatabase implements Database {
             this.entities,
             fixture.schema,
             true,
-            false,
             true,
           )
-          owner.setActor(this.#actor);
-          (child as DatabaseTransactionScope).setAssertAllowed(() => owner.#assertUsable())
+          owner.setActor(this.#actor)
           try {
             const result = await work(owner as unknown as OwnerDatabase)
-            if (!fixture.owner) {
-              await (child as DatabaseTransactionScope).native.unsafe(
-                `set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`,
-              ).simple()
-            }
+            await (child as DatabaseTransactionScope).native.unsafe(
+              `set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`,
+            ).simple()
             return result
           } finally {
             owner.#expire()
           }
-        })
+        }, { authorized: true })
         return await (fixture.queueHeld ? run() : root.serialize(run))
       } finally {
-        this.#ownerActive = false
+        root.state.elevated = false
       }
     }
     if (this.#ownerUrl === null) throw new Error('Database is not connected')
@@ -729,6 +741,8 @@ export class PostgresDatabase implements Database {
         native,
         callback,
         fixture,
+        root.state,
+        root.authorized,
         true,
       ))
       return await (fixture.queueHeld ? run() : root.serialize(run))
@@ -736,7 +750,7 @@ export class PostgresDatabase implements Database {
     if (this.#closed) throw new Error('Database is closed')
     if (!this.#pool) throw new Error('Database is not connected')
     const { result } = await this.#pool.begin(async native => ({
-      result: await this.#runUnit(native, callback, null, false),
+      result: await this.#runUnit(native, callback, null, undefined, false, false),
     }))
     return result
   }
@@ -746,6 +760,8 @@ export class PostgresDatabase implements Database {
    * @param native - Native transaction or savepoint client.
    * @param callback - Caller work.
    * @param fixture - Fixture state, or null for a pooled transaction.
+   * @param state - Root role/elevation state, or undefined for a pooled unit.
+   * @param authorized - Whether this unit may run during owner elevation.
    * @param restoreActor - Whether to restore the fixture actor before release.
    * @returns The callback result after validation.
    */
@@ -753,11 +769,15 @@ export class PostgresDatabase implements Database {
     native: SQL,
     callback: (tx: DatabaseTransaction) => T | Promise<T>,
     fixture: ScopedDatabase | null,
+    state: { elevated: boolean } | undefined,
+    authorized: boolean,
     restoreActor: boolean,
   ): Promise<T> {
     const lifecycle = new MutationLifecycle()
-    const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle)
-    scope.setAssertAllowed(() => this.#assertUsable())
+    const scope = new DatabaseTransactionScope(this.#entities, native, lifecycle, {
+      ...(state === undefined ? {} : { state }),
+      authorized,
+    })
     try {
       const [prior] = await scope.native<{ actor: string | null }[]>`
         SELECT NULLIF(current_setting('actor.id', TRUE), '') AS actor
@@ -806,11 +826,11 @@ export class PostgresDatabase implements Database {
   #assertUsable(): void {
     const fixture = this.#scoped
     if (!fixture) return
+    if (!this.#live) throw new Error('Fixture database capability is no longer active')
     if (fixture.owner) return
-    if (this.#ownerActive) {
+    if (fixture.resolve().state.elevated) {
       throw new Error('Ordinary database access is unavailable during fixture owner elevation')
     }
-    if (!this.#live) throw new Error('Fixture database capability is no longer active')
   }
 
   /** Reconcile the managed service, then connect this process's pool. */
