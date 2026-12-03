@@ -1,26 +1,20 @@
-import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
+import { expect, setDefaultTimeout } from 'bun:test'
 import { join } from 'node:path'
-import { matchScreenshot, test } from '../../../testing'
-import type { ApplicationHandle } from '../../../testing/application'
-import { acquireApplication } from '../../../testing/application'
+import { matchScreenshot, test, withApplication } from '../../../testing'
 
 setDefaultTimeout(30_000)
 
 const ROOT = join(import.meta.dir, '..', '..', '..', '..')
 
-let app: ApplicationHandle
-
-beforeAll(async () => {
-  app = await acquireApplication({
-    cwd: ROOT,
-    development: true,
-    entry: './testing/components/serve.ts',
-    timeoutMs: 120_000,
-  })
-})
+const options = {
+  cwd: ROOT,
+  development: true,
+  entry: './testing/components/serve.ts',
+  timeoutMs: 120_000,
+}
 
 test('keeps the sticky header above pinned body cells while scrolling', async () => {
-  const result = await app.visit('/table', async page => {
+  const result = await withApplication(options, async ({ visit }) => await visit('/table', async page => {
     const table = page.locator('.table.editor.component')
     await table.waitFor()
 
@@ -53,7 +47,7 @@ test('keeps the sticky header above pinned body cells while scrolling', async ()
     })
 
     return geometry
-  })
+  }))
 
   expect(result.scrolled).toBe(true)
   expect(result.probes).toEqual([true, true, true])
@@ -61,7 +55,7 @@ test('keeps the sticky header above pinned body cells while scrolling', async ()
 })
 
 test('stacks a pinned-cell tooltip above the sticky header', async () => {
-  const result = await app.visit('/table-tooltip', async page => {
+  const result = await withApplication(options, async ({ visit }) => await visit('/table-tooltip', async page => {
     const table = page.locator('.table.editor.component')
     await table.waitFor()
 
@@ -98,7 +92,7 @@ test('stacks a pinned-cell tooltip above the sticky header', async () => {
     })
 
     return geometry
-  })
+  }))
 
   expect(result.overlapsHeader).toBe(true)
   expect(result.onTop).toBe(true)

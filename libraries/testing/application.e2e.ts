@@ -1,9 +1,9 @@
-import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
+import { expect, setDefaultTimeout } from 'bun:test'
+import { join } from 'node:path'
+import type { StartApplicationOptions } from './application'
+import { acquireApplication, withApplication } from './application'
 
 setDefaultTimeout(60_000)
-import { join } from 'node:path'
-import type { ApplicationHandle, StartApplicationOptions } from './application'
-import { acquireApplication } from './application'
 import { matchScreenshot } from './matchScreenshot'
 import { describe, test } from './test'
 
@@ -16,16 +16,10 @@ const options = {
 } satisfies StartApplicationOptions
 
 describe('testing/application', () => {
-  let app: ApplicationHandle
-
-  beforeAll(async () => {
-    app = await acquireApplication(options)
-  })
-
   test('serves the application under test', async () => {
-    await app.visit('/', async page => {
+    await withApplication(options, async ({ visit }) => await visit('/', async page => {
       expect(await page.locator('h1').textContent()).toBe('Application')
-    })
+    }))
   })
 
   test('shares one application across concurrent callers', async () => {
@@ -35,20 +29,19 @@ describe('testing/application', () => {
     ])
 
     expect(first).toBe(second)
-    expect(first).toBe(app)
   })
 
   test('seeds state before navigation', async () => {
-    await app.visit('/', {
+    await withApplication(options, async ({ visit }) => await visit('/', {
       init: page => page.addInitScript(() => localStorage.setItem('basis:probe', 'seeded')),
     }, async page => {
       expect(await page.evaluate(() => localStorage.getItem('basis:probe'))).toBe('seeded')
-    })
+    }))
   })
 
   test('captures a deterministic element from the page', async () => {
-    await app.visit('/', async page => {
+    await withApplication(options, async ({ visit }) => await visit('/', async page => {
       await matchScreenshot(page.locator('[data-testid="swatch"]'))
-    })
+    }))
   })
 })
