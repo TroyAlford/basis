@@ -1088,7 +1088,6 @@ export async function withDatabase<T>(
             entities,
             schema,
             true,
-            true,
           )
           setupDatabase.setActor(actor)
           try {
@@ -1105,8 +1104,6 @@ export async function withDatabase<T>(
         () => scope,
         entities,
         schema,
-        false,
-        true,
       )
       database.setActor(actor)
       value = actor === null

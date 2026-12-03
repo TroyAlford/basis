@@ -88,11 +88,15 @@ class ConnectionQueue {
   /**
    * Run work after every previously queued unit settles.
    * @param work - Logical unit work.
+   * @param heldMessage - Message when called from inside its own held unit.
    * @returns The work result.
    * @throws {Error} When called from inside its own held unit.
    */
-  async run<T>(work: () => T | Promise<T>): Promise<T> {
-    if (this.#held.getStore()) throw new Error('Nested database operation is not supported')
+  async run<T>(
+    work: () => T | Promise<T>,
+    heldMessage = 'Ordinary database access is unavailable during fixture owner elevation',
+  ): Promise<T> {
+    if (this.#held.getStore()) throw new Error(heldMessage)
     const previous = this.#tail
     let release!: () => void
     this.#tail = new Promise(resolve => {
@@ -202,10 +206,14 @@ export class DatabaseTransactionScope implements DatabaseTransaction {
   /**
    * Serialize work on the shared fixture connection.
    * @param work - Work to run after the previous unit.
+   * @param heldMessage - Message when called from inside its own held unit.
    * @returns The work result.
    */
-  serialize<T>(work: () => T | Promise<T>): Promise<T> {
-    return this.#queue.run(work)
+  serialize<T>(
+    work: () => T | Promise<T>,
+    heldMessage?: string,
+  ): Promise<T> {
+    return this.#queue.run(work, heldMessage)
   }
 
   /**
@@ -666,6 +674,8 @@ export class PostgresDatabase implements Database {
       if (fixture.owner) throw new Error('Nested fixture owner elevation is not supported')
       const root = fixture.resolve()
       const run = async (): Promise<T> => {
+        this.#assertUsable()
+        if (fixture.resolve() !== root) throw new Error('Database transaction is no longer active')
         if (root.state.elevated) throw new Error('Nested fixture owner elevation is not supported')
         root.state.elevated = true
         try {
@@ -693,7 +703,10 @@ export class PostgresDatabase implements Database {
           root.state.elevated = false
         }
       }
-      return await (fixture.queueHeld ? run() : root.serialize(run))
+      return await (fixture.queueHeld ? run() : root.serialize(
+        run,
+        'Nested fixture owner elevation is not supported',
+      ))
     }
     if (this.#ownerUrl === null) throw new Error('Database is not connected')
     const owner = new PostgresDatabase(this.#ownerUrl, this.#entities)
@@ -771,17 +784,21 @@ export class PostgresDatabase implements Database {
   async tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     const fixture = this.#scoped
     if (fixture) {
-      this.#assertUsable()
       const root = fixture.resolve()
-      if (!root.active) throw new Error('Database transaction is no longer active')
-      const run = async (): Promise<T> => await root.native.savepoint(native => this.#runUnit(
-        native,
-        callback,
-        fixture,
-        root.state,
-        fixture.owner || root.authorized,
-        true,
-      ))
+      const run = async (): Promise<T> => {
+        this.#assertUsable()
+        if (!root.active || fixture.resolve() !== root) {
+          throw new Error('Database transaction is no longer active')
+        }
+        return await root.native.savepoint(native => this.#runUnit(
+          native,
+          callback,
+          fixture,
+          root.state,
+          fixture.owner || root.authorized,
+          true,
+        ))
+      }
       return await (fixture.queueHeld ? run() : root.serialize(run))
     }
     if (this.#closed) throw new Error('Database is closed')
