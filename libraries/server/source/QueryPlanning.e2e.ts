@@ -208,7 +208,7 @@ async function seedFixture(
 describe('Query planning', () => {
   test.serial('measures correlated and CTE count strategies on representative parents and children', async () => {
     await withLifecycleDatabase('query-planning', async database => {
-      await database.use(definitions)
+
       const people = await seedFixture(database, 24, index => (index % 5) + 1)
       const allMetrics: MeasuredPlan[] = []
       for (const threshold of [1, 2, 4]) {
@@ -319,12 +319,12 @@ describe('Query planning', () => {
       expect(projected.every(row => row['pets.$total'] >= 2)).toBe(true)
       expect(projected.every(row => row.pets.$total >= 2)).toBe(true)
       expect(projected.every(row => row.pets.items.length <= 1)).toBe(true)
-    })
+    }, { entities: definitions })
   })
 
   test.serial('measures count strategies at a larger parent/child scale', async () => {
     await withLifecycleDatabase('query-planning-scale', async database => {
-      await database.use(definitions)
+
       await seedFixture(database, 120, index => (index % 8) + 1)
       const threshold = 4
       const production = compileEntityQuery(definitions, 'Person', {
@@ -349,7 +349,7 @@ describe('Query planning', () => {
       expect(results[0]?.length).toBeGreaterThan(0)
       expect(metrics).toHaveLength(3)
       process.stdout.write(`query-plan-evidence-scale ${JSON.stringify(metrics)}\n`)
-    })
+    }, { entities: definitions })
   })
 
   test('keeps sibling descendant reference plans on their own parent alias', async () => {
@@ -386,7 +386,7 @@ describe('Query planning', () => {
       ],
     }))
     await withLifecycleDatabase('query-planning-variants', async database => {
-      await database.use(variantDefinitions)
+
       const alpha = '00000000-0000-4000-8000-000000000001'
       const beta = '00000000-0000-4000-8000-000000000002'
       const targetA = '00000000-0000-4000-8000-000000000011'
@@ -478,6 +478,6 @@ describe('Query planning', () => {
       })
       expect(previews.map(row => row.favorite.pets.$total)).toEqual([2, 1])
       expect(previews.map(row => row.favorite.pets.items.length)).toEqual([1, 1])
-    })
+    }, { entities: variantDefinitions })
   })
 })

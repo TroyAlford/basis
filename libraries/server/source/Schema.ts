@@ -1,4 +1,4 @@
-import type { SQL as BunSQL } from 'bun'
+import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { checksum } from '../../utilities'
 
 /** The category of one physical schema object. */
@@ -2154,8 +2154,6 @@ export async function applyMigration(
   return withMigrationContext(sql, execute)
 }
 
-let migrationSavepoint = 0
-
 /**
  * Run migration work in the caller transaction when one exists, otherwise start one.
  * @param sql - Administrative SQL capability.
@@ -2166,21 +2164,11 @@ async function withMigrationContext<T>(
   sql: BunSQL,
   work: (tx: BunSQL) => Promise<T>,
 ): Promise<T> {
-  const savepoint = `basis_migration_${migrationSavepoint += 1}`
-  try {
-    await sql.unsafe(`SAVEPOINT ${savepoint}`).simple()
-  } catch (error) {
-    if (!/transaction/i.test(error instanceof Error ? error.message : String(error))) throw error
-    return sql.begin(work)
+  const savepoint = (sql as Partial<TransactionSQL>).savepoint
+  if (typeof savepoint === 'function') {
+    return await savepoint.call(sql, async () => work(sql)) as T
   }
-  try {
-    const result = await work(sql)
-    await sql.unsafe(`RELEASE SAVEPOINT ${savepoint}`).simple()
-    return result
-  } catch (error) {
-    await sql.unsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`).simple()
-    throw error
-  }
+  return sql.begin(work)
 }
 
 /**

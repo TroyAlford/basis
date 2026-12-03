@@ -1,4 +1,4 @@
-import type { SQL as BunSQL } from 'bun'
+import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
@@ -1439,17 +1439,7 @@ async function withMutationSavepoint<T>(
   sql: BunSQL,
   work: () => T | Promise<T>,
 ): Promise<T> {
-  const name = `basis_mutation_${randomUUID().replaceAll('-', '')}`
-  await execute(sql, { sql: `SAVEPOINT ${quote(name)}`, values: [] })
-  try {
-    const result = await work()
-    await execute(sql, { sql: `RELEASE SAVEPOINT ${quote(name)}`, values: [] })
-    return result
-  } catch (error) {
-    await sql.unsafe(`ROLLBACK TO SAVEPOINT ${quote(name)}`).catch(() => undefined)
-    await sql.unsafe(`RELEASE SAVEPOINT ${quote(name)}`).catch(() => undefined)
-    throw error
-  }
+  return await (sql as TransactionSQL).savepoint(work)
 }
 
 /**

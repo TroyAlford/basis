@@ -29,18 +29,6 @@ export interface DatabaseTransactionExtensions {
 /** A transaction-scoped SQL client with the Graph mutation vocabulary. */
 export type DatabaseTransaction = TransactionSQL & MutationDatabase & DatabaseTransactionExtensions
 
-/** Raw transaction clients keyed by their mutation proxy. */
-const rawTransactions = new WeakMap<object, TransactionSQL>()
-
-/**
- * Read the underlying Bun client for one Graph transaction proxy.
- * @param transaction - Graph transaction proxy.
- * @returns The raw Bun transaction client.
- */
-export function transactionClient(transaction: DatabaseTransaction): TransactionSQL {
-  return rawTransactions.get(transaction) ?? transaction
-}
-
 /** Internal signal used to roll back and return a caller result. */
 export class RollbackSignal {
   /** Result to resolve the enclosing transaction wrapper with. */
@@ -278,29 +266,76 @@ export interface Database extends MutationDatabase {
   upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult>,
 }
 
+/** One borrowed pool whose owner keeps its connection lifecycle. */
+export interface PostgresDatabasePoolSource {
+  /** The already-created pool. */
+  readonly sql: SQL,
+}
+
+/** One borrowed native transaction whose owner keeps its connection lifecycle. */
+export interface PostgresDatabaseTransactionSource {
+  /** Current canonical definitions, including definition switches over one transaction. */
+  readonly entities?: () => EntityDefinitions | undefined,
+  /** The already-active native transaction. */
+  readonly transaction: TransactionSQL,
+}
+
+/** One way to acquire the native client behind a canonical database capability. */
+export type PostgresDatabaseSource =
+  | PostgresDatabasePoolSource
+  | PostgresDatabaseTransactionSource
+  | string
+  | URL
+
 /**
- * A PostgreSQL pool backed by an explicit connection URL.
+ * The one PostgreSQL Graph database implementation.
  *
- * Instances are owned by the server; callers reach them through `server.db`.
+ * A pooled instance owns its pool. A transaction instance borrows an
+ * already-active native transaction and establishes savepoints inside it.
+ * Production and the fixture therefore execute the same Graph verbs,
+ * queries, transaction validation, and savepoint behavior.
  */
-class PostgresDatabase implements OwnerDatabase {
+export class PostgresDatabase implements OwnerDatabase {
   #closed = false
   #closing: Promise<void> | null = null
-  #entities: EntityDefinitions | undefined
+  #entities: () => EntityDefinitions | undefined
+  #ownsPool: boolean
   #sql: SQL
+  #activeTransaction: DatabaseTransaction | null = null
+  #activeLifecycle: MutationLifecycle | null = null
 
   /**
-   * Creates the pool.
-   * @param url - The PostgreSQL connection URL.
+   * Create one canonical database over a pool URL, a borrowed pool, or an
+   * already-active native transaction.
+   * @param source - Pool URL, borrowed pool, or active native transaction.
    * @param entities - Canonical definitions used for entity queries.
    */
-  constructor(url: string | URL, entities?: EntityDefinitions) {
-    this.#entities = entities
-    this.#sql = new SQL({ ...POOL_DEFAULTS, url })
+  constructor(source: PostgresDatabaseSource, entities?: EntityDefinitions) {
+    if (typeof source === 'string' || source instanceof URL) {
+      this.#entities = () => entities
+      this.#ownsPool = true
+      this.#sql = new SQL({ ...POOL_DEFAULTS, url: source })
+      return
+    }
+    const entitySource = 'entities' in source ? source.entities : undefined
+    this.#entities = entitySource ?? (() => entities)
+    if ('transaction' in source) {
+      this.#ownsPool = false
+      this.#sql = source.transaction
+      this.#activeLifecycle = new MutationLifecycle()
+      this.#activeTransaction = transactionWithMutations(
+        this.#entities,
+        source.transaction,
+        this.#activeLifecycle,
+      )
+      return
+    }
+    this.#ownsPool = false
+    this.#sql = source.sql
   }
 
   /**
-   * Whether the pool has been closed.
+   * Whether the database capability has been closed.
    * @returns `true` once {@link close} has started.
    */
   get closed(): boolean {
@@ -308,31 +343,36 @@ class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
-   * The pooled Bun SQL tagged-template API.
-   * @returns The underlying Bun SQL instance.
+   * The pooled Bun SQL API or the active Graph transaction capability.
+   * @returns The underlying SQL capability.
    */
   get sql(): SQL {
-    return this.#sql
+    return this.#activeTransaction ?? this.#sql
   }
 
   /**
-   * Establishes the pool's initial connection.
-   * @returns A promise that resolves once the connection is established.
-   * @throws {Error} When the server is unreachable or the pool is closed.
+   * Establishes a pool connection or binds the actor on an active transaction.
+   * @returns A promise that resolves once the capability is ready.
+   * @throws {Error} When the database is closed or unreachable.
    */
   async connect(): Promise<void> {
     if (this.#closed) throw new Error('Database is closed')
+    if (this.#activeTransaction) {
+      await this.#bindActor()
+      return
+    }
     await this.#sql.connect()
   }
 
   /**
-   * Closes the pool exactly once. Later calls resolve with the same result.
-   * @returns A promise that resolves when the pool is closed.
+   * Closes the pool or releases the borrowed transaction lifecycle exactly once.
+   * @returns A promise that resolves when the capability is closed.
    */
   close(): Promise<void> {
     if (!this.#closing) {
       this.#closed = true
-      this.#closing = this.#sql.close()
+      this.#activeLifecycle?.close()
+      this.#closing = this.#ownsPool ? this.#sql.close() : Promise.resolve()
     }
     return this.#closing
   }
@@ -347,7 +387,7 @@ class PostgresDatabase implements OwnerDatabase {
     target: string,
     values: MutationValues | Iterable<MutationValues>,
   ): Promise<RecordShape | CreateResult> {
-    return this.#mutate(transaction => (
+    return this.tx(transaction => (
       transaction.create(target, values as MutationValues)
     )) as Promise<RecordShape | CreateResult>
   }
@@ -364,7 +404,7 @@ class PostgresDatabase implements OwnerDatabase {
     filter: MutationFilter,
     options?: DeleteOptions,
   ): Promise<DeleteResult> {
-    return this.#mutate(transaction => transaction.delete(entity, filter, options))
+    return this.tx(transaction => transaction.delete(entity, filter, options))
   }
 
   /**
@@ -375,7 +415,7 @@ class PostgresDatabase implements OwnerDatabase {
    * @returns The edited count.
    */
   edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    return this.#mutate(transaction => transaction.edit(entity, filter, changes))
+    return this.tx(transaction => transaction.edit(entity, filter, changes))
   }
 
   /**
@@ -385,27 +425,64 @@ class PostgresDatabase implements OwnerDatabase {
    * @returns The selected rows.
    * @throws {Error} When no definitions are configured, the pool is closed, or the query is invalid.
    */
-  async query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    if (this.#closed) throw new Error('Database is closed')
-    if (!this.#entities) throw new Error('No entity definitions are configured for this database')
-    return this.tx(async tx => queryEntity<T>(tx, this.#entities as EntityDefinitions, entity, options))
+  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
+    return this.tx(transaction => transaction.query<T>(entity, options))
   }
 
   /**
-   * Runs a callback inside a Bun transaction on this pool.
+   * Runs a callback inside the current transaction, or one transaction on the
+   * pool. An already-active transaction receives a native savepoint.
    * @param callback - Transaction-scoped work with native SQL and mutation verbs.
-   * @returns The callback result after commit.
-   * @throws {Error} When the pool is closed or the callback fails.
+   * @returns The callback result after commit, savepoint release, or rollback.
+   * @throws {Error} When the database is closed or the callback fails.
    */
   tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Database is closed'))
-    return this.#sql.begin(async tx => {
-      const actor = currentActor()
+    if (this.#activeTransaction) return this.#txWithinTransaction(callback)
+    return this.#txOnPool(callback)
+  }
+
+  /**
+   * Edit exactly one authorized match or create one.
+   * @param entity - Exact concrete entity name.
+   * @param filter - Existing filter form.
+   * @param values - Values used by either branch.
+   * @returns Which branch ran.
+   */
+  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
+    return this.tx(transaction => transaction.upsert(entity, filter, values))
+  }
+
+  /**
+   * Run a callback inside a savepoint on the borrowed transaction.
+   * @param callback - Transaction-scoped work.
+   * @returns The callback result after savepoint release.
+   */
+  #txWithinTransaction<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+    const transaction = this.#activeTransaction
+    if (!transaction) return Promise.reject(new Error('No transaction is active'))
+    const savepoint = transaction.savepoint as DatabaseTransactionExtensions['savepoint']
+    return savepoint(async child => {
+      const result = await callback(child)
+      const entities = this.#entities()
+      if (entities) await validateTransactionState(entities, this.#sql)
+      return result
+    })
+  }
+
+  /**
+   * Run a callback inside a new native transaction on the owned pool.
+   * @param callback - Transaction-scoped work.
+   * @returns The callback result after commit or rollback.
+   */
+  #txOnPool<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+    return (this.#sql as SQL).begin(async tx => {
       const lifecycle = new MutationLifecycle()
       try {
-        await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
-        const result = await callback(this.#transaction(tx, lifecycle))
-        if (this.#entities) await validateTransactionState(this.#entities, tx)
+        await this.#bindActor(tx)
+        const result = await callback(transactionWithMutations(this.#entities, tx, lifecycle))
+        const entities = this.#entities()
+        if (entities) await validateTransactionState(entities, tx)
         return { result }
       } finally {
         lifecycle.close()
@@ -417,54 +494,74 @@ class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
-   * Edit exactly one authorized match or create one.
-   * @param entity - Exact concrete entity name.
-   * @param filter - Existing filter form.
-   * @param values - Values used by either branch.
-   * @returns Which branch ran.
+   * Bind the current actor on the active transaction.
+   * @param sql - Active native transaction; defaults to this capability's client.
    */
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    return this.#mutate(transaction => transaction.upsert(entity, filter, values))
-  }
-
-  /**
-   * Run one mutation through the standard pooled transaction boundary.
-   * @param work - Mutation work.
-   * @returns The mutation result.
-   */
-  #mutate<T>(work: (transaction: DatabaseTransaction) => Promise<T>): Promise<T> {
-    return this.tx(work)
-  }
-
-  /**
-   * Attach mutation verbs to one native transaction client.
-   * @param tx - Bun transaction client.
-   * @param lifecycle - Lifecycle shared by returned collection targets.
-   * @returns The same transaction with mutation verbs.
-   */
-  #transaction(tx: TransactionSQL, lifecycle: MutationLifecycle): DatabaseTransaction {
-    return transactionWithMutations(this.#entities, tx, lifecycle)
+  async #bindActor(sql: TransactionSQL = this.#sql as TransactionSQL): Promise<void> {
+    const actor = currentActor()
+    await sql`
+      SELECT set_config('actor.id', ${actor?.id ?? ''}, TRUE)
+    `
   }
 }
 
+/** One canonical definition source for a transaction facade. */
+type TransactionEntities = EntityDefinitions | undefined | (() => EntityDefinitions | undefined)
+
 /**
  * Attach the Graph mutation vocabulary to one native Bun transaction client.
- * @param entities - Canonical definitions, or undefined when unconfigured.
+ * @param source - Canonical definitions, or a live definition source.
  * @param tx - Bun transaction client.
  * @param lifecycle - Lifecycle shared by returned collection targets.
  * @returns The same transaction with mutation verbs.
  */
 export function transactionWithMutations(
-  entities: EntityDefinitions | undefined,
+  source: TransactionEntities,
   tx: TransactionSQL,
   lifecycle: MutationLifecycle = new MutationLifecycle(),
 ): DatabaseTransaction {
-  const mutations = entities ? mutationRunner(entities, tx, lifecycle) : undefined
-  const query = <T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> => (
-    entities
+  const getEntities = typeof source === 'function' ? source : () => source
+  return createTransaction(getEntities, tx, lifecycle)
+}
+
+/**
+ * Build one callable Graph transaction over an existing native client.
+ * @param getEntities - Current canonical definitions.
+ * @param tx - Bun transaction client.
+ * @param lifecycle - Lifecycle shared by this transaction scope.
+ * @returns The callable Graph transaction.
+ */
+function createTransaction(
+  getEntities: () => EntityDefinitions | undefined,
+  tx: TransactionSQL,
+  lifecycle: MutationLifecycle,
+): DatabaseTransaction {
+  let cachedEntities: EntityDefinitions | undefined
+  let cachedMutations: MutationDatabase | undefined
+  const mutations = (): MutationDatabase | undefined => {
+    const entities = getEntities()
+    if (entities !== cachedEntities) {
+      cachedEntities = entities
+      cachedMutations = entities ? mutationRunner(entities, tx, lifecycle) : undefined
+    }
+    return cachedMutations
+  }
+  const mutation = (property: keyof MutationDatabase) => (
+    (...args: readonly unknown[]) => {
+      const available = mutations()
+      if (!available) {
+        return Promise.reject(new Error('No entity definitions are configured for this database'))
+      }
+      const member = available[property] as (...parameters: readonly unknown[]) => unknown
+      return member(...args)
+    }
+  )
+  const query = <T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> => {
+    const entities = getEntities()
+    return entities
       ? queryEntity<T>(tx, entities, entity, options)
       : Promise.reject(new Error('No entity definitions are configured for this database'))
-  )
+  }
   let savepointIndex = 0
   // Assigned after the proxy exists because savepoint/test callbacks re-enter it.
   // eslint-disable-next-line prefer-const
@@ -478,20 +575,23 @@ export function transactionWithMutations(
       nameOrWork: string | ((transaction: DatabaseTransaction) => T | Promise<T>),
       maybeWork?: (transaction: DatabaseTransaction) => T | Promise<T>,
     ) => {
+      const work = typeof nameOrWork === 'string' ? maybeWork : nameOrWork
+      if (!work) throw new Error('Savepoint requires a callback')
       const name = typeof nameOrWork === 'string'
         ? nameOrWork
         : `basis_savepoint_${savepointIndex++}`
-      const work = typeof nameOrWork === 'string' ? maybeWork : nameOrWork
-      if (!work) throw new Error('Savepoint requires a callback')
-      await tx.unsafe(`savepoint ${name}`).simple()
       const restore = snapshotWrittenSubjects(tx)
       try {
-        const result = await work(self)
-        await tx.unsafe(`release savepoint ${name}`).simple()
-        return result
+        return await tx.savepoint(name, async () => {
+          const childLifecycle = new MutationLifecycle()
+          const child = createTransaction(getEntities, tx, childLifecycle)
+          try {
+            return await work(child)
+          } finally {
+            childLifecycle.close()
+          }
+        })
       } catch (error) {
-        await tx.unsafe(`rollback to savepoint ${name}`).simple().catch(() => undefined)
-        await tx.unsafe(`release savepoint ${name}`).simple().catch(() => undefined)
         restore()
         throw error
       }
@@ -503,53 +603,21 @@ export function transactionWithMutations(
   }
   const proxy = new Proxy(tx, {
     apply: (target, _thisArg, args) => Reflect.apply(target, target, args),
-    get: (target, property, receiver) => {
-      if (property === 'create') {
-        return mutations?.create ?? (() => Promise.reject(
-          new Error('No entity definitions are configured for this database'),
-        ))
-      }
-      if (property === 'delete') {
-        return mutations?.delete ?? (() => Promise.reject(
-          new Error('No entity definitions are configured for this database'),
-        ))
-      }
-      if (property === 'edit') {
-        return mutations?.edit ?? (() => Promise.reject(
-          new Error('No entity definitions are configured for this database'),
-        ))
-      }
-      if (property === 'upsert') {
-        return mutations?.upsert ?? (() => Promise.reject(
-          new Error('No entity definitions are configured for this database'),
-        ))
-      }
+    get: (target, property) => {
+      if (property === 'create') return mutation('create')
+      if (property === 'delete') return mutation('delete')
+      if (property === 'edit') return mutation('edit')
+      if (property === 'upsert') return mutation('upsert')
       if (property === 'query') return query
       if (property === 'rollback' || property === 'savepoint' || property === 'test') {
         return control[property]
       }
-      return boundTransactionMember(target, property, receiver)
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
   }) as DatabaseTransaction
-  rawTransactions.set(proxy, tx)
   self = proxy
   return proxy
-}
-
-/**
- * Preserve native transaction member binding through the mutation proxy.
- * @param target - Native transaction client.
- * @param property - Requested member.
- * @param receiver - Proxy receiver.
- * @returns The member value or bound function.
- */
-function boundTransactionMember(
-  target: TransactionSQL,
-  property: string | symbol,
-  receiver: unknown,
-): unknown {
-  const value = Reflect.get(target, property, receiver)
-  return typeof value === 'function' ? value.bind(target) : value
 }
 
 /** The database capability used when a server has no database configured. */
