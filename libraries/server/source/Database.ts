@@ -1,6 +1,7 @@
 import { runAsync } from 'basis/utilities'
 import type { TransactionSQL } from 'bun'
 import { SQL } from 'bun'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { currentActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
 import { ManagedPostgresService } from './ManagedPostgresService'
@@ -81,14 +82,17 @@ function guardedSql(sql: SQL, assertLive: () => void): SQL {
 
 /** Serializes logical units that share one native fixture connection. */
 class ConnectionQueue {
+  readonly #held = new AsyncLocalStorage<true>()
   #tail: Promise<void> = Promise.resolve()
 
   /**
    * Run work after every previously queued unit settles.
    * @param work - Logical unit work.
    * @returns The work result.
+   * @throws {Error} When called from inside its own held unit.
    */
   async run<T>(work: () => T | Promise<T>): Promise<T> {
+    if (this.#held.getStore()) throw new Error('Nested database operation is not supported')
     const previous = this.#tail
     let release!: () => void
     this.#tail = new Promise(resolve => {
@@ -96,7 +100,7 @@ class ConnectionQueue {
     })
     await previous.catch(() => undefined)
     try {
-      return await work()
+      return await this.#held.run(true, work)
     } finally {
       release()
     }
@@ -661,46 +665,35 @@ export class PostgresDatabase implements Database {
     if (fixture) {
       if (fixture.owner) throw new Error('Nested fixture owner elevation is not supported')
       const root = fixture.resolve()
-      if (root.state.elevated) {
-        const owner = PostgresDatabase.scoped(
-          () => root,
-          this.entities,
-          fixture.schema,
-          true,
-          true,
-        )
+      const run = async (): Promise<T> => {
+        if (root.state.elevated) throw new Error('Nested fixture owner elevation is not supported')
+        root.state.elevated = true
         try {
-          return await work(owner as unknown as OwnerDatabase)
+          return await root.savepoint(async child => {
+            await (child as DatabaseTransactionScope).native.unsafe('reset role').simple()
+            const owner = PostgresDatabase.scoped(
+              () => child as DatabaseTransactionScope,
+              this.entities,
+              fixture.schema,
+              true,
+              true,
+            )
+            owner.setActor(this.#actor)
+            try {
+              const result = await work(owner as unknown as OwnerDatabase)
+              await (child as DatabaseTransactionScope).native.unsafe(
+                `set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`,
+              ).simple()
+              return result
+            } finally {
+              owner.#expire()
+            }
+          }, { authorized: true })
         } finally {
-          owner.#expire()
+          root.state.elevated = false
         }
       }
-      root.state.elevated = true
-      try {
-        const run = async (): Promise<T> => await root.savepoint(async child => {
-          await (child as DatabaseTransactionScope).native.unsafe('reset role').simple()
-          const owner = PostgresDatabase.scoped(
-            () => child as DatabaseTransactionScope,
-            this.entities,
-            fixture.schema,
-            true,
-            true,
-          )
-          owner.setActor(this.#actor)
-          try {
-            const result = await work(owner as unknown as OwnerDatabase)
-            await (child as DatabaseTransactionScope).native.unsafe(
-              `set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`,
-            ).simple()
-            return result
-          } finally {
-            owner.#expire()
-          }
-        }, { authorized: true })
-        return await (fixture.queueHeld ? run() : root.serialize(run))
-      } finally {
-        root.state.elevated = false
-      }
+      return await (fixture.queueHeld ? run() : root.serialize(run))
     }
     if (this.#ownerUrl === null) throw new Error('Database is not connected')
     const owner = new PostgresDatabase(this.#ownerUrl, this.#entities)
