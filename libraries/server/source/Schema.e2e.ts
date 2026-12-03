@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
@@ -75,13 +75,13 @@ describe('DDL schema planning', () => {
 
   test('reports no operations for an unchanged live model', async () => {
     const model = definitions()
-    await withLifecycleDatabase('schema-plan-unchanged', async database => {
+    await withDatabase('schema-plan-unchanged', null, async database => {
       await installSchema(database.sql, model)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired: model, includeAuthorization: false })
       expect(plan.drift).toEqual([])
       expect(plan.operations).toEqual([])
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans additive tables without writing them', async () => {
@@ -92,26 +92,26 @@ describe('DDL schema planning', () => {
         { fields: [{ field: 'label', type: 'String' }], name: 'Tag' },
       ],
     }))
-    await withLifecycleDatabase('schema-plan-additive', async database => {
+    await withDatabase('schema-plan-additive', null, async database => {
       await installSchema(database.sql, previous)
       const before = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual: before, desired, includeAuthorization: false, previous })
       expect(plan.operations.some(operation => operation.target === 'Tag')).toBe(true)
       const after = await DDL.introspect(database.sql)
       expect(after).toEqual(before)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('reports ambiguous table rename candidates instead of guessing', async () => {
     const previous = definitions('OldNote')
     const desired = definitions('NewNote')
-    await withLifecycleDatabase('schema-plan-ambiguous', async database => {
+    await withDatabase('schema-plan-ambiguous', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
       expect(plan.ambiguities).toContain('OldNote -> NewNote')
       expect(plan.blocked).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('enforces named enum allowed values through real PostgreSQL checks', async () => {
@@ -131,7 +131,7 @@ describe('DDL schema planning', () => {
         },
       },
     }))
-    await withLifecycleDatabase('schema-enum-check', async database => {
+    await withDatabase('schema-enum-check', null, async database => {
       await installSchema(database.sql, model)
       const id = randomUUID()
       await database.sql.unsafe(
@@ -159,7 +159,7 @@ describe('DDL schema planning', () => {
         )
       })
       expect(String(invalid)).toContain('EnumRecord_access_enum_check')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans and applies enum value-set changes through reviewed checks', async () => {
@@ -174,7 +174,7 @@ describe('DDL schema planning', () => {
     }))
     const first = model(['owner', 'editor'])
     const added = model(['owner', 'editor', 'viewer'])
-    await withLifecycleDatabase('schema-enum-value-add', async database => {
+    await withDatabase('schema-enum-value-add', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -209,7 +209,7 @@ describe('DDL schema planning', () => {
         'INSERT INTO "EnumRecord" ("id", "access") VALUES ($1, $2)',
         [id, 'viewer'],
       )
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans enum value removals and reports missing or changed checks as drift', async () => {
@@ -224,7 +224,7 @@ describe('DDL schema planning', () => {
     }))
     const first = model(['owner', 'editor'])
     const removed = model(['owner'])
-    await withLifecycleDatabase('schema-enum-value-remove', async database => {
+    await withDatabase('schema-enum-value-remove', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -265,7 +265,7 @@ describe('DDL schema planning', () => {
         previous: removed,
         previousPhysical: removed.physicalSchema(),
       }).drift.join(' ')).toContain('missing deployed check: EnumRecord.EnumRecord_access_enum_check')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('treats a weakened live enum check as drift', async () => {
@@ -276,7 +276,7 @@ describe('DDL schema planning', () => {
       }],
       enums: { AccessLevel: { editor: 'Editor access.', owner: 'Owner access.' } },
     }))
-    await withLifecycleDatabase('schema-enum-tamper', async database => {
+    await withDatabase('schema-enum-tamper', null, async database => {
       await installSchema(database.sql, model)
       await database.sql
         .unsafe('ALTER TABLE "EnumRecord" DROP CONSTRAINT "EnumRecord_access_enum_check"')
@@ -314,7 +314,7 @@ describe('DDL schema planning', () => {
         'check definition changed: EnumRecord.EnumRecord_access_enum_check',
       )
       expect(weakenedPlan.blocked).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('treats enum description edits as metadata-only changes', async () => {
@@ -325,7 +325,7 @@ describe('DDL schema planning', () => {
     const first = model('Can manage resources.')
     const second = model('Can administer resources.')
     expect(first.ddl).toEqual(second.ddl)
-    await withLifecycleDatabase('schema-enum-description', async database => {
+    await withDatabase('schema-enum-description', null, async database => {
       await installSchema(database.sql, first)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -336,7 +336,7 @@ describe('DDL schema planning', () => {
       })
       expect(plan.drift).toEqual([])
       expect(plan.operations).toEqual([])
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('applies typed empty array defaults to omitted columns', async () => {
@@ -353,7 +353,7 @@ describe('DDL schema planning', () => {
         name: 'ArrayDefaults',
       }],
     }))
-    await withLifecycleDatabase('schema-empty-array-defaults', async database => {
+    await withDatabase('schema-empty-array-defaults', null, async database => {
       await installSchema(database.sql, model)
       const id = randomUUID()
       await database.sql.unsafe(
@@ -376,7 +376,7 @@ describe('DDL schema planning', () => {
         strings: 0,
         timestamps: 0,
       })
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('evolves declared defaults without false drift', async () => {
@@ -393,7 +393,7 @@ describe('DDL schema planning', () => {
     const first = model('a')
     const second = model('b')
     const removed = model()
-    await withLifecycleDatabase('schema-default-evolution', async database => {
+    await withDatabase('schema-default-evolution', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       const stable = DDL.plan({
@@ -454,7 +454,7 @@ describe('DDL schema planning', () => {
         previousPhysical: removed.physicalSchema(),
       })
       expect(drift.drift.join(' ')).toContain('column default changed')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('compares default expressions without conflating literal contents', async () => {
@@ -470,7 +470,7 @@ describe('DDL schema planning', () => {
     }))
     const first = model('a', 'admin')
     const changed = model('a::text', 'admin::text')
-    await withLifecycleDatabase('schema-default-literals', async database => {
+    await withDatabase('schema-default-literals', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       expect(DDL.plan({
@@ -514,7 +514,7 @@ describe('DDL schema planning', () => {
         previous: changed,
         previousPhysical: changed.physicalSchema(),
       }).drift.join(' ')).toContain('column default changed')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans reviewed identity changes to unique indexes', async () => {
@@ -527,7 +527,7 @@ describe('DDL schema planning', () => {
     const plain = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
     }))
-    await withLifecycleDatabase('schema-unique-evolution', async database => {
+    await withDatabase('schema-unique-evolution', null, async database => {
       await installSchema(database.sql, unique)
       const actual = await DDL.introspect(database.sql)
       const remove = DDL.plan({
@@ -560,7 +560,7 @@ describe('DDL schema planning', () => {
         previousPhysical: plain.physicalSchema(),
       })
       expect(drift.drift.join(' ')).toContain('unexpected index')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('enforces single and composite uniqueness on PostgreSQL', async () => {
@@ -596,7 +596,7 @@ describe('DDL schema planning', () => {
         },
       ],
     }))
-    await withLifecycleDatabase('schema-unique', async database => {
+    await withDatabase('schema-unique', null, async database => {
       await installSchema(database.sql, model)
       const userId = randomUUID()
       const otherUserId = randomUUID()
@@ -664,7 +664,7 @@ describe('DDL schema planning', () => {
         INSERT INTO "Membership" ("id", "userId.id", "campaignId.id")
         VALUES (${nullLeftId}, ${userId}, NULL)
       `).resolves.toBeDefined()
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans a named relationship table additively', async () => {
@@ -682,13 +682,13 @@ describe('DDL schema planning', () => {
         name: 'Membership',
       }],
     }))
-    await withLifecycleDatabase('schema-plan-relationship', async database => {
+    await withDatabase('schema-plan-relationship', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
       expect(plan.operations.some(operation => operation.target === 'Membership')).toBe(true)
       expect(plan.drift).toEqual([])
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans an MTI descendant without rewriting the ancestor', async () => {
@@ -701,14 +701,14 @@ describe('DDL schema planning', () => {
         { extends: 'Profile', fields: [], name: 'Employee' },
       ],
     }))
-    await withLifecycleDatabase('schema-plan-mti', async database => {
+    await withDatabase('schema-plan-mti', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
       expect(plan.operations.some(operation => operation.target === 'Employee')).toBe(true)
       expect(plan.operations.some(operation => operation.id === 'drop-trigger:Profile_leaf_check')).toBe(true)
       expect(plan.blocked).toBe(false)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans a legitimate column type change as a reviewable operation', async () => {
@@ -718,13 +718,13 @@ describe('DDL schema planning', () => {
     const desired = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'amount', type: 'Number' }], name: 'Note' }],
     }))
-    await withLifecycleDatabase('schema-plan-column-change', async database => {
+    await withDatabase('schema-plan-column-change', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
       expect(plan.operations.some(operation => operation.kind === 'alter-column')).toBe(true)
       expect(plan.blocked).toBe(false)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('includes RLS and grants for a newly authorized table', async () => {
@@ -737,7 +737,7 @@ describe('DDL schema planning', () => {
         { fields: [{ field: 'title', type: 'String' }], name: 'Tag', security: publicRead },
       ],
     })
-    await withLifecycleDatabase('schema-plan-new-auth-table', async database => {
+    await withDatabase('schema-plan-new-auth-table', null, async database => {
       await installSchema(database.sql, previous.definitions)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, appRole: 'basis_app', desired, previous, superuser: true })
@@ -747,12 +747,12 @@ describe('DDL schema planning', () => {
       expect(plan.operations.some(operation => (
         operation.kind === 'grant' && operation.sql.includes('"Tag"')
       ))).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('treats a missing previously deployed table as drift, not an addition', async () => {
     const model = definitions()
-    await withLifecycleDatabase('schema-plan-missing-deployed', async database => {
+    await withDatabase('schema-plan-missing-deployed', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         DROP TABLE "Note"
@@ -762,7 +762,7 @@ describe('DDL schema planning', () => {
       expect(plan.drift).toContain('missing deployed table: Note')
       expect(plan.operations.some(operation => operation.id === 'table:Note')).toBe(false)
       expect(plan.blocked).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans an intended entity removal without redundant child drops', async () => {
@@ -773,7 +773,7 @@ describe('DDL schema planning', () => {
       ],
     }))
     const desired = definitions('Note')
-    await withLifecycleDatabase('schema-plan-remove', async database => {
+    await withDatabase('schema-plan-remove', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
@@ -782,12 +782,12 @@ describe('DDL schema planning', () => {
       ))).toBe(true)
       expect(plan.operations.some(operation => operation.target === 'Tag_leaf_check')).toBe(false)
       expect(plan.blocked).toBe(false)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('reports live catalog drift as a blocker', async () => {
     const model = definitions()
-    await withLifecycleDatabase('schema-plan-drift', async database => {
+    await withDatabase('schema-plan-drift', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         CREATE TABLE "Unexpected" (
@@ -798,14 +798,14 @@ describe('DDL schema planning', () => {
       const plan = DDL.plan({ actual, desired: model, includeAuthorization: false, previous: model })
       expect(plan.drift).toContain('unexpected table: Unexpected')
       expect(plan.blocked).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans missing RLS and authorization enforcement for an existing model', async () => {
     const model = new Graph({
       entities: [noteEntity()],
     })
-    await withLifecycleDatabase('schema-plan-rls', async database => {
+    await withDatabase('schema-plan-rls', null, async database => {
       await installSchema(database.sql, model.definitions)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -821,7 +821,7 @@ describe('DDL schema planning', () => {
       expect(plan.operations.every(operation => (
         operation.dependsOn.every(dependency => ids.has(dependency))
       ))).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('compiles stable typed identities for authorization privileges', () => {
@@ -1060,7 +1060,7 @@ describe('DDL schema planning', () => {
   })
 
   test.serial('plans real catalog policy and role changes', async () => {
-    await withLifecycleDatabase('schema-plan-catalog-policy', async database => {
+    await withDatabase('schema-plan-catalog-policy', null, async database => {
       const appRole = `basis_plan_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const previous = new Graph({
@@ -1091,7 +1091,7 @@ describe('DDL schema planning', () => {
       expect(plan.blocked).toBe(false)
       expect(plan.operations.some(operation => operation.id.endsWith(':replace'))).toBe(true)
       expect(plan.operations.some(operation => operation.kind === 'role')).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('reports unexpected deployed graph roles as drift', () => {
@@ -1141,7 +1141,7 @@ describe('DDL schema planning', () => {
   })
 
   test.serial('executes the ordered policy/helper replacement sequence in PostgreSQL', async () => {
-    await withLifecycleDatabase('schema-plan-catalog-helper', async database => {
+    await withDatabase('schema-plan-catalog-helper', null, async database => {
       const appRole = `basis_plan_helper_${randomUUID().replaceAll('-', '').slice(0, 12)}`
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const previous = new Graph({
@@ -1177,7 +1177,7 @@ describe('DDL schema planning', () => {
       }
       const after = await DDL.introspect(database.sql)
       expect(after.functions.some(fn => oldHelpers.includes(fn.name))).toBe(false)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('plans graph role metadata changes while preserving role identity', () => {
@@ -1261,7 +1261,7 @@ describe('DDL schema planning', () => {
 
   test.serial('revokes public schema CREATE through the reviewed graph plan', async () => {
     const appRole = `basis_public_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    await withLifecycleDatabase('schema-public-create', async database => {
+    await withDatabase('schema-public-create', null, async database => {
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       await database.sql.unsafe('GRANT CREATE ON SCHEMA public TO PUBLIC').simple()
       const model = new Graph({
@@ -1277,12 +1277,12 @@ describe('DDL schema planning', () => {
         SELECT HAS_SCHEMA_PRIVILEGE(${appRole}, 'public', 'CREATE') AS "create"
       `
       expect(privilege?.create).toBe(false)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('detects a nondefault operator class on a canonical default B-tree', async () => {
     const model = definitions()
-    await withLifecycleDatabase('schema-index-opclass', async database => {
+    await withDatabase('schema-index-opclass', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         DROP INDEX "Entity_name_id_idx"
@@ -1293,12 +1293,12 @@ describe('DDL schema planning', () => {
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired: model })
       expect(plan.drift).toContain('index definition changed: Entity.Entity_name_id_idx')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('detects a same-name index with the wrong access method', async () => {
     const model = definitions()
-    await withLifecycleDatabase('schema-index-method', async database => {
+    await withDatabase('schema-index-method', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         DROP INDEX "Entity_name_trgm_idx"
@@ -1309,7 +1309,7 @@ describe('DDL schema planning', () => {
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired: model })
       expect(plan.drift).toContain('index definition changed: Entity.Entity_name_trgm_idx')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('includes authorization objects in the desired physical output', async () => {

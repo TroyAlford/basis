@@ -59,12 +59,11 @@ describe('noTestDatabaseIsolationFramework', () => {
     expectsReport('import Database from \'better-sqlite3\'\nnew Database(\':memory:\')')
   })
 
-  test('allows the internal Basis fixture and lifecycle helpers', () => {
+  test('allows the internal Basis database fixture', () => {
     expect(lint([
-      'import { useDatabaseFixture } from \'../testing/DatabaseFixture\'',
-      'import { withLifecycleDatabase } from \'../testing/DatabaseLifecycle\'',
+      'import { useDatabaseFixture, withDatabase } from \'../testing/DatabaseFixture\'',
       'await useDatabaseFixture(\'test\')',
-      'await withLifecycleDatabase(\'test\', () => undefined)',
+      'await withDatabase(\'test\', null, () => undefined, { owner: true })',
     ].join('\n'))).toHaveLength(0)
   })
 

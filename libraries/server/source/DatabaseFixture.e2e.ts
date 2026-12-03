@@ -6,7 +6,6 @@ import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { fixtureRows, withDatabase as withInternalDatabase } from '../testing/DatabaseFixture'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { installBasis } from './Schema'
 
 const owner = '00000000-0000-4000-8000-000000000201'
@@ -357,7 +356,7 @@ describe('Public database fixture isolation', () => {
 
 describe('Basis substrate installation', () => {
   test('preserves unrelated application-owned triggers', async () => {
-    await withLifecycleDatabase('substrate-preserve-trigger', async database => {
+    await withInternalDatabase('substrate-preserve-trigger', null, async database => {
       await database.sql`
         CREATE TABLE "Invoice" (
           "id" TEXT PRIMARY KEY,
@@ -395,11 +394,11 @@ describe('Basis substrate installation', () => {
             AND trigger.tgname = 'resolve_invoice_status'
         ) AS present
       `).toEqual([{ present: true }])
-    })
+    }, { owner: true })
   })
 
   test('removes only explicitly identified legacy Basis identity objects', async () => {
-    await withLifecycleDatabase('substrate-remove-legacy', async database => {
+    await withInternalDatabase('substrate-remove-legacy', null, async database => {
       await database.sql`
         CREATE TABLE "Invoice" (
           "id" TEXT PRIMARY KEY,
@@ -465,6 +464,6 @@ describe('Basis substrate installation', () => {
         FROM "Invoice"
       `)
         .toEqual([{ status: 'resolved' }])
-    })
+    }, { owner: true })
   })
 })

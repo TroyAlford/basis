@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { LifecycleDatabase } from '../testing/DatabaseLifecycle'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
+import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 
@@ -106,7 +106,7 @@ const printingTwo = '00000000-0000-4000-8000-000000000122'
  * Seed the explicit-collection fixture.
  * @param database - Isolated PostgreSQL database.
  */
-async function seed(database: LifecycleDatabase): Promise<void> {
+async function seed(database: DatabaseContext): Promise<void> {
   await database.use(definitions)
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
@@ -171,7 +171,7 @@ interface DeckRow<T> {
 
 describe('Explicit collections', () => {
   test('projects relationship records with composite identity', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<DeckRow<RecordItem>>(database.sql, definitions, 'Deck', {
         fields: ['id', 'entries'],
@@ -220,11 +220,11 @@ describe('Explicit collections', () => {
           quantity: 1,
         },
       ])
-    })
+    }, { owner: true })
   })
 
   test('projects only records satisfying the authored via predicate', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<DeckRow<RecordItem>>(database.sql, definitions, 'Deck', {
         fields: ['id', 'largeEntries'],
@@ -247,11 +247,11 @@ describe('Explicit collections', () => {
           quantity: 5,
         },
       ])
-    })
+    }, { owner: true })
   })
 
   test('deduplicates Entity projections by identity after filtering', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{
         readonly cards?: Envelope<{ id: string, title: string }>,
@@ -265,11 +265,11 @@ describe('Explicit collections', () => {
       expect(cards?.$total).toBe(2)
       expect(cards?.$matched).toBe(2)
       expect(cards?.items.map(card => card.title)).toEqual(['Card One', 'Card Two'])
-    })
+    }, { owner: true })
   })
 
   test('counts distinct Entity identities rather than authored edges', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{ readonly 'cards.$total': number, readonly 'id': string }>(
         database.sql,
@@ -282,11 +282,11 @@ describe('Explicit collections', () => {
         { 'cards.$total': 1, 'id': deckB },
         { 'cards.$total': 0, 'id': deckC },
       ])
-    })
+    }, { owner: true })
   })
 
   test('applies target and edge predicates to the same qualifying edge', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const matching = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -301,11 +301,11 @@ describe('Explicit collections', () => {
           "cards $contains (title = 'Card Two' $and deckCardPrinting.quantity > 4)",
       })
       expect(split).toEqual([])
-    })
+    }, { owner: true })
   })
 
   test('filters records and reports matched counts before paging', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<DeckRow<RecordItem>>(database.sql, definitions, 'Deck', {
         fields: ['id', 'entries[quantity > 4]'],
@@ -316,11 +316,11 @@ describe('Explicit collections', () => {
       expect(entries?.$total).toBe(3)
       expect(entries?.$matched).toBe(1)
       expect(entries?.items.map(item => item.quantity)).toEqual([5])
-    })
+    }, { owner: true })
   })
 
   test('supports record emptiness and membership predicates', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const empty = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -335,11 +335,11 @@ describe('Explicit collections', () => {
         where: 'entries $contains (quantity > 4)',
       })
       expect(large.map(row => row.id)).toEqual([deckA, deckB])
-    })
+    }, { owner: true })
   })
 
   test('agrees between root count predicates and projected envelopes', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const total = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -361,11 +361,11 @@ describe('Explicit collections', () => {
         where: "cards[title = 'Missing'].$matched = 0",
       })
       expect(filteredEmpty.map(row => row.id)).toEqual([deckA, deckB, deckC])
-    })
+    }, { owner: true })
   })
 
   test('counts record identities and ignores member filters for totals', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{
         readonly 'entries.$total': number,
@@ -394,11 +394,11 @@ describe('Explicit collections', () => {
         where: 'entries[quantity > 100].$total = 1',
       })
       expect(ignoredFilter.map(row => row.id)).toEqual([deckB])
-    })
+    }, { owner: true })
   })
 
   test('agrees between record and Entity collection membership predicates', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const records = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -411,11 +411,11 @@ describe('Explicit collections', () => {
         where: 'cards $contains (deckCardPrinting.quantity > 4)',
       })
       expect(entities).toEqual(records)
-    })
+    }, { owner: true })
   })
 
   test('filters Entity projections through qualifying edges', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const query = async (filter: string) => {
         const rows = await queryEntity<{
@@ -450,11 +450,11 @@ describe('Explicit collections', () => {
       )
       expect(mixedNegative?.$matched).toBe(0)
       expect(mixedNegative?.$total).toBe(2)
-    })
+    }, { owner: true })
   })
 
   test('applies authored ordering and paging with query-time overrides', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const records = await queryEntity<{
         readonly id: string,
@@ -499,11 +499,11 @@ describe('Explicit collections', () => {
       expect(() => compileEntityQuery(definitions, 'Deck', {
         fields: ['id', 'pagedEntries{$orderBy:missing}'],
       })).toThrow('Unknown collection record field')
-    })
+    }, { owner: true })
   })
 
   test('composes authored and query values in one member query', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{
         readonly id: string,
@@ -515,11 +515,11 @@ describe('Explicit collections', () => {
       expect(rows[0]?.largeEntries.$matched).toBe(1)
       expect(rows[0]?.largeEntries.$total).toBe(1)
       expect(rows[0]?.largeEntries.items.map(item => item.quantity)).toEqual([5])
-    })
+    }, { owner: true })
   })
 
   test('binds an authored via predicate once for $contains', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -527,11 +527,11 @@ describe('Explicit collections', () => {
         where: 'largeEntries $contains (quantity < 10)',
       })
       expect(rows.map(row => row.id)).toEqual([deckA, deckB])
-    })
+    }, { owner: true })
   })
 
   test('keeps adversarial values bound through authored and query predicates', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const query = async (fields: readonly string[]) => {
         const rows = await queryEntity<{
@@ -582,11 +582,11 @@ describe('Explicit collections', () => {
         FROM "Deck"
       `
       expect(count[0]?.count).toBe(3)
-    })
+    }, { owner: true })
   })
 
   test('keeps one authored meaning across projection and collection operators', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const envelope = await queryEntity<{
         readonly id: string,
@@ -642,11 +642,11 @@ describe('Explicit collections', () => {
       expect(cards[0]?.cards.$total).toBe(2)
       expect(cards[0]?.cards.$matched).toBe(1)
       expect(cards[0]?.cards.items.map(item => item.title)).toEqual(['Card One'])
-    })
+    }, { owner: true })
   })
 
   test('runs multiline collection predicates against PostgreSQL', async () => {
-    await withLifecycleDatabase('explicit-collections', async database => {
+    await withDatabase('explicit-collections', null, async database => {
       await seed(database)
       const single = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -665,6 +665,6 @@ describe('Explicit collections', () => {
       })
       expect(multiline).toEqual(single)
       expect(multiline.map(row => row.id)).toEqual([deckA, deckB])
-    })
+    }, { owner: true })
   })
 })

@@ -2,7 +2,7 @@ import Ajv2020 from 'ajv/dist/2020'
 import addFormats from 'ajv-formats'
 import { FieldType, Graph } from 'basis/server'
 import { describe, expect, test } from 'bun:test'
-import { withLifecycleDatabase } from '../../server/testing/DatabaseLifecycle'
+import { withDatabase } from '../../server/testing/DatabaseFixture'
 import { generateJSONSchemas } from '../index'
 
 const graph = new Graph({
@@ -26,7 +26,7 @@ const graph = new Graph({
 
 describe('Codegen output contracts', () => {
   test('match hydrated nullable and non-nullable PostgreSQL values', async () => {
-    await withLifecycleDatabase('codegen-output-contract', async database => {
+    await withDatabase('codegen-output-contract', null, async database => {
 
       await database.create('User', { email: 'owner@example.com', name: 'Owner' })
       const [owner] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -94,6 +94,6 @@ describe('Codegen output contracts', () => {
       }
       expect(validate({ ...rows[0], requiredJSON: null })).toBe(false)
       expect(validate({ ...rows[0], requiredOwner: null })).toBe(false)
-    }, { entities: graph.definitions })
+    }, { entities: graph.definitions, owner: true })
   })
 })
