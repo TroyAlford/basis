@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
+import { runAsActor } from './ActorContext'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
@@ -236,12 +237,10 @@ describe('Graph mutation authorization', () => {
     const worker = randomUUID()
     await withDatabase('mutation-authorization-selection', async database => {
       const server = fixtureServer(database)
-      const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
-        await database.sql`
-          SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
-        `
-        return await work()
-      }
+      const asActor = async <T>(
+        actor: string | null,
+        work: () => T | Promise<T>,
+      ): Promise<T> => await runAsActor({ id: actor }, work)
       const updater = graph.role('updater')
       const deleter = graph.role('deleter')
       const creator = graph.role('creator')
@@ -390,12 +389,10 @@ describe('Graph mutation authorization', () => {
     const worker = randomUUID()
     await withDatabase('mutation-authorization-read-gate', async database => {
       const server = fixtureServer(database)
-      const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
-        await database.sql`
-          SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
-        `
-        return await work()
-      }
+      const asActor = async <T>(
+        actor: string | null,
+        work: () => T | Promise<T>,
+      ): Promise<T> => await runAsActor({ id: actor }, work)
       await asActor(administrator, () => server.db.create('Draft', [
         { name: 'Readable', rank: 10, score: 5, title: 'Readable' },
         { name: 'Hidden action', rank: 50, score: 5, title: 'Hidden action' },
@@ -587,12 +584,10 @@ describe('Graph mutation authorization', () => {
       ],
     })
     await withDatabase('mutation-final-state', async database => {
-      const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
-        await database.sql`
-          SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)
-        `
-        return await work()
-      }
+      const asActor = async <T>(
+        actor: string | null,
+        work: () => T | Promise<T>,
+      ): Promise<T> => await runAsActor({ id: actor }, work)
       const created = await asActor(administrator, () => database.create('Article', {
         name: 'Editable',
         title: 'Original',

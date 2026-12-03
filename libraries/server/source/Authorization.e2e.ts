@@ -613,7 +613,7 @@ describe('Authorization RLS', () => {
         'User',
         { field: 'id', operator: '$eq', value: member },
       )))).rejects.toThrow('Only the User or an administrator can delete a User')
-      await expect(runAsActor(null, () => db.asOwner(owner => owner.delete(
+      await expect(runAsActor({ id: null }, () => db.asOwner(owner => owner.delete(
         'User',
         { field: 'id', operator: '$eq', value: other },
       )))).rejects.toThrow('Only the User or an administrator can delete a User')

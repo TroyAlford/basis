@@ -843,14 +843,8 @@ export class PostgresDatabase implements Database {
         const searchPath = `${quoteIdentifier(fixture.schema)}, public, basis, pg_temp`
         await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
       }
-      const inherited = prior?.actor
-      const configured = this.#actor ?? ''
-      const override = inherited !== null && inherited !== undefined && inherited !== configured
-        ? inherited === '' ? null : inherited
-        : undefined
-      const actor = override !== undefined
-        ? override
-        : currentActor()?.id ?? this.#actor
+      const context = currentActor()
+      const actor = context === undefined ? this.#actor : context.id
       await bindActor(scope.sql, actor)
       const value = await callback(scope)
       await scope.validate()

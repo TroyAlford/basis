@@ -121,6 +121,47 @@ describe('request context and RLS', () => {
     })
   })
 
+  test('keeps the request actor authoritative over the configured direct actor', async () => {
+    const alice = randomUUID()
+    const bob = randomUUID()
+    await withApplication({ actor: alice, factory, graph }, async ({ db, request }) => {
+      await db.asOwner(owner => owner.tx(async tx => {
+        for (const [id, name] of [[alice, 'Alice'], [bob, 'Bob']] as const) {
+          await tx.sql`
+            INSERT INTO "Entity" ("id", "name", "entity")
+            VALUES (${id}, ${name}, 'User')
+          `
+          await tx.sql`
+            INSERT INTO "User" ("id", "email")
+            VALUES (${id}, ${`${name.toLowerCase()}@example.com`})
+          `
+          const identity = randomUUID()
+          await tx.sql`
+            INSERT INTO "Entity" ("id", "name", "entity")
+            VALUES (${identity}, ${`test:${name}`}, 'ExternalIdentity')
+          `
+          await tx.sql`
+            INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
+            VALUES (${identity}, 'test', ${name}, FALSE, ${id})
+          `
+        }
+      }))
+      await seedArticles(db, { alice, bob })
+
+      expect(await db.query('Article', { fields: ['title'], orderBy: 'title' }))
+        .toEqual([{ title: 'Alice article' }])
+
+      const bobHtml = await request('/', { headers: { 'x-actor': bob } })
+        .then(response => response.text())
+      expect(bobHtml).toContain('Bob article')
+      expect(bobHtml).not.toContain('Alice article')
+
+      const anonymous = await request('/').then(response => response.text())
+      expect(anonymous).not.toContain('Alice article')
+      expect(anonymous).not.toContain('Bob article')
+    })
+  })
+
   test('does not leak context between concurrent actors', async () => {
     await withApplication({ factory, graph }, async ({ db, request, server }) => {
       const authorization = server.auth
