@@ -836,14 +836,21 @@ export class PostgresDatabase implements Database {
     })
     try {
       const [prior] = await scope.native<{ actor: string | null }[]>`
-        SELECT NULLIF(current_setting('actor.id', TRUE), '') AS actor
+        SELECT current_setting('actor.id', TRUE) AS actor
       `
       if (fixture && !fixture.owner) {
         await scope.native.unsafe(`set local role ${quoteIdentifier(SCOPED_APP_ROLE)}`).simple()
         const searchPath = `${quoteIdentifier(fixture.schema)}, public, basis, pg_temp`
         await scope.native`SELECT set_config('search_path', ${searchPath}, true)`
       }
-      const actor = currentActor() === undefined ? this.#actor : currentActor()?.id ?? null
+      const inherited = prior?.actor
+      const configured = this.#actor ?? ''
+      const override = inherited !== null && inherited !== undefined && inherited !== configured
+        ? inherited === '' ? null : inherited
+        : undefined
+      const actor = override !== undefined
+        ? override
+        : currentActor()?.id ?? this.#actor
       await bindActor(scope.sql, actor)
       const value = await callback(scope)
       await scope.validate()
