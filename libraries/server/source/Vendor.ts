@@ -180,6 +180,7 @@ export async function discoverVendorSpecifiers(options: DiscoverVendorOptions): 
     format: 'iife',
     plugins: [...(options.plugins ?? []), discovery],
     target: 'browser',
+    throw: false,
     write: false,
   } as unknown as Bun.BuildConfig)
 
@@ -280,6 +281,7 @@ export async function buildVendor(options: VendorBuildOptions): Promise<VendorBu
       plugins,
       sourcemap: 'linked',
       target: 'browser',
+      throw: false,
     })
 
     if (!build.success) {

@@ -1,15 +1,13 @@
 import { Mermaid } from 'basis/docs/mermaid'
 import { tempDirectory } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
-import { existsSync, symlinkSync, writeFileSync } from 'node:fs'
+import { symlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 
 const repoRoot = join(import.meta.dir, '..', '..')
-const basisLink = join(repoRoot, 'node_modules', 'basis')
-if (!existsSync(basisLink)) symlinkSync(repoRoot, basisLink, 'dir')
 
 /**
  * Build one temporary browser application and return its JavaScript output.

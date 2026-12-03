@@ -262,7 +262,7 @@ export interface Database extends MutationDatabase {
    * @param callback - Transaction-scoped work with native SQL and mutation verbs.
    * @returns The callback result after commit.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>>,
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T>,
   /**
    * Edits exactly one authorized match or creates one.
    * @param target - Exact concrete entity or relationship name.
@@ -397,7 +397,7 @@ class PostgresDatabase implements OwnerDatabase {
    * @returns The callback result after commit.
    * @throws {Error} When the pool is closed or the callback fails.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Database is closed'))
     return this.#sql.begin(async tx => {
       const actor = currentActor()
@@ -406,12 +406,12 @@ class PostgresDatabase implements OwnerDatabase {
         await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
         const result = await callback(this.#transaction(tx, lifecycle))
         if (this.#entities) await validateTransactionState(this.#entities, tx)
-        return result
+        return { result }
       } finally {
         lifecycle.close()
       }
-    }).catch((error: unknown) => {
-      if (error instanceof RollbackSignal) return error.value as SQL.ContextCallbackResult<T>
+    }).then(({ result }) => result).catch((error: unknown) => {
+      if (error instanceof RollbackSignal) return error.value as T
       throw error
     })
   }
@@ -663,7 +663,7 @@ export class NullDatabase implements Database {
    * @param callback - Transaction-scoped work; unused without a database.
    * @returns A rejected promise naming the missing configuration.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     void callback
     return Promise.reject(new Error('No database is configured for this server'))
   }
@@ -794,7 +794,7 @@ class ManagedDatabase implements Database {
    * @returns The callback result after commit.
    * @throws {Error} When the managed pool is not connected or the callback fails.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<SQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
     return this.#database.tx(callback)
   }

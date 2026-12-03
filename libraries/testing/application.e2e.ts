@@ -1,4 +1,4 @@
-import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
+import { afterAll, beforeAll, expect, setDefaultTimeout } from 'bun:test'
 
 setDefaultTimeout(60_000)
 import { join } from 'node:path'
@@ -20,6 +20,10 @@ describe('testing/application', () => {
 
   beforeAll(async () => {
     app = await useApplication(options)
+  })
+
+  afterAll(async () => {
+    await app?.stop()
   })
 
   test('serves the application under test', async () => {

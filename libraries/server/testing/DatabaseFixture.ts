@@ -534,7 +534,7 @@ export interface DatabaseContext {
   /** Reserved transaction connection already scoped to the app role. */
   readonly sql: DatabaseTransaction,
   /** Run one transaction-final validation unit. */
-  tx: <T>(work: (transaction: DatabaseTransaction) => T | Promise<T>) => Promise<T>,
+  tx: Database['tx'],
   /** Upsert through the Graph-native mutation vocabulary. */
   upsert: Database['upsert'],
   /** Select a cached schema for one exact entity definition set. */
@@ -856,7 +856,7 @@ class FixtureDatabase implements Omit<Database, 'asOwner'> {
    * @param callback - Transaction-scoped work.
    * @returns The callback result after commit.
    */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<BunSQL.ContextCallbackResult<T>> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Database fixture is closed'))
     return this.#sql.begin(async tx => {
       const actor = currentActor()
@@ -865,12 +865,12 @@ class FixtureDatabase implements Omit<Database, 'asOwner'> {
         await tx`select set_config('actor.id', ${actor?.id ?? ''}, true)`
         const result = await callback(transactionWithMutations(this.#entities, tx, lifecycle))
         await validateTransactionState(this.#entities, tx)
-        return result
+        return { result }
       } finally {
         lifecycle.close()
       }
-    }).catch((error: unknown) => {
-      if (error instanceof RollbackSignal) return error.value as BunSQL.ContextCallbackResult<T>
+    }).then(({ result }) => result).catch((error: unknown) => {
+      if (error instanceof RollbackSignal) return error.value as T
       throw error
     })
   }

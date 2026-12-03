@@ -37,8 +37,6 @@ interface HealthBody {
 setDefaultTimeout(20_000)
 
 const repoRoot = join(import.meta.dir, '..', '..', '..')
-const basisLink = join(repoRoot, 'node_modules', 'basis')
-if (!existsSync(basisLink)) symlinkSync(repoRoot, basisLink, 'dir')
 const fixtureRoot = join(repoRoot, 'testing', 'server')
 const fixture = join(fixtureRoot, 'serve.ts')
 const active = new Set<ServerHarness>()
