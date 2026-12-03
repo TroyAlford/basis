@@ -1,7 +1,7 @@
 import { Logger } from 'basis/logger'
 import { Identity } from 'basis/oauth'
 import { HttpVerb } from 'basis/server'
-import { tempDirectory } from 'basis/testing'
+import { tempDirectory, withApplication } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { fixtureRows, removeService, withDatabase } from '../testing/DatabaseFixture'
@@ -17,6 +17,7 @@ import { installBasis } from './Schema'
 import { Server } from './Server'
 
 const silent = new Logger({ silent: true })
+const application = (installedGraph: Graph): Server => new Server().graph(installedGraph)
 
 const graph = new Graph({
   entities: [
@@ -426,7 +427,6 @@ describe('Authorization RLS', () => {
   }, 30_000)
 
   test('declines ambiguous targets and missing required User fields', async () => {
-    const ambiguousInstall = tempDirectory('basis-authorization-ambiguous-')
     const ambiguousGraph = new Graph({
       entities: [
         { fields: [{ field: 'email', type: 'String' }], name: 'User' },
@@ -434,53 +434,43 @@ describe('Authorization RLS', () => {
         { extends: 'User', fields: [], name: 'CustomerUser' },
       ],
     })
-    const ambiguousServer = await start(ambiguousInstall, ambiguousGraph)
-    try {
-      const authorization = ambiguousServer.auth
+    await withApplication({ factory: application, graph: ambiguousGraph }, async ({ db, server }) => {
+      const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
       await authorization.bootstrap()
       const existingUserId = randomUUID()
-      await ambiguousServer.db.asOwner(async admin => {
-        await admin.sql.begin(async tx => {
-          await tx`
-            INSERT INTO "Entity" ("id", "name", "entity")
-            VALUES (${existingUserId}, 'existing@example.com', 'AdminUser')
-          `
-          await tx`
-            INSERT INTO "User" ("id", "email")
-            VALUES (${existingUserId}, 'existing@example.com')
-          `
-          await tx`
-            INSERT INTO "AdminUser" ("id") VALUES (${existingUserId})
-          `
-          const identityId = randomUUID()
-          await tx`
-            INSERT INTO "Entity" ("id", "name", "entity")
-            VALUES (${identityId}, 'test:existing', 'ExternalIdentity')
-          `
-          await tx`
-            INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
-            VALUES (${identityId}, 'test', 'existing', false, ${existingUserId})
-          `
-        })
-        expect(await authorization.enrollIdentity('test', 'existing', { email: 'existing@example.com' }))
-          .toBe(existingUserId)
-        await admin.sql`
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${existingUserId}, 'existing@example.com', 'AdminUser')
+        `
+        await tx.sql`INSERT INTO "User" ("id", "email") VALUES (${existingUserId}, 'existing@example.com')`
+        await tx.sql`INSERT INTO "AdminUser" ("id") VALUES (${existingUserId})`
+        const identityId = randomUUID()
+        await tx.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES (${identityId}, 'test:existing', 'ExternalIdentity')
+        `
+        await tx.sql`
+          INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
+          VALUES (${identityId}, 'test', 'existing', false, ${existingUserId})
+        `
+      }))
+      expect(await authorization.enrollIdentity('test', 'existing', { email: 'existing@example.com' }))
+        .toBe(existingUserId)
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
           UPDATE "ExternalIdentity"
           SET "revoked" = true
           WHERE "provider" = 'test' AND "subject" = 'existing'
         `
-        expect(await authorization.enrollIdentity('test', 'existing', { email: 'existing@example.com' }))
-          .toBeNull()
-      })
+      }))
+      expect(await authorization.enrollIdentity('test', 'existing', { email: 'existing@example.com' }))
+        .toBeNull()
       await expect(authorization.enrollIdentity('test', 'ambiguous', { email: 'ambiguous@example.com' }))
         .rejects.toThrow('multiple concrete User descendants: AdminUser, CustomerUser')
-    } finally {
-      await ambiguousServer.shutdown()
-      removeService(ambiguousInstall)
-    }
+    })
 
-    const requiredInstall = tempDirectory('basis-authorization-required-')
     const requiredGraph = new Graph({
       entities: [{
         fields: [
@@ -490,22 +480,17 @@ describe('Authorization RLS', () => {
         name: 'User',
       }],
     })
-    const requiredServer = await start(requiredInstall, requiredGraph)
-    try {
-      const authorization = requiredServer.auth
+    await withApplication({ factory: application, graph: requiredGraph }, async ({ server }) => {
+      const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
       await authorization.bootstrap()
       await expect(authorization.enrollIdentity('test', 'missing-department', {
         email: 'missing@example.com',
       })).rejects.toThrow('department')
-    } finally {
-      await requiredServer.shutdown()
-      removeService(requiredInstall)
-    }
+    })
   }, 30_000)
 
   test('enrolls a complete MTI chain and rolls back incomplete creation', async () => {
-    const tieredInstall = tempDirectory('basis-authorization-tiered-')
     const tieredGraph = new Graph({
       entities: [
         { fields: [{ field: 'email', type: 'String' }], name: 'User' },
@@ -513,9 +498,8 @@ describe('Authorization RLS', () => {
         { extends: 'Member', fields: [], name: 'PremiumMember' },
       ],
     })
-    const tieredServer = await start(tieredInstall, tieredGraph)
-    try {
-      const authorization = tieredServer.auth
+    await withApplication({ factory: application, graph: tieredGraph }, async ({ db, server }) => {
+      const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
       const adminResult = await authorization.bootstrap({
         email: 'tiered@example.com',
@@ -523,21 +507,15 @@ describe('Authorization RLS', () => {
         subject: 'tiered',
       })
       if (!adminResult.userId) throw new Error('tiered bootstrap did not create a user')
-      await tieredServer.db.asOwner(async admin => {
-        const rows = await admin.sql<{ email: string, id: string }[]>`
-          SELECT p."id", u."email"
-          FROM "PremiumMember" p
-          JOIN "Member" m ON m."id" = p."id"
-          JOIN "User" u ON u."id" = m."id"
-        `
-        expect(rows).toEqual([{ email: 'tiered@example.com', id: adminResult.userId }])
-      })
-    } finally {
-      await tieredServer.shutdown()
-      removeService(tieredInstall)
-    }
+      const rows = await db.asOwner(owner => owner.tx(async tx => tx.sql<{ email: string, id: string }[]>`
+        SELECT p."id", u."email"
+        FROM "PremiumMember" p
+        JOIN "Member" m ON m."id" = p."id"
+        JOIN "User" u ON u."id" = m."id"
+      `))
+      expect(rows).toEqual([{ email: 'tiered@example.com', id: adminResult.userId }])
+    })
 
-    const requiredChainInstall = tempDirectory('basis-authorization-required-chain-')
     const requiredChainGraph = new Graph({
       entities: [
         { fields: [{ field: 'email', type: 'String' }], name: 'User' },
@@ -545,30 +523,24 @@ describe('Authorization RLS', () => {
         { extends: 'Member', fields: [], name: 'PremiumMember' },
       ],
     })
-    const requiredChainServer = await start(requiredChainInstall, requiredChainGraph)
-    try {
-      const authorization = requiredChainServer.auth
+    await withApplication({ factory: application, graph: requiredChainGraph }, async ({ db, server }) => {
+      const authorization = server.auth
       if (!authorization) throw new Error('authorization did not initialize')
       await authorization.bootstrap()
       await expect(authorization.enrollIdentity('test', 'incomplete', {
         email: 'incomplete@example.com',
       })).rejects.toThrow('department')
-      await requiredChainServer.db.asOwner(async admin => {
-        const [users] = await admin.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "User"`
-        const [members] = await admin.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "Member"`
-        const [premium] = await admin.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "PremiumMember"`
-        const [identities] = await admin.sql<{ count: number }[]>`
+      const counts = await db.asOwner(owner => owner.tx(async tx => {
+        const [users] = await tx.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "User"`
+        const [members] = await tx.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "Member"`
+        const [premium] = await tx.sql<{ count: number }[]>`SELECT count(*)::int AS count FROM "PremiumMember"`
+        const [identities] = await tx.sql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM "ExternalIdentity" WHERE "subject" = 'incomplete'
         `
-        expect(users?.count).toBe(0)
-        expect(members?.count).toBe(0)
-        expect(premium?.count).toBe(0)
-        expect(identities?.count).toBe(0)
-      })
-    } finally {
-      await requiredChainServer.shutdown()
-      removeService(requiredChainInstall)
-    }
+        return [users?.count, members?.count, premium?.count, identities?.count]
+      }))
+      expect(counts).toEqual([0, 0, 0, 0])
+    })
   }, 30_000)
 
   test('enforces the User lifecycle through the explicit owner boundary', async () => {
@@ -1217,85 +1189,74 @@ describe('Authorization RLS', () => {
         { fields: [{ field: 'email', type: 'String' }], name: 'User' },
       ],
     })
-    const install = tempDirectory('basis-authorization-polymorphic-leaves-')
-    const server = await start(install, polymorphicGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
-        if (!alice || !bob) throw new Error('authorization users were not enrolled')
-        const library = randomUUID()
-        const publicItem = randomUUID()
-        const aliceItem = randomUUID()
-        const bobItem = randomUUID()
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withDatabase('authorization-polymorphic-leaves', async db => {
+      const alice = randomUUID()
+      const bob = randomUUID()
+      const library = randomUUID()
+      const publicItem = randomUUID()
+      const aliceItem = randomUUID()
+      const bobItem = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES
+            (${alice}, 'Alice', 'User'),
+            (${bob}, 'Bob', 'User'),
             (${library}, 'Library', 'Library'),
             (${publicItem}, 'Public item', 'PublicItem'),
             (${aliceItem}, 'Alice item', 'PrivateItem'),
             (${bobItem}, 'Bob item', 'PrivateItem')
         `
-          await tx`INSERT INTO "Library" ("id") VALUES (${library})`
-          await tx`
+        await tx.sql`
+          INSERT INTO "User" ("id", "email")
+          VALUES (${alice}, 'alice@example.com'), (${bob}, 'bob@example.com')
+        `
+        await tx.sql`INSERT INTO "Library" ("id") VALUES (${library})`
+        await tx.sql`
           INSERT INTO "Item" ("id", "library.id")
           VALUES
             (${publicItem}, ${library}),
             (${aliceItem}, ${library}),
             (${bobItem}, ${library})
         `
-          await tx`INSERT INTO "PublicItem" ("id") VALUES (${publicItem})`
-          await tx`
+        await tx.sql`INSERT INTO "PublicItem" ("id") VALUES (${publicItem})`
+        await tx.sql`
           INSERT INTO "PrivateItem" ("id", "owner.id")
           VALUES
             (${aliceItem}, ${alice}),
             (${bobItem}, ${bob})
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        const visibleItems = (actor: string | null) => asActor(actor, () => server.db.query<{ id: string }>('Item', {
-          fields: ['id'],
-          orderBy: 'id',
-        }))
-        expect((await visibleItems(null)).map(item => item.id)).toEqual([publicItem])
-        expect((await visibleItems(alice)).map(item => item.id)).toEqual(
-          [publicItem, aliceItem].sort((left, right) => left.localeCompare(right)),
-        )
-        expect((await visibleItems(bob)).map(item => item.id)).toEqual(
-          [publicItem, bobItem].sort((left, right) => left.localeCompare(right)),
-        )
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      const visibleItems = (actor: string | null) => asActor(actor, () => db.query<{ id: string }>('Item', {
+        fields: ['id'],
+        orderBy: 'id',
+      }))
+      expect((await visibleItems(null)).map(item => item.id)).toEqual([publicItem])
+      expect((await visibleItems(alice)).map(item => item.id)).toEqual(
+        [publicItem, aliceItem].sort((left, right) => left.localeCompare(right)),
+      )
+      expect((await visibleItems(bob)).map(item => item.id)).toEqual(
+        [publicItem, bobItem].sort((left, right) => left.localeCompare(right)),
+      )
 
-        const navigation = (actor: string | null) => asActor(actor, () => server.db.query<{
-          readonly id: string,
-          readonly items: {
-            readonly $matched: number,
-            readonly items: readonly { readonly id: string }[],
-          },
-        }>('Library', { fields: ['id', 'items{$limit:null}'], orderBy: 'id' }))
-        const forAlice = await navigation(alice)
-        expect(forAlice[0]?.items.items.map(item => item.id).sort((left, right) => left.localeCompare(right)))
-          .toEqual([publicItem, aliceItem].sort((left, right) => left.localeCompare(right)))
-        expect(forAlice[0]?.items.$matched).toBe(2)
-        const forBob = await navigation(bob)
-        expect(forBob[0]?.items.items.map(item => item.id).sort((left, right) => left.localeCompare(right)))
-          .toEqual([publicItem, bobItem].sort((left, right) => left.localeCompare(right)))
-        expect(forBob[0]?.items.$matched).toBe(2)
-        expect((await navigation(null))[0]?.items.$matched).toBe(1)
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      const navigation = (actor: string | null) => asActor(actor, () => db.query<{
+        readonly id: string,
+        readonly items: {
+          readonly $matched: number,
+          readonly items: readonly { readonly id: string }[],
+        },
+      }>('Library', { fields: ['id', 'items{$limit:null}'], orderBy: 'id' }))
+      const forAlice = await navigation(alice)
+      expect(forAlice[0]?.items.items.map(item => item.id).sort((left, right) => left.localeCompare(right)))
+        .toEqual([publicItem, aliceItem].sort((left, right) => left.localeCompare(right)))
+      expect(forAlice[0]?.items.$matched).toBe(2)
+      const forBob = await navigation(bob)
+      expect(forBob[0]?.items.items.map(item => item.id).sort((left, right) => left.localeCompare(right)))
+        .toEqual([publicItem, bobItem].sort((left, right) => left.localeCompare(right)))
+      expect(forBob[0]?.items.$matched).toBe(2)
+      expect((await navigation(null))[0]?.items.$matched).toBe(1)
+    }, { actor: null, graph: polymorphicGraph })
   }, 30_000)
 
   test('authorizes nullable descendant member fields through relationship policies', async () => {
@@ -1330,16 +1291,13 @@ describe('Authorization RLS', () => {
         CampaignMembership: { [Action.Read]: Security.Public },
       },
     })
-    const install = tempDirectory('basis-authorization-member-fields-')
-    const server = await start(install, memberGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const campaignClient = randomUUID()
-        const campaignSystem = randomUUID()
-        const client = randomUUID()
-        const systemUser = randomUUID()
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withDatabase('authorization-member-fields', async db => {
+      const campaignClient = randomUUID()
+      const campaignSystem = randomUUID()
+      const client = randomUUID()
+      const systemUser = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES
             (${campaignClient}, 'Client Campaign', 'Campaign'),
@@ -1347,58 +1305,45 @@ describe('Authorization RLS', () => {
             (${client}, 'Client Person', 'Client'),
             (${systemUser}, 'System Person', 'SystemUser')
         `
-          await tx`
+        await tx.sql`
           INSERT INTO "Campaign" ("id", "title")
           VALUES
             (${campaignClient}, 'Client Campaign'),
             (${campaignSystem}, 'System Campaign')
         `
-          await tx`
-          INSERT INTO "Person" ("id")
-          VALUES (${client}), (${systemUser})
-        `
-          await tx`
-          INSERT INTO "Client" ("id", "company")
-          VALUES (${client}, ${null})
-        `
-          await tx`
-          INSERT INTO "SystemUser" ("id")
-          VALUES (${systemUser})
-        `
-          await tx`
+        await tx.sql`INSERT INTO "Person" ("id") VALUES (${client}), (${systemUser})`
+        await tx.sql`INSERT INTO "Client" ("id", "company") VALUES (${client}, ${null})`
+        await tx.sql`INSERT INTO "SystemUser" ("id") VALUES (${systemUser})`
+        await tx.sql`
           INSERT INTO "CampaignMembership" ("campaign.id", "person.id")
           VALUES
             (${campaignClient}, ${client}),
             (${campaignSystem}, ${systemUser})
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        const read = () => asActor(null, () => server.db.query('Campaign', {
-          fields: ['id'],
-          orderBy: 'id',
-        }))
-        expect(await read()).toEqual([{ id: campaignClient }])
-        const source = await asActor(null, () => server.db.query('Campaign', {
-          fields: ['id'],
-          orderBy: 'id',
-          where: 'members $contains (company = null)',
-        }))
-        const structured = await asActor(null, () => server.db.query('Campaign', {
-          fields: ['id'],
-          orderBy: 'id',
-          where: {
-            field: 'members',
-            filters: [{ field: 'company', operator: Operator.Comparison.Equal, value: null }],
-            operator: Operator.Comparison.Contains,
-          },
-        }))
-        expect(source).toEqual([{ id: campaignClient }])
-        expect(structured).toEqual(source)
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      const read = () => asActor(null, () => db.query('Campaign', {
+        fields: ['id'],
+        orderBy: 'id',
+      }))
+      expect(await read()).toEqual([{ id: campaignClient }])
+      const source = await asActor(null, () => db.query('Campaign', {
+        fields: ['id'],
+        orderBy: 'id',
+        where: 'members $contains (company = null)',
+      }))
+      const structured = await asActor(null, () => db.query('Campaign', {
+        fields: ['id'],
+        orderBy: 'id',
+        where: {
+          field: 'members',
+          filters: [{ field: 'company', operator: Operator.Comparison.Equal, value: null }],
+          operator: Operator.Comparison.Contains,
+        },
+      }))
+      expect(source).toEqual([{ id: campaignClient }])
+      expect(structured).toEqual(source)
+    }, { actor: null, graph: memberGraph })
   }, 30_000)
 
   test('enforces explicit collection membership through PostgreSQL RLS', async () => {
@@ -1430,80 +1375,79 @@ describe('Authorization RLS', () => {
         name: 'WorkspaceMembership',
       }],
     })
-    const install = tempDirectory('basis-authorization-explicit-')
-    const server = await start(install, explicitGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
-        const charlie = await authorization.enrollIdentity('test', 'charlie', { email: 'charlie@example.com' })
-        if (!alice || !bob || !charlie) throw new Error('membership users were not enrolled')
-        const workspaceA = randomUUID()
-        const workspaceB = randomUUID()
-        await admin.sql.begin(async tx => {
-          for (const [id, title] of [[workspaceA, 'Workspace A'], [workspaceB, 'Workspace B']] as const) {
-            await tx`
-            INSERT INTO "Entity" ("id", "name", "entity")
-            VALUES (${id}, ${title}, 'Workspace')
-          `
-            await tx`
-            INSERT INTO "Workspace" ("id", "title")
-            VALUES (${id}, ${title})
-          `
-          }
-          await tx`
+    await withDatabase('authorization-explicit', async db => {
+      const alice = randomUUID()
+      const bob = randomUUID()
+      const charlie = randomUUID()
+      const workspaceA = randomUUID()
+      const workspaceB = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES
+            (${alice}, 'Alice', 'User'),
+            (${bob}, 'Bob', 'User'),
+            (${charlie}, 'Charlie', 'User'),
+            (${workspaceA}, 'Workspace A', 'Workspace'),
+            (${workspaceB}, 'Workspace B', 'Workspace')
+        `
+        await tx.sql`
+          INSERT INTO "User" ("id", "email")
+          VALUES
+            (${alice}, 'alice@example.com'),
+            (${bob}, 'bob@example.com'),
+            (${charlie}, 'charlie@example.com')
+        `
+        await tx.sql`
+          INSERT INTO "Workspace" ("id", "title")
+          VALUES
+            (${workspaceA}, 'Workspace A'),
+            (${workspaceB}, 'Workspace B')
+        `
+        await tx.sql`
           INSERT INTO "WorkspaceMembership" ("workspace.id", "user.id", "role")
           VALUES
             (${workspaceA}, ${alice}, 'Owner'),
             (${workspaceA}, ${bob}, 'Editor'),
             (${workspaceB}, ${bob}, 'Owner')
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        const read = (actor: string | null) => asActor(actor, () => server.db.query('Workspace', {
-          fields: ['id', 'title'],
-          orderBy: 'title',
-        }))
-        expect(await read(alice)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
-        expect(await read(bob)).toEqual([{ id: workspaceB, title: 'Workspace B' }])
-        expect(await read(charlie)).toEqual([])
-        expect(await read(null)).toEqual([])
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      const read = (actor: string | null) => asActor(actor, () => db.query('Workspace', {
+        fields: ['id', 'title'],
+        orderBy: 'title',
+      }))
+      expect(await read(alice)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
+      expect(await read(bob)).toEqual([{ id: workspaceB, title: 'Workspace B' }])
+      expect(await read(charlie)).toEqual([])
+      expect(await read(null)).toEqual([])
 
-        const direct = await asActor(bob, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
+      const direct = await asActor(bob, () => db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
         ORDER BY "id"
       `))
-        expect(direct.map(row => row.id)).toEqual([workspaceB])
+      expect(direct.map(row => row.id)).toEqual([workspaceB])
 
-        await admin.sql`
-        UPDATE "WorkspaceMembership"
-        SET "role" = 'Owner'
-        WHERE "workspace.id" = ${workspaceA} AND "user.id" = ${bob}
-      `
-        expect((await read(bob)).map(row => row.id).sort()).toEqual(
-          [workspaceA, workspaceB].sort(),
-        )
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          UPDATE "WorkspaceMembership"
+          SET "role" = 'Owner'
+          WHERE "workspace.id" = ${workspaceA} AND "user.id" = ${bob}
+        `
+      }))
+      expect((await read(bob)).map(row => row.id).sort()).toEqual(
+        [workspaceA, workspaceB].sort(),
+      )
 
-        await admin.sql`
-        DELETE FROM "WorkspaceMembership"
-        WHERE "workspace.id" = ${workspaceB} AND "user.id" = ${bob}
-      `
-        expect((await read(bob)).map(row => row.id)).toEqual([workspaceA])
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          DELETE FROM "WorkspaceMembership"
+          WHERE "workspace.id" = ${workspaceB} AND "user.id" = ${bob}
+        `
+      }))
+      expect((await read(bob)).map(row => row.id)).toEqual([workspaceA])
+    }, { actor: null, graph: explicitGraph })
   }, 30_000)
 
   test('enforces multi-edge explicit Entity membership through PostgreSQL RLS', async () => {
@@ -1550,45 +1494,36 @@ describe('Authorization RLS', () => {
       .filter(fn => fn.name.startsWith('policy_'))
       .map(fn => fn.sql)
     expect(policies(multiline)).toEqual(policies(singleLine))
-    const install = tempDirectory('basis-authorization-multi-edge-')
-    const server = await start(install, multiline)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
-        const charlie = await authorization.enrollIdentity('test', 'charlie', { email: 'charlie@example.com' })
-        if (!alice || !bob || !charlie) throw new Error('membership users were not enrolled')
-        const workspaceA = randomUUID()
-        const workspaceB = randomUUID()
-        const scopeOne = randomUUID()
-        const scopeTwo = randomUUID()
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withDatabase('authorization-multi-edge', async db => {
+      const alice = randomUUID()
+      const bob = randomUUID()
+      const charlie = randomUUID()
+      const workspaceA = randomUUID()
+      const workspaceB = randomUUID()
+      const scopeOne = randomUUID()
+      const scopeTwo = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES
+            (${alice}, 'Alice', 'User'),
+            (${bob}, 'Bob', 'User'),
+            (${charlie}, 'Charlie', 'User'),
             (${workspaceA}, 'Workspace A', 'Workspace'),
             (${workspaceB}, 'Workspace B', 'Workspace'),
             (${scopeOne}, 'Scope One', 'Scope'),
             (${scopeTwo}, 'Scope Two', 'Scope')
         `
-          await tx`
+        await tx.sql`
+          INSERT INTO "User" ("id")
+          VALUES (${alice}), (${bob}), (${charlie})
+        `
+        await tx.sql`
           INSERT INTO "Workspace" ("id", "title")
           VALUES (${workspaceA}, 'Workspace A'), (${workspaceB}, 'Workspace B')
         `
-          await tx`
-          INSERT INTO "Scope" ("id")
-          VALUES (${scopeOne}), (${scopeTwo})
-        `
-          await tx`
+        await tx.sql`INSERT INTO "Scope" ("id") VALUES (${scopeOne}), (${scopeTwo})`
+        await tx.sql`
           INSERT INTO "WorkspaceAccess" ("workspace.id", "user.id", "scope.id", "quantity")
           VALUES
             (${workspaceA}, ${alice}, ${scopeOne}, 2),
@@ -1597,46 +1532,46 @@ describe('Authorization RLS', () => {
             (${workspaceB}, ${bob}, ${scopeOne}, 9),
             (${workspaceA}, ${charlie}, ${scopeOne}, 9)
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        const read = (actor: string | null) => asActor(actor, () => server.db.query('Workspace', {
-          fields: ['id', 'title'],
-          orderBy: 'title',
-        }))
-        expect(await read(alice)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
-        expect(await read(bob)).toEqual([{ id: workspaceB, title: 'Workspace B' }])
-        expect(await read(charlie)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
-        expect(await read(null)).toEqual([])
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      const read = (actor: string | null) => asActor(actor, () => db.query('Workspace', {
+        fields: ['id', 'title'],
+        orderBy: 'title',
+      }))
+      expect(await read(alice)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
+      expect(await read(bob)).toEqual([{ id: workspaceB, title: 'Workspace B' }])
+      expect(await read(charlie)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
+      expect(await read(null)).toEqual([])
 
-        const direct = await asActor(alice, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
+      const direct = await asActor(alice, () => db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
         ORDER BY "id"
       `))
-        expect(direct.map(row => row.id)).toEqual([workspaceA])
+      expect(direct.map(row => row.id)).toEqual([workspaceA])
 
-        await admin.sql`
-        UPDATE "WorkspaceAccess"
-        SET "quantity" = 1
-        WHERE "workspace.id" = ${workspaceA}
-          AND "user.id" = ${alice}
-          AND "scope.id" = ${scopeTwo}
-      `
-        expect(await read(alice)).toEqual([])
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          UPDATE "WorkspaceAccess"
+          SET "quantity" = 1
+          WHERE "workspace.id" = ${workspaceA}
+            AND "user.id" = ${alice}
+            AND "scope.id" = ${scopeTwo}
+        `
+      }))
+      expect(await read(alice)).toEqual([])
 
-        await admin.sql`
-        UPDATE "WorkspaceAccess"
-        SET "quantity" = 8
-        WHERE "workspace.id" = ${workspaceA}
-          AND "user.id" = ${alice}
-          AND "scope.id" = ${scopeTwo}
-      `
-        expect(await read(alice)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          UPDATE "WorkspaceAccess"
+          SET "quantity" = 8
+          WHERE "workspace.id" = ${workspaceA}
+            AND "user.id" = ${alice}
+            AND "scope.id" = ${scopeTwo}
+        `
+      }))
+      expect(await read(alice)).toEqual([{ id: workspaceA, title: 'Workspace A' }])
+    }, { actor: null, graph: multiline })
   }, 30_000)
 
   test('escapes adversarial authored values in generated RLS policies', async () => {
@@ -1676,59 +1611,49 @@ describe('Authorization RLS', () => {
     expect(helper?.sql).toMatch(/AS \$basis(?:_\d+)?\$/u)
     expect(helper?.sql).toContain('current_setting(\'actor.id\', true)')
 
-    const install = tempDirectory('basis-authorization-adversarial-')
-    const server = await start(install, adversarialGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
-        if (!alice || !bob) throw new Error('membership users were not enrolled')
-        const workspace = randomUUID()
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withDatabase('authorization-adversarial', async db => {
+      const alice = randomUUID()
+      const bob = randomUUID()
+      const workspace = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
-          VALUES (${workspace}, 'Workspace', 'Workspace')
+          VALUES
+            (${alice}, 'Alice', 'User'),
+            (${bob}, 'Bob', 'User'),
+            (${workspace}, 'Workspace', 'Workspace')
         `
-          await tx`
-          INSERT INTO "Workspace" ("id", "title")
-          VALUES (${workspace}, 'Workspace')
+        await tx.sql`
+          INSERT INTO "User" ("id", "email")
+          VALUES (${alice}, 'alice@example.com'), (${bob}, 'bob@example.com')
         `
-          await tx`
+        await tx.sql`INSERT INTO "Workspace" ("id", "title") VALUES (${workspace}, 'Workspace')`
+        await tx.sql`
           INSERT INTO "WorkspaceMembership" ("workspace.id", "user.id", "role")
           VALUES
             (${workspace}, ${alice}, 'Owner'),
             (${workspace}, ${bob}, ${payload})
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        const read = (actor: string | null) => asActor(actor, () => server.db.query('Workspace', {
-          fields: ['id', 'title'],
-        }))
-        expect(await read(alice)).toEqual([{ id: workspace, title: 'Workspace' }])
-        expect(await read(bob)).toEqual([])
-        const direct = await asActor(bob, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      const read = (actor: string | null) => asActor(actor, () => db.query('Workspace', {
+        fields: ['id', 'title'],
+      }))
+      expect(await read(alice)).toEqual([{ id: workspace, title: 'Workspace' }])
+      expect(await read(bob)).toEqual([])
+      const direct = await asActor(bob, () => db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
       `))
-        expect(direct).toEqual([])
-        const count = await admin.sql<{ count: number }[]>`
-        SELECT count(*)::int AS "count" FROM "Workspace"
-      `
-        expect(count[0]?.count).toBe(1)
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      expect(direct).toEqual([])
+      const count = await db.asOwner(owner => owner.tx(async tx => {
+        const [row] = await tx.sql<{ count: number }[]>`
+          SELECT count(*)::int AS "count" FROM "Workspace"
+        `
+        return row?.count ?? 0
+      }))
+      expect(count).toBe(1)
+    }, { actor: null, graph: adversarialGraph })
   }, 30_000)
 
   test('installs create and validation helpers with dollar-quote payloads', async () => {
@@ -1772,48 +1697,41 @@ describe('Authorization RLS', () => {
     }
     const validationName = validation.validator.replace(/^basis\./u, '')
 
-    const install = tempDirectory('basis-authorization-delimiter-')
-    const server = await start(install, delimiterGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const allowed = await admin.sql.unsafe(
-          `SELECT public."${createHelper.name}"($1, jsonb_build_object('title', $2::text)) AS "allowed"`,
+    await withDatabase('authorization-delimiter', async db => {
+      await db.asOwner(owner => owner.tx(async tx => {
+        const allowed = await tx.sql.unsafe(
+          `SELECT "${createHelper.name}"($1, jsonb_build_object('title', $2::text)) AS "allowed"`,
           [randomUUID(), payload],
         ) as { allowed: boolean }[]
         expect(allowed[0]?.allowed).toBe(true)
-        const denied = await admin.sql.unsafe(
-          `SELECT public."${createHelper.name}"($1, jsonb_build_object('title', $2::text)) AS "allowed"`,
+        const denied = await tx.sql.unsafe(
+          `SELECT "${createHelper.name}"($1, jsonb_build_object('title', $2::text)) AS "allowed"`,
           [randomUUID(), 'other'],
         ) as { allowed: boolean }[]
         expect(denied[0]?.allowed).toBe(false)
 
-        await admin.sql.begin(async tx => {
-          for (const [title, expected] of [['safe', true], [payload, false]] as const) {
-            const id = randomUUID()
-            await tx`
+        for (const [title, expected] of [['safe', true], [payload, false]] as const) {
+          const id = randomUUID()
+          await tx.sql`
             INSERT INTO "Entity" ("id", "name", "entity")
             VALUES (${id}, ${title}, 'Validated')
           `
-            await tx`
+          await tx.sql`
             INSERT INTO "Validated" ("id", "title")
             VALUES (${id}, ${title})
           `
-            const result = await tx.unsafe(
-              `SELECT public."${validationName}"($1) AS "valid"`,
-              [id],
-            ) as { valid: boolean }[]
-            expect(result[0]?.valid).toBe(expected)
-          }
-        })
-        const count = await admin.sql<{ count: number }[]>`
-        SELECT count(*)::int AS "count" FROM "Validated"
-      `
+          const result = await tx.sql.unsafe(
+            `SELECT "${validationName}"($1) AS "valid"`,
+            [id],
+          ) as { valid: boolean }[]
+          expect(result[0]?.valid).toBe(expected)
+        }
+        const count = await tx.sql<{ count: number }[]>`
+          SELECT count(*)::int AS "count" FROM "Validated"
+        `
         expect(count[0]?.count).toBe(2)
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      }))
+    }, { actor: null, graph: delimiterGraph })
   }, 30_000)
 
   test('applies membership grants declared on an abstract parent to concrete descendants', async () => {
@@ -1836,55 +1754,37 @@ describe('Authorization RLS', () => {
         name: 'ResourceMembership',
       }],
     })
-    const install = tempDirectory('basis-authorization-abstract-membership-')
-    const server = await start(install, abstractGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        if (!alice) throw new Error('alice was not enrolled')
-        const workspace = randomUUID()
-        const other = randomUUID()
-        await admin.sql.begin(async tx => {
-          for (const [id, title] of [[workspace, 'Allowed'], [other, 'Denied']] as const) {
-            await tx`
-            INSERT INTO "Entity" ("id", "name", "entity")
-            VALUES (${id}, ${title}, 'Workspace')
-          `
-            await tx`
-            INSERT INTO "Resource" ("id", "title")
-            VALUES (${id}, ${title})
-          `
-            await tx`
-            INSERT INTO "Workspace" ("id")
-            VALUES (${id})
-          `
-          }
-          await tx`
+    await withDatabase('authorization-abstract-membership', async db => {
+      const alice = randomUUID()
+      const workspace = randomUUID()
+      const other = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES
+            (${alice}, 'Alice', 'User'),
+            (${workspace}, 'Allowed', 'Workspace'),
+            (${other}, 'Denied', 'Workspace')
+        `
+        await tx.sql`INSERT INTO "User" ("id", "email") VALUES (${alice}, 'alice@example.com')`
+        await tx.sql`
+          INSERT INTO "Resource" ("id", "title")
+          VALUES (${workspace}, 'Allowed'), (${other}, 'Denied')
+        `
+        await tx.sql`INSERT INTO "Workspace" ("id") VALUES (${workspace}), (${other})`
+        await tx.sql`
           INSERT INTO "ResourceMembership" ("resource.id", "user.id", "role")
           VALUES (${workspace}, ${alice}, 'Owner')
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        expect(await asActor(alice, () => server.db.query('Workspace', {
-          fields: ['id', 'title'],
-        }))).toEqual([{ id: workspace, title: 'Allowed' }])
-        expect(await asActor(alice, () => server.db.query('Resource', {
-          fields: ['id', 'title'],
-        }))).toEqual([{ id: workspace, title: 'Allowed' }])
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      expect(await asActor(alice, () => db.query('Workspace', {
+        fields: ['id', 'title'],
+      }))).toEqual([{ id: workspace, title: 'Allowed' }])
+      expect(await asActor(alice, () => db.query('Resource', {
+        fields: ['id', 'title'],
+      }))).toEqual([{ id: workspace, title: 'Allowed' }])
+    }, { actor: null, graph: abstractGraph })
   }, 30_000)
 
   test('requires read for writes on the real PostgreSQL path', async () => {
@@ -1921,111 +1821,104 @@ describe('Authorization RLS', () => {
         writer: { grants: [Capability.Edit], name: 'Writer group' },
       },
     } as never)
-    const install = tempDirectory('basis-authorization-write-read-')
-    const server = await start(install, writeGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
-        if (!alice || !bob) throw new Error('users were not enrolled')
-        const editor = writeGraph.role('editor')
-        const writer = writeGraph.role('writer')
-        if (!editor || !writer) throw new Error('roles were not loaded')
-        await admin.sql`
-        INSERT INTO "UserRole" ("user.id", "role.id")
-        VALUES (${alice}, ${editor.id}), (${bob}, ${writer.id})
-      `
-        const note = randomUUID()
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withApplication({ factory: application, graph: writeGraph }, async ({ db, server }) => {
+      const authorization = server.auth
+      if (!authorization) throw new Error('authorization did not initialize')
+      const bootstrap = await authorization.bootstrap({
+        displayName: 'Admin',
+        email: 'admin@example.com',
+        provider: 'test',
+        subject: 'admin',
+      })
+      if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
+      const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
+      const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
+      if (!alice || !bob) throw new Error('users were not enrolled')
+      const editor = writeGraph.role('editor')
+      const writer = writeGraph.role('writer')
+      if (!editor || !writer) throw new Error('roles were not loaded')
+      const note = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          INSERT INTO "UserRole" ("user.id", "role.id")
+          VALUES (${alice}, ${editor.id}), (${bob}, ${writer.id})
+        `
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${note}, 'Alice note', 'Note')
         `
-          await tx`
+        await tx.sql`
           INSERT INTO "Note" ("id", "owner.id", "title")
           VALUES (${note}, ${alice}, 'Alice note')
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        expect(await asActor(alice, () => server.db.query('Note', {
-          fields: ['id', 'title'],
-        }))).toEqual([{ id: note, title: 'Alice note' }])
-        expect(await asActor(bob, () => server.db.query('Note', {
-          fields: ['id', 'title'],
-        }))).toEqual([])
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      expect(await asActor(alice, () => db.query('Note', {
+        fields: ['id', 'title'],
+      }))).toEqual([{ id: note, title: 'Alice note' }])
+      expect(await asActor(bob, () => db.query('Note', {
+        fields: ['id', 'title'],
+      }))).toEqual([])
 
-        const update = (actor: string, id: string) => asActor(actor, () => server.db.tx(async tx => (
-          tx.sql<{ id: string }[]>`
+      const update = (actor: string, id: string) => asActor(actor, () => db.tx(async tx => (
+        tx.sql<{ id: string }[]>`
           UPDATE "Note"
           SET "title" = 'Updated'
           WHERE "id" = ${id}
           RETURNING "id"
         `
-        )))
-        expect(await update(alice, note)).toHaveLength(1)
-        expect(await update(bob, note)).toHaveLength(0)
+      )))
+      expect(await update(alice, note)).toHaveLength(1)
+      expect(await update(bob, note)).toHaveLength(0)
 
-        const create = (actor: string, owner: string, title: string) => asActor(actor, () => (
-          server.db.tx(async tx => {
-            const id = randomUUID()
-            await tx.sql`
+      const create = (actor: string, ownerId: string, title: string) => asActor(actor, () => (
+        db.tx(async tx => {
+          const id = randomUUID()
+          await tx.sql`
             INSERT INTO "Entity" ("id", "name", "entity")
             VALUES (${id}, ${title}, 'Note')
           `
-            await tx.sql`
+          await tx.sql`
             INSERT INTO "Note" ("id", "owner.id", "title")
-            VALUES (${id}, ${owner}, ${title})
+            VALUES (${id}, ${ownerId}, ${title})
           `
-            return id
-          })
-        ))
-        await expect(create(bob, bob, 'Bob note')).rejects.toThrow()
-        const [orphans] = await admin.sql<{ count: number }[]>`
-        SELECT count(*)::int AS count FROM "Entity" WHERE "name" = 'Bob note'
-      `
-        expect(orphans?.count).toBe(0)
-        await expect(create(alice, alice, 'Alice note')).resolves.toBeTruthy()
-        expect(await asActor(bob, () => authorization.can('create', 'Note', {
-          owner: bob,
-          title: 'Bob note',
-        }))).toBe(false)
-        expect(await asActor(alice, () => authorization.can('create', 'Note', {
-          owner: alice,
-          title: 'Alice note',
-        }))).toBe(true)
-        expect(await asActor(bob, () => authorization.can('update', 'Note', { id: note }))).toBe(false)
-        expect(await asActor(alice, () => authorization.can('update', 'Note', { id: note }))).toBe(true)
+          return id
+        })
+      ))
+      await expect(create(bob, bob, 'Bob note')).rejects.toThrow()
+      const orphans = await db.asOwner(owner => owner.tx(async tx => {
+        const [row] = await tx.sql<{ count: number }[]>`
+          SELECT count(*)::int AS count FROM "Entity" WHERE "name" = 'Bob note'
+        `
+        return row?.count ?? 0
+      }))
+      expect(orphans).toBe(0)
+      await expect(create(alice, alice, 'Alice note')).resolves.toBeTruthy()
+      expect(await asActor(bob, () => authorization.can('create', 'Note', {
+        owner: bob,
+        title: 'Bob note',
+      }))).toBe(false)
+      expect(await asActor(alice, () => authorization.can('create', 'Note', {
+        owner: alice,
+        title: 'Alice note',
+      }))).toBe(true)
+      expect(await asActor(bob, () => authorization.can('update', 'Note', { id: note }))).toBe(false)
+      expect(await asActor(alice, () => authorization.can('update', 'Note', { id: note }))).toBe(true)
 
-        const remove = (actor: string) => asActor(actor, () => server.db.tx(async tx => {
-          const removed = await tx.sql<{ id: string }[]>`
+      const remove = (actor: string) => asActor(actor, () => db.tx(async tx => {
+        const removed = await tx.sql<{ id: string }[]>`
           DELETE FROM "Note"
           WHERE "id" = ${note}
           RETURNING "id"
         `
-          if (removed.length > 0) {
-            await tx.sql`
-            DELETE FROM "Entity"
-            WHERE "id" = ${note}
-          `
-          }
-          return removed
-        }))
-        expect(await remove(bob)).toHaveLength(0)
-        expect(await remove(alice)).toHaveLength(1)
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+        if (removed.length > 0) {
+          await tx.sql`DELETE FROM "Entity" WHERE "id" = ${note}`
+        }
+        return removed
+      }))
+      expect(await remove(bob)).toHaveLength(0)
+      expect(await remove(alice)).toHaveLength(1)
+    })
   }, 30_000)
 
   test('allows where-only membership rules alongside an administrator capability', async () => {
@@ -2058,59 +1951,52 @@ describe('Authorization RLS', () => {
         administrator: { grants: [Capability.Manage], name: 'Workspace administrator' },
       },
     } as never)
-    const install = tempDirectory('basis-authorization-where-only-')
-    const server = await start(install, whereOnlyGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
-        const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
-        const charlie = await authorization.enrollIdentity('test', 'charlie', { email: 'charlie@example.com' })
-        if (!alice || !bob || !charlie) throw new Error('users were not enrolled')
-        const administrator = whereOnlyGraph.role('administrator')
-        if (!administrator) throw new Error('administrator role was not loaded')
-        await admin.sql`
-        INSERT INTO "UserRole" ("user.id", "role.id")
-        VALUES (${bob}, ${administrator.id})
-      `
-        const workspace = randomUUID()
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withApplication({ factory: application, graph: whereOnlyGraph }, async ({ db, server }) => {
+      const authorization = server.auth
+      if (!authorization) throw new Error('authorization did not initialize')
+      const alice = await authorization.enrollIdentity('test', 'alice', { email: 'alice@example.com' })
+      const bob = await authorization.enrollIdentity('test', 'bob', { email: 'bob@example.com' })
+      const charlie = await authorization.enrollIdentity('test', 'charlie', { email: 'charlie@example.com' })
+      if (!alice || !bob || !charlie) throw new Error('users were not enrolled')
+      const administrator = whereOnlyGraph.role('administrator')
+      if (!administrator) throw new Error('administrator role was not loaded')
+      const workspace = randomUUID()
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
+          INSERT INTO "UserRole" ("user.id", "role.id")
+          VALUES (${bob}, ${administrator.id})
+        `
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${workspace}, 'Workspace', 'Workspace')
         `
-          await tx`INSERT INTO "Workspace" ("id") VALUES (${workspace})`
-          await tx`
+        await tx.sql`INSERT INTO "Workspace" ("id") VALUES (${workspace})`
+        await tx.sql`
           INSERT INTO "WorkspaceMembership" ("workspace.id", "user.id", "role")
           VALUES (${workspace}, ${alice}, 'Owner')
         `
-        })
-        const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
-        const read = (actor: string | null) => asActor(actor, () => server.db.query('Workspace', {
-          fields: ['id'],
-        }))
-        expect(await read(alice)).toEqual([{ id: workspace }])
-        expect(await read(bob)).toEqual([{ id: workspace }])
-        expect(await read(charlie)).toEqual([])
-        expect(await read(null)).toEqual([])
-        expect(await asActor(alice, () => authorization.can('read', 'Workspace', { id: workspace })))
-          .toBe(true)
-        expect(await asActor(bob, () => authorization.can('read', 'Workspace', { id: workspace })))
-          .toBe(true)
-        expect(await asActor(charlie, () => authorization.can('read', 'Workspace', { id: workspace })))
-          .toBe(false)
-        expect(await asActor(null, () => authorization.can('read', 'Workspace', { id: workspace })))
-          .toBe(false)
-        expect(await asActor(charlie, () => server.db.tx(async tx => tx.sql<{ id: string }[]>`
+      }))
+      const asActor = <T>(actor: string | null, work: () => T): T => runAsActor({ id: actor }, work)
+      const read = (actor: string | null) => asActor(actor, () => db.query('Workspace', {
+        fields: ['id'],
+      }))
+      expect(await read(alice)).toEqual([{ id: workspace }])
+      expect(await read(bob)).toEqual([{ id: workspace }])
+      expect(await read(charlie)).toEqual([])
+      expect(await read(null)).toEqual([])
+      expect(await asActor(alice, () => authorization.can('read', 'Workspace', { id: workspace })))
+        .toBe(true)
+      expect(await asActor(bob, () => authorization.can('read', 'Workspace', { id: workspace })))
+        .toBe(true)
+      expect(await asActor(charlie, () => authorization.can('read', 'Workspace', { id: workspace })))
+        .toBe(false)
+      expect(await asActor(null, () => authorization.can('read', 'Workspace', { id: workspace })))
+        .toBe(false)
+      expect(await asActor(charlie, () => db.tx(async tx => tx.sql<{ id: string }[]>`
         SELECT "id"
         FROM "Workspace"
       `))).toEqual([])
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+    })
   }, 30_000)
 
   test('excludes unauthorized collection rows from items and counts', async () => {
@@ -2147,100 +2033,87 @@ describe('Authorization RLS', () => {
         },
       ],
     })
-    const install = tempDirectory('basis-authorization-collection-')
-    const server = await start(install, collectionGraph)
-    try {
-      await server.db.asOwner(async admin => {
-        const authorization = server.auth
-        if (!authorization) throw new Error('authorization did not initialize')
-        const bootstrap = await authorization.bootstrap({
-          displayName: 'Admin',
-          email: 'admin@example.com',
-          provider: 'test',
-          subject: 'admin',
-        })
-        if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
-        const actor = await authorization.enrollIdentity('test', 'member', { email: 'member@example.com' })
-        if (!actor) throw new Error('member identity was not enrolled')
-        const workspace = randomUUID()
-        const items = Array.from({ length: 30 }, (_, index) => {
-          const title = index < 12 || index >= 20
-            ? `Match ${String(index).padStart(2, '0')}`
-            : `Other ${String(index).padStart(2, '0')}`
-          return {
-            active: index < 20,
-            id: randomUUID(),
-            title,
-          }
-        })
-        await admin.sql.begin(async tx => {
-          await tx`
+    await withApplication({ factory: application, graph: collectionGraph }, async ({ db, server }) => {
+      const authorization = server.auth
+      if (!authorization) throw new Error('authorization did not initialize')
+      const bootstrap = await authorization.bootstrap({
+        displayName: 'Admin',
+        email: 'admin@example.com',
+        provider: 'test',
+        subject: 'admin',
+      })
+      if (!bootstrap.userId) throw new Error('bootstrap did not create an administrator')
+      const enrolled = await authorization.enrollIdentity('test', 'member', { email: 'member@example.com' })
+      if (!enrolled) throw new Error('member identity was not enrolled')
+      const actor = enrolled
+      const workspace = randomUUID()
+      const items = Array.from({ length: 30 }, (_value, index) => ({
+        active: index < 20,
+        id: randomUUID(),
+        title: `${index < 12 || index >= 20 ? 'Match' : 'Other'} ${String(index).padStart(2, '0')}`,
+      }))
+      await db.asOwner(owner => owner.tx(async tx => {
+        await tx.sql`
           INSERT INTO "Entity" ("id", "name", "entity")
           VALUES (${workspace}, 'Visible Workspace', 'Workspace')
         `
-          await tx`
-          INSERT INTO "Workspace" ("id", "title")
-          VALUES (${workspace}, 'Visible Workspace')
-        `
-          for (const item of items) {
-            await tx`
+        await tx.sql`INSERT INTO "Workspace" ("id", "title") VALUES (${workspace}, 'Visible Workspace')`
+        for (const item of items) {
+          await tx.sql`
             INSERT INTO "Entity" ("id", "name", "entity")
             VALUES (${item.id}, ${item.title}, 'Item')
           `
-            await tx`
+          await tx.sql`
             INSERT INTO "Item" ("id", "title", "active", "workspace.id")
             VALUES (${item.id}, ${item.title}, ${item.active}, ${workspace})
           `
-          }
-        })
-        const asActor = <T>(actorId: string | null, work: () => T): T => runAsActor({ id: actorId }, work)
-        const query = (actorId: string | null, fields: string[]) => asActor(actorId, () => (
-          server.db.query<{ id: string, items: { $matched: number, $total: number, items: { title: string }[] } }>(
-            'Workspace',
-            { fields, where: { id: workspace } },
-          )
-        ))
+        }
+      }))
+      const asActor = <T>(actorId: string | null, work: () => T): T => runAsActor({ id: actorId }, work)
+      const query = (actorId: string | null, fields: string[]) => asActor(actorId, () => (
+        db.query<{ id: string, items: { $matched: number, $total: number, items: { title: string }[] } }>(
+          'Workspace',
+          { fields, where: { id: workspace } },
+        )
+      ))
 
-        const authorized = await query(actor, ['id', 'items{$limit:null}', 'items.title'])
-        expect(authorized[0]?.items.$matched).toBe(20)
-        expect(authorized[0]?.items.$total).toBe(20)
-        expect(authorized[0]?.items.items).toHaveLength(20)
+      const authorized = await query(actor, ['id', 'items{$limit:null}', 'items.title'])
+      expect(authorized[0]?.items.$matched).toBe(20)
+      expect(authorized[0]?.items.$total).toBe(20)
+      expect(authorized[0]?.items.items).toHaveLength(20)
 
-        const page = await query(actor, [
-          'id',
-          "items[title ~= 'Match']{$orderBy:title,$offset:5,$limit:4}",
-          'items.title',
-        ])
-        expect(page[0]?.items.$matched).toBe(12)
-        expect(page[0]?.items.$total).toBe(20)
-        expect(page[0]?.items.items.map(item => item.title)).toEqual([
-          'Match 05',
-          'Match 06',
-          'Match 07',
-          'Match 08',
-        ])
+      const page = await query(actor, [
+        'id',
+        "items[title ~= 'Match']{$orderBy:title,$offset:5,$limit:4}",
+        'items.title',
+      ])
+      expect(page[0]?.items.$matched).toBe(12)
+      expect(page[0]?.items.$total).toBe(20)
+      expect(page[0]?.items.items.map(item => item.title)).toEqual([
+        'Match 05',
+        'Match 06',
+        'Match 07',
+        'Match 08',
+      ])
 
-        const counts = (actorId: string | null, where: string) => asActor(actorId, () => (
-          server.db.query<{ id: string }>('Workspace', { fields: ['id'], where })
-        ))
-        expect(await counts(
-          actor,
-          "items.$total = 20 $and items[title ~= 'Match'].$matched = 12",
-        )).toEqual([{ id: workspace }])
-        expect(await counts(actor, 'items.$total = 30')).toEqual([])
-        expect(await counts(
-          bootstrap.userId,
-          "items.$total = 30 $and items[title ~= 'Match'].$matched = 22",
-        )).toEqual([{ id: workspace }])
+      const counts = (actorId: string | null, where: string) => asActor(actorId, () => (
+        db.query<{ id: string }>('Workspace', { fields: ['id'], where })
+      ))
+      expect(await counts(actor, "items.$total = 20 $and items[title ~= 'Match'].$matched = 12"))
+        .toEqual([{ id: workspace }])
+      expect(await counts(actor, 'items.$total = 30')).toEqual([])
+      expect(await db.asOwner(owner => owner.query('Workspace', {
+        fields: ['id'],
+        where: "items.$total = 30 $and items[title ~= 'Match'].$matched = 22",
+      }))).toEqual([{ id: workspace }])
 
-        const administrator = await query(bootstrap.userId, ['id', 'items{$limit:null}', 'items.title'])
-        expect(administrator[0]?.items.$matched).toBe(30)
-        expect(administrator[0]?.items.$total).toBe(30)
-      })
-    } finally {
-      await server.shutdown()
-      removeService(install)
-    }
+      const administrator = await db.asOwner(owner => owner.query<{
+        id: string,
+        items: { $matched: number, $total: number, items: { title: string }[] },
+      }>('Workspace', { fields: ['id', 'items{$limit:null}', 'items.title'], where: { id: workspace } }))
+      expect(administrator[0]?.items.$matched).toBe(30)
+      expect(administrator[0]?.items.$total).toBe(30)
+    })
   }, 60_000)
 
   test('enforces explicit actor presence on the shared authorization fixture', async () => {
