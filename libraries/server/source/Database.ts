@@ -23,14 +23,45 @@ import type { OrderBy } from './SQL'
  */
 function guardedSql(sql: SQL, assertLive: () => void): SQL {
   const methods = new WeakMap<object, (...args: unknown[]) => unknown>()
+  const control = new Set(['begin', 'close', 'commit', 'reserve', 'rollback', 'savepoint', 'transaction'])
+
+  /**
+   * Guard one object returned by a SQL call, including lazy queries.
+   * @param value - Returned value.
+   * @returns The guarded value.
+   */
+  const guardResult = (value: unknown): unknown => {
+    if (value === null || typeof value !== 'object') return value
+    const queryMethods = new WeakMap<object, (...args: unknown[]) => unknown>()
+    return new Proxy(value, {
+      get: (target, property, receiver) => {
+        assertLive()
+        if (typeof property === 'string' && control.has(property)) {
+          throw new Error('Transaction control is owned by the fixture database capability')
+        }
+        const member = Reflect.get(target, property, receiver) as unknown
+        if (typeof member !== 'function') return member
+        let guarded = queryMethods.get(member as object)
+        if (!guarded) {
+          guarded = (...args: unknown[]) => {
+            assertLive()
+            return guardResult(Reflect.apply(member as (...parameters: unknown[]) => unknown, target, args))
+          }
+          queryMethods.set(member as object, guarded)
+        }
+        return guarded
+      },
+    })
+  }
+
   return new Proxy(sql, {
     apply: (target, thisArg, args) => {
       assertLive()
-      return Reflect.apply(target, thisArg, args)
+      return guardResult(Reflect.apply(target, thisArg, args))
     },
     get: (target, property, receiver) => {
       assertLive()
-      if (property === 'begin' || property === 'reserve' || property === 'transaction') {
+      if (typeof property === 'string' && control.has(property)) {
         throw new Error('Transaction control is owned by the fixture database capability')
       }
       const value = Reflect.get(target, property, receiver) as unknown
@@ -39,7 +70,7 @@ function guardedSql(sql: SQL, assertLive: () => void): SQL {
       if (!guarded) {
         guarded = (...args: unknown[]) => {
           assertLive()
-          return Reflect.apply(value as (...parameters: unknown[]) => unknown, target, args)
+          return guardResult(Reflect.apply(value as (...parameters: unknown[]) => unknown, target, args))
         }
         methods.set(value as object, guarded)
       }
