@@ -662,7 +662,7 @@ const notes = await server.db.sql<{ id: string, title: string }[]>`
 
 ## `db.tx`
 
-`server.db.tx(callback)` establishes one transaction boundary. The callback receives Bun's native transaction-scoped SQL client, conventionally named `sql`. Everything run through that client is one atomic operation:
+`server.db.tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T>` establishes one transaction boundary. The callback receives Bun's native transaction-scoped SQL client, conventionally named `sql`. Everything run through that client is one atomic operation:
 
 ```ts
 const noteId = await server.db.tx(async sql => {
@@ -672,7 +672,7 @@ const noteId = await server.db.tx(async sql => {
 })
 ```
 
-Bun commits when the callback completes successfully, and `db.tx()` resolves with the callback's return value after commit. Returning early commits. Throw to abort:
+Bun commits when the callback completes successfully, and `db.tx()` resolves with the awaited callback return value after commit. Returning early commits. Throw to abort:
 
 ```ts
 try {
@@ -686,6 +686,8 @@ try {
 ```
 
 A thrown error or failed query that escapes the callback rolls back and rejects. Await every query inside the callback; the transaction-scoped client must not be used after it completes. Queries through `server.db.sql` do not automatically join the transaction; use the callback's `sql`.
+
+The callback owns its asynchronous work: await it before returning. Basis resolves with the actual awaited callback result, including ordinary resolved arrays, and does not adopt Bun's special array-of-promises transaction return normalization.
 
 ### Savepoints
 

@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/max-len -- dprint cannot break this trigger statement. */
-import type { OwnerDatabase } from 'basis/server'
+import type { Database, OwnerDatabase } from 'basis/server'
 import { Action, Graph, Security } from 'basis/server'
 import type { WithDatabaseOptions } from 'basis/testing'
 import { withDatabase } from 'basis/testing'
@@ -146,6 +146,20 @@ describe('Public database fixture isolation', () => {
     accept({ fresh: true })
     // @ts-expect-error entities is an internal proof option.
     accept({ entities: {} })
+  })
+
+  test('satisfies the database transaction contract and preserves array results', async () => {
+    const run = async (database: Pick<Database, 'tx'>): Promise<string[]> => (
+      database.tx(async sql => {
+        const rows = await sql<{ value: string }[]>`
+          SELECT 'fixture' AS value
+        `
+        return rows.map(row => row.value)
+      })
+    )
+    await withDatabase('public-transaction-contract', async database => {
+      expect(await run(database)).toEqual(['fixture'])
+    })
   })
 
   test('runs both public overloads as the restricted application role', async () => {
