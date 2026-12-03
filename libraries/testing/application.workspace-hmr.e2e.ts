@@ -5,8 +5,6 @@ import { useApplication } from './application'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
-const basisLink = join(repoRoot, 'node_modules', 'basis')
-if (!existsSync(basisLink)) symlinkSync(repoRoot, basisLink, 'dir')
 const created: string[] = []
 
 afterAll(() => {

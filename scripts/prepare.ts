@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { run } from 'basis/utilities'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -13,6 +13,27 @@ const prepare = (): void => {
   const husky = join(root, 'node_modules', 'husky', 'bin.js')
 
   if (!existsSync(join(root, '.git')) || !existsSync(husky)) return
+
+  const basisLink = join(root, 'node_modules', 'basis')
+  try {
+    if (!lstatSync(basisLink).isSymbolicLink()) {
+      throw new Error(`[basis] ${basisLink} exists but is not the repository self-link`)
+    }
+    let target: string
+    try {
+      target = realpathSync(basisLink)
+    } catch (error) {
+      throw new Error(`[basis] ${basisLink} is a broken symbolic link`, { cause: error })
+    }
+    if (target !== realpathSync(root)) {
+      throw new Error(
+        `[basis] ${basisLink} points to ${readlinkSync(basisLink)} instead of ${root}`,
+      )
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    symlinkSync('..', basisLink, 'dir')
+  }
 
   const result = run(process.execPath, [husky], { cwd: root })
   if (result.stdout !== '') process.stdout.write(result.stdout)

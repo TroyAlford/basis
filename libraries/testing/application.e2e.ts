@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout } from 'bun:test'
 
 setDefaultTimeout(60_000)
-import { existsSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ApplicationHandle, StartApplicationOptions } from './application'
 import { useApplication } from './application'
@@ -9,8 +8,6 @@ import { matchScreenshot } from './matchScreenshot'
 import { describe, test } from './test'
 
 const root = join(import.meta.dir, '..', '..')
-const basisLink = join(root, 'node_modules', 'basis')
-if (!existsSync(basisLink)) symlinkSync(root, basisLink, 'dir')
 
 const options = {
   cwd: root,
