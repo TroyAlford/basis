@@ -148,7 +148,6 @@ export { Server } from './source/Server'
 export type {
   ContextInput,
   ContextResult,
-  OAuthEnrolledDatabase,
   ServerOAuthIdentity,
   ServerOAuthOptions,
   ServerOptions,

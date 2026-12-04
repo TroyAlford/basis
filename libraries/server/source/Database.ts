@@ -190,8 +190,35 @@ export async function openAdmin(database: Database): Promise<AdminConnection> {
   return opener()
 }
 
-/** The callback-facing database capability of one explicit owner scope. */
-export type OwnerDatabase = Omit<Database, 'asOwner' | 'close' | 'closed' | 'connect'>
+/**
+ * Role-neutral database operations shared by owner and restricted database
+ * scopes. Excludes owner elevation and connection lifecycle.
+ */
+type DatabaseOperationContract = Omit<Database, 'asOwner' | 'close' | 'closed' | 'connect'>
+
+/** The public alias for one explicit owner scope's role-neutral operations. */
+export type OwnerDatabase = DatabaseOperationContract
+
+/**
+ * Bind the canonical role-neutral database operations to one database
+ * capability. The returned operations never expose owner elevation or
+ * connection lifecycle.
+ * @param database - Database capability to bind.
+ * @returns Bound role-neutral operations over the same capability.
+ */
+export function databaseOperations(database: DatabaseOperationContract): DatabaseOperationContract {
+  return {
+    create: database.create.bind(database),
+    delete: database.delete.bind(database),
+    edit: database.edit.bind(database),
+    query: database.query.bind(database),
+    get sql() {
+      return database.sql
+    },
+    tx: database.tx.bind(database),
+    upsert: database.upsert.bind(database),
+  }
+}
 
 /** A server-owned database capability. */
 export interface Database extends MutationDatabase {

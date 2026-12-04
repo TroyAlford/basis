@@ -31,8 +31,8 @@ import type { ComposedRoute } from './ControllerRoutes'
 import { mountController, sortComposedRoutes } from './ControllerRoutes'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
-import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
-import { createDatabase, NullDatabase, openAdmin } from './Database'
+import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
+import { createDatabase, databaseOperations, NullDatabase, openAdmin } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
@@ -100,14 +100,6 @@ function matchesETag(header: string | null, etag: string): boolean {
   })
 }
 
-/**
- * Restricted server-owned database capability available to post-enrollment work.
- */
-export type OAuthEnrolledDatabase = Pick<
-  Database,
-  'create' | 'delete' | 'edit' | 'query' | 'sql' | 'tx' | 'upsert'
->
-
 /** Verified provider identity with optional work after canonical enrollment. */
 export interface ServerOAuthIdentity extends OAuthIdentity {
   /**
@@ -116,7 +108,7 @@ export interface ServerOAuthIdentity extends OAuthIdentity {
    * the canonical enrolled identity.
    */
   readonly onEnrolled?: (context: {
-    readonly db: OAuthEnrolledDatabase,
+    readonly db: OwnerDatabase,
     readonly id: string,
   }) => Promise<void> | void,
 }
@@ -1223,7 +1215,7 @@ export class Server<
         const enrolled = await this.#authorization.enrollIdentity(provider, subject, profile)
         if (enrolled === null || onEnrolled === undefined) return enrolled
         await runAsActor({ id: enrolled }, async () => {
-          await onEnrolled({ db: this.#oauthDatabase(), id: enrolled })
+          await onEnrolled({ db: databaseOperations(this.#database), id: enrolled })
         })
         return enrolled
       },
@@ -1233,25 +1225,6 @@ export class Server<
     this.#api([HttpVerb.Get], 'oauth/callback', (_params, { request }) => flow.callback(request), false)
     this.#api([HttpVerb.Get], 'oauth/logout', (_params, { request }) => flow.logout(request), false)
     return this
-  }
-
-  /**
-   * Project the server database down to the restricted capability exposed to
-   * post-enrollment application work. No administrative or owner capability is
-   * carried through this view.
-   * @returns Restricted database operations.
-   */
-  #oauthDatabase(): OAuthEnrolledDatabase {
-    const database = this.#database
-    return {
-      create: database.create.bind(database) as OAuthEnrolledDatabase['create'],
-      delete: database.delete.bind(database) as OAuthEnrolledDatabase['delete'],
-      edit: database.edit.bind(database) as OAuthEnrolledDatabase['edit'],
-      query: database.query.bind(database) as OAuthEnrolledDatabase['query'],
-      get sql() { return database.sql },
-      tx: database.tx.bind(database) as OAuthEnrolledDatabase['tx'],
-      upsert: database.upsert.bind(database) as OAuthEnrolledDatabase['upsert'],
-    }
   }
 
   /**

@@ -149,6 +149,18 @@ async function start(install: string, applicationGraph: Graph = graph): Promise<
 }
 
 /**
+ * Build one OAuth callback request from its login state cookie.
+ * @param stateCookie - Raw state cookie pair.
+ * @returns The callback request carrying that state.
+ */
+function oauthCallbackRequest(stateCookie: string): Request {
+  const state = stateCookie.slice(stateCookie.indexOf('=') + 1)
+  const request = new Request(`http://localhost/api/oauth/callback?code=code&state=${state}`)
+  request.headers.set('cookie', stateCookie)
+  return request
+}
+
+/**
  * Complete one OAuth login round trip through the mounted server routes.
  * @param server - Started authorization server.
  * @param stateCookie - Optional pre-captured state cookie.
@@ -171,9 +183,7 @@ async function oauthCallback(
     }
   }
   if (cookie === undefined) throw new Error('OAuth login did not set a state cookie')
-  const state = cookie.slice(cookie.indexOf('=') + 1)
-  const request = new Request(`http://localhost/api/oauth/callback?code=code&state=${state}`)
-  request.headers.set('cookie', cookie)
+  const request = oauthCallbackRequest(cookie)
   const capture = captureSetCookie()
   try {
     const response = await server.handle(request)
@@ -1053,8 +1063,16 @@ describe('Authorization RLS', () => {
           capture.restore()
         }
       }
-      const callbacks = await Promise.all(stateCookies.map(cookie => oauthCallback(server, cookie)))
-      expect(callbacks.map(callback => callback.response?.status)).toEqual([302, 302])
+      const capture = captureSetCookie()
+      try {
+        const responses = await Promise.all(
+          stateCookies.map(cookie => server.handle(oauthCallbackRequest(cookie))),
+        )
+        expect(responses.map(response => response?.status)).toEqual([302, 302])
+        expect(capture.cookies.filter(cookie => cookie.startsWith('auth.test='))).toHaveLength(2)
+      } finally {
+        capture.restore()
+      }
       expect(contributions).toHaveLength(2)
       expect(new Set(contributions).size).toBe(1)
       expect(await server.db.asOwner(owner => owner.sql<{ count: number, id: string | null }[]>`
