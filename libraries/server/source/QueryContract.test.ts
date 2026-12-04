@@ -491,6 +491,42 @@ describe('Query contract', () => {
     expect(source.sql.match(/LEFT JOIN "authorized_Person"/g)).toHaveLength(2)
   })
 
+  test('supports projections beyond the former path and work capacities', () => {
+    const largeDefinitions = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'node', target: 'Node', type: 'Entity' },
+          ],
+          name: 'Root',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            ...Array.from({ length: 82 }, (_, index) => ({
+              field: `value${index}`,
+              type: 'String',
+            })),
+          ],
+          name: 'Node',
+        },
+      ],
+    }))
+    const fields = [
+      'id',
+      'node',
+      ...Array.from({ length: 82 }, (_, index) => `node.value${index}`),
+    ]
+    expect(fields).toHaveLength(84)
+    const compiled = compileEntityQuery(largeDefinitions, 'Root', { fields })
+    expect(compiled.sql).toContain('"value81"')
+    expect(() => compileEntityQuery(largeDefinitions, 'Root', {
+      fields,
+      where: 'missing = true',
+    })).toThrow('Unknown field')
+  })
+
   test('enforces reference depth and target identity format in filters', () => {
     const treeDefinitions = EntityDefinitions.load(JSON.stringify({
       entities: [{
@@ -1030,19 +1066,6 @@ describe('Query contract', () => {
       fields: ['id'],
       where: 'pets $all [(title = \'Ada\')]',
     })).toThrow('Expected "(" after $all')
-    expect(() => compileEntityQuery(relationshipDefinitions, 'User', {
-      fields: ['id'],
-      where: {
-        field: 'pets',
-        filters: Array.from({ length: 130 }, () => ({
-          field: 'title',
-          operator: Operator.Comparison.Equal,
-          value: 'Ada',
-        })),
-        operator: Operator.Comparison.Contains,
-      },
-    })).toThrow('maximum graph work budget')
-
     const deep = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -1074,14 +1097,6 @@ describe('Query contract', () => {
       operator: Operator.Comparison.Equal,
       value: 'Ada',
     })
-    expect(() => compileEntityQuery(deep, 'User', {
-      fields: ['id'],
-      where: {
-        field: 'pets',
-        filters: Array.from({ length: 16 }, deepRequirement),
-        operator: Operator.Comparison.Contains,
-      },
-    })).toThrow('maximum graph work budget')
     expect(() => compileEntityQuery(deep, 'User', {
       fields: ['id'],
       where: {

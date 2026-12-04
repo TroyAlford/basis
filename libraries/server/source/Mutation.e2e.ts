@@ -208,7 +208,7 @@ describe('Graph mutations', () => {
     }, { entities: definitions, owner: true })
   })
 
-  test('hydrates full records beyond the public projection path budget', async () => {
+  test('hydrates every canonical field on wide mutation records', async () => {
     const wide = EntityDefinitions.load(JSON.stringify({
       entities: [
         { fields: [], name: 'User' },

@@ -3036,10 +3036,6 @@ async function collectionTotal(
   const compiled = compilePolymorphicQuery(entities, owner, {
     fields,
     limit: 1,
-    projectionBudget: {
-      paths: Number.MAX_SAFE_INTEGER,
-      work: Number.MAX_SAFE_INTEGER,
-    },
     where: { id: ownerId },
   })
   const rows = await execute(sql, { sql: compiled.sql, values: compiled.values })

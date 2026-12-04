@@ -859,13 +859,7 @@ describe('SQL.where', () => {
     })).not.toThrow()
   })
 
-  test('validates graph budgets, repeated edges and collection boundaries', () => {
-    expect(() => compileEntityQuery(definitions, entity, {
-      fields: Array.from({ length: 65 }, () => 'id'),
-    })).toThrow('maximum path count')
-    expect(() => compileEntityQuery(definitions, entity, {
-      fields: Array.from({ length: 64 }, () => 'a.b.c'),
-    })).toThrow('maximum graph work budget')
+  test('validates repeated edges and collection boundaries', () => {
     const edgeDefinitions = EntityDefinitions.load(JSON.stringify({
       entities: [
         {
@@ -892,23 +886,6 @@ describe('SQL.where', () => {
     expect(() => compileEntityQuery(relationshipDefinitions, 'User', {
       fields: ['id', 'articles.author'],
     })).toThrow('Reciprocal reference backtracking')
-    const fanoutDefinitions = EntityDefinitions.load(JSON.stringify({
-      entities: [
-        { fields: [{ field: 'entry', target: 'Entity', type: 'Entity' }], name: 'Start' },
-        ...['x', 'y', 'z', 'w'].flatMap(field => (
-          Array.from({ length: 4 }, (_, index) => ({
-            fields: [{ field, target: 'Entity', type: 'Entity' }],
-            name: `${field.toUpperCase()}${index}`,
-          }))
-        )),
-      ],
-    }))
-    expect(() => compileEntityQuery(fanoutDefinitions, 'Start', {
-      fields: ['entry.x.y.z.w.name'],
-    })).toThrow('maximum graph work budget')
-    expect(() => compileEntityQuery(fanoutDefinitions, 'Start', {
-      fields: ['entry.x.name'],
-    })).not.toThrow()
 
     const deepDefinitions = EntityDefinitions.load(JSON.stringify({
       entities: Array.from({ length: 10 }, (_, index) => ({

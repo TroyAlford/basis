@@ -14,7 +14,7 @@ The components have distinct jobs:
 - `QueryParser` builds a transient, non-executable syntax tree and reports syntax diagnostics.
 - `QueryNormalizer` applies entity metadata to parsed syntax and lowers string forms to canonical filters.
 - `Predicate` validates structured filters and performs shared logical/operator expansion.
-- `compilePolymorphicQuery` owns field resolution, projection joins, collection path projections, finite work budgets, and the one SQL statement that is executed through Bun SQL.
+- `compilePolymorphicQuery` owns field resolution, projection joins, collection path projections, and the one SQL statement that is executed through Bun SQL.
 
 No input form gets its own executor or database path. A query is either compiled completely or rejected before execution.
 
@@ -285,7 +285,7 @@ const referencePaths = [
 - The path must be unambiguous across abstract/descendant targets. A field with incompatible target declarations is rejected rather than guessed per row.
 - A missing or null reference behaves as `NULL` for the terminal scalar. Non-null comparisons are false; `$eq null` matches absent/null, and `$ne null` matches present non-null values.
 - For a scalar-ending reference path, `$empty` remains String-only and treats a null/missing reference as empty; collection `$empty` is defined separately in stage 18.
-- The path uses the existing single-statement reference joins and finite work budget, including the same eight-reference-hop limit as projection. Runtime row identity is never inspected to detect cycles.
+- The path uses the existing single-statement reference joins and the same eight-reference-hop limit as projection. Runtime row identity is never inspected to detect cycles.
 - Sorting by a dotted reference path remains excluded in stages 16–20; `orderBy` continues to accept only root/effective scalar fields.
 
 ## Stage 18 — collection comparisons (implemented)
@@ -380,7 +380,7 @@ const collectionComparisons = [
 - A structured `filters` array contains independent requirements. A one-item `filters` array containing an `$and`, `$or`, or `$not` tree applies that whole tree to one member. `$all` accepts exactly one member predicate.
 - Inner predicates are relative to the collection item and may use the item’s scalar or singular-reference paths, including terminal identity equality and `null`; reference paths retain the same eight-hop limit as projection. Named N:M relationship properties use the established lowercase prefix, such as `membership.role`. The prefix is not available on inverse collections, and Array or JSON relationship properties are rejected as predicate targets.
 - Collection comparisons preserve two-valued null behavior. A null inner scalar makes a non-null comparison false; its negation is true, and a null field is a counterexample to `$all`. `$all` uses a total counterexample: a member that cannot satisfy the member predicate, including one that does not declare the member path, is a counterexample. Ordinary negated member predicates remain guarded and do not match an inapplicable member.
-- Each independent requirement compiles to its own correlated `EXISTS`; negation uses the shared logical operator with null-safe two-valued semantics. The query remains one parameterized SQL statement with the same finite work budget. Nested collection comparisons are supported within the existing finite work budget and reference-depth limits. Unbounded traversal, N+1 lookups, and application-side child hydration are rejected.
+- Each independent requirement compiles to its own correlated `EXISTS`; negation uses the shared logical operator with null-safe two-valued semantics. The query remains one parameterized SQL statement. Nested collection comparisons are supported within the existing reference-depth limit. Unbounded traversal, N+1 lookups, and application-side child hydration are rejected.
 
 ## Stage 19 — native Array and opaque JSON (implemented)
 
@@ -609,7 +609,7 @@ const countPredicates = [
 - `$total` is valid in predicates, projections, and supported root collection/array `orderBy` paths. It is rejected on scalars and singular references. A projected collection envelope exposes both `$total` (the authorized population before its filter) and `$matched` (the authorized count after the filter and before paging). `$matched` is also valid in predicates on a filter-qualified collection path (`members[role = 'GM'].$matched >= 2`); there, `$total` continues to count the whole authorized population and ignores the member filter. Pagination directives are not valid on count predicates.
 - Record collections count complete relationship rows; Entity collections count distinct result identities. Native-array counts include duplicates and stored null elements; a NULL array counts as zero.
 - Relationship `collection.$total = 0` canonicalizes to `NOT EXISTS` and `collection.$total > 0` to `EXISTS` when equivalent; native-array counts use `cardinality`. Other count thresholds use the shared identity-count query. The Entity and record adapters each return one row per resolved identity, so the engine skips redundant `DISTINCT ON` work while preserving identity semantics.
-- Collection relation planning is shared by predicate scopes, projections, counts, count ordering, and authorization. Plans are keyed by logical path and physical parent occurrence, so sibling descendant-reference variants do not share the wrong parent alias; emitted subquery work remains charged to the finite compiler budget.
+- Collection relation planning is shared by predicate scopes, projections, counts, count ordering, and authorization. Plans are keyed by logical path and physical parent occurrence, so sibling descendant-reference variants do not share the wrong parent alias.
 - The exported `QueryScope`, `CollectionScope`, `ArrayScope`, and `CountScope` types form the reusable entity/relationship scope boundary. Collection membership policies consume the same scopes and resolved relation.
 
 Representative local PostgreSQL evidence from a 120-deck / 20-card / 2-printing fixture (timings are illustrative, not CI thresholds):
