@@ -20,10 +20,9 @@ export function isTestFile(file: string): boolean {
 /**
  * Resolve the test file that invoked the current code.
  *
- * Bun exposes no test-path API to custom matchers (there is no
- * `expect.getState()`), so the calling frame is read from the stack; frames from
- * `node_modules` and non-test files are skipped. The harness module is named
- * `test.ts`, not `*.test.ts`, so it never matches.
+ * The registration path resolves the declaring test file from the call stack;
+ * frames from `node_modules` and non-test files are skipped. The harness module
+ * is named `test.ts`, not `*.test.ts`, so it never matches.
  * @returns The caller's file path, or null when none can be found.
  */
 export function callerFile(): string | null {

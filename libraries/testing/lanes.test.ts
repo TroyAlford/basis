@@ -179,6 +179,18 @@ test('keeps the capture', async () => {
 }
 
 /**
+ * A fixture that registers one test but never captures a screenshot.
+ * @returns The fixture source.
+ */
+function noCaptureFixture(): string {
+  return `
+${preamble()}
+
+test('does not capture', async () => {})
+  `.trim()
+}
+
+/**
  * A fixture with one selected and one filtered test.
  * @returns The fixture source.
  */
@@ -483,15 +495,28 @@ describe('custom test lanes', () => {
     test(`prunes an orphan after a fully executed ${lane.name} update`, async () => {
       const directory = fixture({ [lane.name]: pruneFixture() })
       writeBaseline(directory, lane.name, 'keeps-the-capture-1', 'kept')
+      writeBaseline(directory, lane.name, 'keeps-the-capture-1.actual', 'actual')
+      writeBaseline(directory, lane.name, 'keeps-the-capture-1.diff', 'diff')
       writeBaseline(directory, lane.name, 'orphan-1', 'orphan')
 
       const result = await run(directory, [`./${lane.name}`], { UPDATE_SNAPSHOTS: '1' })
 
       expect(result.code).toBe(0)
       expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1.actual')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1.diff')).toBe(true)
       expect(hasBaseline(directory, lane.name, 'orphan-1')).toBe(false)
     })
   }
+
+  test('ignores a missing snapshot directory during update', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: noCaptureFixture() })
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
+
+    expect(result.code).toBe(0)
+    expect(existsSync(snapshotDir(directory, SCREENSHOT.name))).toBe(false)
+  })
 
   test('never prunes outside the originating file directory', async () => {
     const directory = fixture({
