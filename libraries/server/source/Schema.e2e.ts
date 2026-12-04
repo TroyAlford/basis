@@ -148,17 +148,17 @@ describe('DDL schema planning', () => {
       )
       expect(rows).toEqual([{ access: 'owner', fallback: null }])
 
-      const invalid = await database.captureError(async () => {
-        await database.sql.unsafe(
+      const invalid = database.sql.savepoint(async sql => {
+        await sql.unsafe(
           'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
           [randomUUID(), 'Invalid', 'EnumRecord'],
         )
-        await database.sql.unsafe(
+        await sql.unsafe(
           'INSERT INTO "EnumRecord" ("id", "access") VALUES ($1, $2)',
           [randomUUID(), 'not-a-level'],
         )
       })
-      expect(String(invalid)).toContain('EnumRecord_access_enum_check')
+      await expect(invalid).rejects.toThrow('EnumRecord_access_enum_check')
     }, { fresh: true, owner: true })
   })
 
@@ -247,13 +247,13 @@ describe('DDL schema planning', () => {
         'INSERT INTO "Entity" ("id", "name", "entity") VALUES ($1, $2, $3)',
         [id, 'Removed', 'EnumRecord'],
       )
-      const invalid = await database.captureError(async () => {
-        await database.sql.unsafe(
+      const invalid = database.sql.savepoint(async sql => {
+        await sql.unsafe(
           'INSERT INTO "EnumRecord" ("id", "access") VALUES ($1, $2)',
           [randomUUID(), 'editor'],
         )
       })
-      expect(String(invalid)).toContain('EnumRecord_access_enum_check')
+      await expect(invalid).rejects.toThrow('EnumRecord_access_enum_check')
 
       await database.sql.unsafe(
         'ALTER TABLE "EnumRecord" DROP CONSTRAINT "EnumRecord_access_enum_check"',
@@ -642,10 +642,10 @@ describe('DDL schema planning', () => {
       `
       const duplicateId = randomUUID()
       await insertEntity(duplicateId, 'Duplicate Membership', 'Membership')
-      await expect(database.captureError(async () => database.sql`
+      await expect(database.sql.savepoint(async sql => sql`
         INSERT INTO "Membership" ("id", "userId.id", "campaignId.id")
         VALUES (${duplicateId}, ${userId}, ${campaignId})
-      `)).resolves.toBeInstanceOf(Error)
+      `)).rejects.toBeInstanceOf(Error)
       const distinctId = randomUUID()
       await insertEntity(distinctId, 'Distinct Membership', 'Membership')
       await database.sql`

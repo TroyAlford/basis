@@ -507,8 +507,6 @@ export interface DatabaseTestOptions {
 export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   /** Run work with explicit owner privileges inside the fixture transaction. */
   asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
-  /** Run one expected-failure savepoint unit. */
-  captureError: (work: (database: DatabaseContext) => Promise<unknown>) => Promise<unknown>,
   /** Entity definitions fixed for this fixture scope. */
   readonly entities: EntityDefinitions,
   /** Schema fixed for this fixture scope. */
@@ -566,25 +564,6 @@ function fixtureContext(
       return options.asOwner ?? (<T>(work: (owner: OwnerDatabase) => Promise<T>) => (
         work(databaseOperations(database))
       ))
-    },
-    get captureError() {
-      return async (work: (database: DatabaseContext) => Promise<unknown>): Promise<unknown> => {
-        let failure: unknown
-        try {
-          await operations.sql.savepoint(async () => {
-            try {
-              await work(context)
-            } catch (error) {
-              failure = error
-              throw error
-            }
-            throw new Error('Expected database operation to fail')
-          })
-        } catch (error) {
-          if (error !== failure) throw error
-        }
-        return failure
-      }
     },
     create: operations.create,
     delete: operations.delete,
