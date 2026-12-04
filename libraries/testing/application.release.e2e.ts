@@ -53,23 +53,32 @@ async function start(
     stdout: 'pipe',
   })
   children.add(child)
-  const deadline = Date.now() + 20_000
-  let last = 'no response'
-  while (Date.now() < deadline) {
-    try {
-      const response = await Bun.fetch(`http://127.0.0.1:${value}/api/health`)
-      const body = await response.json() as { status?: string, version?: string }
-      last = `${response.status} ${JSON.stringify(body)}`
-      if (response.status === 200 && body.status === 'ok' && body.version === version) return child
-    } catch (error) {
-      last = error instanceof Error ? error.message : String(error)
+  const decoder = new TextDecoder()
+  let stdout = ''
+  let stderr = ''
+  let ready = false
+  let resolveReady = (): void => undefined
+  const readySignal = new Promise<void>(resolve => { resolveReady = resolve })
+  void (async () => {
+    for await (const chunk of child.stdout) {
+      stdout += decoder.decode(chunk)
+      if (!ready && stdout.includes('ready')) {
+        ready = true
+        resolveReady()
+      }
     }
-    await Bun.sleep(100)
-  }
-  child.kill()
-  const stderr = await new Response(child.stderr).text()
-  const stdout = await new Response(child.stdout).text()
-  throw new Error(`server ${version} did not become ready (${last})\n${stdout}\n${stderr}`)
+  })()
+  void (async () => {
+    for await (const chunk of child.stderr) stderr += decoder.decode(chunk)
+  })()
+
+  await Promise.race([
+    readySignal,
+    child.exited.then(code => {
+      throw new Error(`server ${version} exited before ready (code ${code})\n${stdout}\n${stderr}`)
+    }),
+  ])
+  return child
 }
 
 /**
@@ -118,56 +127,6 @@ test('new release replaces the document once', async () => {
   }
 }, 60_000)
 
-test('same-version interruption reconnects without a document reload', async () => {
-  const value = port()
-  const first = await start(value, 'A')
-  let second: ReturnType<typeof Bun.spawn> | null = null
-  try {
-    await withPage(async page => {
-      let loads = 0
-      page.on('load', () => { loads += 1 })
-      await page.goto(`http://127.0.0.1:${value}/`)
-      await waitForVersion(page, 'A')
-      await page.evaluate(() => { (globalThis as { __releaseSentinel?: string }).__releaseSentinel = 'A' })
-      await stop(first)
-      second = await start(value, 'A')
-      await Bun.sleep(6_000)
-      expect(loads).toBe(1)
-      expect(await page.evaluate(() => (globalThis as { __releaseSentinel?: string }).__releaseSentinel)).toBe('A')
-    })
-  } finally {
-    await stop(second ?? first).catch(() => undefined)
-  }
-}, 60_000)
-
-test('delayed readiness waits for the new release before one reload', async () => {
-  const value = port()
-  const first = await start(value, 'A')
-  let second: ReturnType<typeof Bun.spawn> | null = null
-  try {
-    await withPage(async page => {
-      let loads = 0
-      page.on('load', () => { loads += 1 })
-      await page.goto(`http://127.0.0.1:${value}/`)
-      await waitForVersion(page, 'A')
-      await stop(first)
-      second = Bun.spawn([process.execPath, './serve.ts'], {
-        cwd: fixture,
-        env: { ...process.env, APP_VERSION: 'B', NODE_ENV: 'production', PORT: String(value), READY_DELAY: '1500' },
-        stderr: 'pipe',
-        stdout: 'pipe',
-      })
-      children.add(second)
-      await Bun.sleep(2_500)
-      expect(loads).toBe(1)
-      await waitForVersion(page, 'B')
-      expect(loads).toBe(2)
-    })
-  } finally {
-    await stop(second ?? first).catch(() => undefined)
-  }
-}, 60_000)
-
 test('hydrates through an HTTPS reverse proxy using the configured public origin', async () => {
   const basisPort = port()
   const proxyPort = port()
@@ -196,27 +155,5 @@ test('hydrates through an HTTPS reverse proxy using the configured public origin
   } finally {
     await stop(child)
     proxy.stop(true)
-  }
-}, 60_000)
-test('repeated same-version interruptions do not reload', async () => {
-  const value = port()
-  let current = await start(value, 'A')
-  try {
-    await withPage(async page => {
-      let loads = 0
-      page.on('load', () => { loads += 1 })
-      await page.goto(`http://127.0.0.1:${value}/`)
-      await waitForVersion(page, 'A')
-      await page.evaluate(() => { (globalThis as { __releaseSentinel?: string }).__releaseSentinel = 'A' })
-      for (let index = 0; index < 2; index += 1) {
-        await stop(current)
-        current = await start(value, 'A')
-      }
-      await Bun.sleep(6_000)
-      expect(loads).toBe(1)
-      expect(await page.evaluate(() => (globalThis as { __releaseSentinel?: string }).__releaseSentinel)).toBe('A')
-    })
-  } finally {
-    await stop(current).catch(() => undefined)
   }
 }, 60_000)

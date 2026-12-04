@@ -165,6 +165,25 @@ async function auditRow(database: DatabaseContext, id: string): Promise<AuditRow
 }
 
 /**
+ * Move an audit timestamp into the past so the next mutation must advance it.
+ * @param database - Active fixture context.
+ * @param table - Physical table that owns the audit columns.
+ * @param column - Column that identifies the row.
+ * @param value - Row identifier.
+ */
+async function ageAudit(
+  database: DatabaseContext,
+  table: 'Entity' | 'Membership',
+  column: 'id' | 'item.id',
+  value: string,
+): Promise<void> {
+  await database.sql.unsafe(
+    `UPDATE "${table}" SET "lastUpdatedAt" = '2000-01-01T00:00:00Z' WHERE "${column}" = $1`,
+    [value],
+  )
+}
+
+/**
  * Read one relationship edge's audit metadata.
  * @param database - Active fixture context.
  * @param item - Item endpoint id.
@@ -201,7 +220,7 @@ describe('Automatic entity audit metadata', () => {
       })
       expect(initial.lastUpdatedAt).toBe(initial.createdAt)
 
-      await Bun.sleep(5)
+      await ageAudit(database, 'Entity', 'id', created.id)
       await asActor(database, actorB, () => database.edit(
         'Item',
         { field: 'id', operator: '$eq', value: created.id },
@@ -228,7 +247,7 @@ describe('Automatic entity audit metadata', () => {
       })
       const initial = await auditRow(database, created.id)
 
-      await Bun.sleep(5)
+      await ageAudit(database, 'Entity', 'id', created.id)
       await asActor(database, actorB, () => database.edit(
         'DetailedRecord',
         { field: 'id', operator: '$eq', value: created.id },
@@ -250,12 +269,12 @@ describe('Automatic entity audit metadata', () => {
     await withDatabase('audit-bulk', actorA, async database => {
       const unchanged = await database.create('Item', { name: 'Same', title: 'Same' })
       const changed = await database.create('Item', { name: 'Other', title: 'Other' })
+      await ageAudit(database, 'Entity', 'id', changed.id)
       const before = await Promise.all([
         auditRow(database, unchanged.id),
         auditRow(database, changed.id),
       ])
 
-      await Bun.sleep(5)
       expect(await asActor(database, actorB, () => database.edit(
         'Item',
         { field: 'title', operator: '$in', value: ['Same', 'Other'] },
@@ -282,7 +301,6 @@ describe('Automatic entity audit metadata', () => {
       const created = await database.create('Item', { name: 'Upsert', title: 'Upsert' })
       const initial = await auditRow(database, created.id)
 
-      await Bun.sleep(5)
       expect(await asActor(database, actorB, () => database.upsert(
         'Item',
         'title == \'Upsert\'',
@@ -307,7 +325,7 @@ describe('Automatic entity audit metadata', () => {
         WHERE "item.id" = ${item.id}
       `).toEqual([{ createdAt: expect.any(String), role: 'owner' }])
 
-      await Bun.sleep(5)
+      await ageAudit(database, 'Membership', 'item.id', item.id)
       await asActor(database, actorB, () => database.edit(
         'Membership',
         { field: 'item', operator: '$eq', value: item.id },
@@ -322,7 +340,6 @@ describe('Automatic entity audit metadata', () => {
       expect(edited?.lastUpdatedAt > (initial?.lastUpdatedAt ?? '')).toBe(true)
       expect(await auditRow(database, item.id)).toEqual(itemAudit)
 
-      await Bun.sleep(5)
       await asActor(database, actorB, () => database.edit(
         'Membership',
         { field: 'item', operator: '$eq', value: item.id },
@@ -373,7 +390,6 @@ describe('Automatic entity audit metadata', () => {
       const created = await database.create('Item', { name: 'Rollback', title: 'Rollback' })
       const before = await auditRow(database, created.id)
 
-      await Bun.sleep(5)
       const rollback = new Error('rollback audit')
       await database.sql.savepoint(async () => {
         await database.edit('Item', { field: 'id', operator: '$eq', value: created.id }, {
@@ -391,7 +407,6 @@ describe('Automatic entity audit metadata', () => {
   test('enforces the User identity lifecycle inside the transaction', async () => {
     await withDatabase('audit-user-lifecycle', actorA, async database => {
       const item = await database.create('Item', { name: 'Lifecycle', title: 'Lifecycle' })
-      await Bun.sleep(5)
       await asActor(database, actorB, () => database.edit(
         'Item',
         { field: 'id', operator: '$eq', value: item.id },

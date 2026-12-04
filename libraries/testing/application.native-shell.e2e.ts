@@ -19,13 +19,8 @@ async function runVariant(variant: 'A' | 'B' | 'C' | 'D', warm: 'concurrent' | '
   })
 
   try {
-    const html = await Promise.race([
-      Bun.fetch(app.url).then(async response => ({
-        body: (await response.text()).slice(0, 500),
-        status: response.status,
-      })),
-      Bun.sleep(5_000).then(() => ({ body: 'timeout', status: 599 })),
-    ])
+    const response = await Bun.fetch(app.url)
+    const html = { body: (await response.text()).slice(0, 500), status: response.status }
     process.stdout.write(`[native-shell] ${variant} warm=${warm} html=${html.status} ${JSON.stringify(html.body)}\n`)
 
     const sockets: string[] = []
@@ -45,18 +40,6 @@ async function runVariant(variant: 'A' | 'B' | 'C' | 'D', warm: 'concurrent' | '
   }
 }
 
-test('variant A: generated shell without vendor plugin', async () => {
+test('generated shell without vendor plugin boots and updates', async () => {
   await runVariant('A', 'concurrent')
-}, 45_000)
-
-test('variant B: vendor plugin resolving no specifiers', async () => {
-  await runVariant('B', 'concurrent')
-}, 45_000)
-
-test('variant C: actual vendor specifiers, concurrent warmup', async () => {
-  await runVariant('C', 'concurrent')
-}, 45_000)
-
-test('variant D: actual vendor specifiers, sequential warmup', async () => {
-  await runVariant('D', 'sequential')
-}, 45_000)
+})

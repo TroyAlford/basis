@@ -39,7 +39,7 @@ describe('Basis change-impact policy', () => {
       expect(result.suites.e2e.needed).toBe(false)
       expect(result.suites.lifecycle.needed).toBe(false)
     }
-  }, 30_000)
+  })
 
   test('destructive recovery files select the recovery lane', () => {
     for (const path of [
@@ -54,7 +54,7 @@ describe('Basis change-impact policy', () => {
       expect(result.suites.database.needed).toBe(false)
       expect(result.suites.e2e.needed).toBe(false)
     }
-  }, 30_000)
+  })
 
   test('fast fixture and recovery proofs select the lifecycle lane', () => {
     for (const path of [
@@ -65,7 +65,7 @@ describe('Basis change-impact policy', () => {
       expect(result.suites.lifecycle.needed).toBe(true)
       expect(result.suites.recovery.needed).toBe(false)
     }
-  }, 30_000)
+  })
 
   test('unit and screenshot files select the unit lane', () => {
     for (const path of [
@@ -76,7 +76,7 @@ describe('Basis change-impact policy', () => {
       const result = decision(path)
       expect(result.suites.unit.needed).toBe(true)
     }
-  }, 30_000)
+  })
 
   test('browser journeys select the e2e lane', () => {
     const result = decision('libraries/react/components/Table/Table.e2e.ts')

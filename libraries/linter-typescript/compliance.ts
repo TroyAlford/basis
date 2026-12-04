@@ -55,6 +55,15 @@ export const createComplianceConfig = (): Linter.Config[] => ([
     },
   },
   {
+    files: ['**/*.{e2e,screenshot,spec,test}.{js,jsx,ts,tsx}'],
+    plugins: {
+      ...plugins,
+    },
+    rules: {
+      '@basis/no-test-sleep': 'error',
+    },
+  },
+  {
     files: TEST_FILES,
     plugins: {
       ...plugins,
@@ -69,7 +78,9 @@ export const createComplianceConfig = (): Linter.Config[] => ([
       '@basis/no-custom-test-temp-root': 'error',
       '@basis/no-direct-application-navigation': 'error',
       '@basis/no-direct-browser-lifecycle': 'error',
+      '@basis/no-long-test-timeout': 'error',
       '@basis/no-test-database-isolation-framework': 'error',
+      '@basis/no-test-timeout': 'warn',
     },
   },
 ]) as unknown as Linter.Config[]

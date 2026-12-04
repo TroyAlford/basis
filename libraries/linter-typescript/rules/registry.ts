@@ -20,7 +20,10 @@ import { noDirectTestingInternals } from './noDirectTestingInternals'
 import { noExtraneousDependencies } from './noExtraneousDependencies'
 import { noJsxLineBreaks } from './noJsxLineBreaks'
 import { noJsxSpaceInjection } from './noJsxSpaceInjection'
+import { noLongTestTimeout } from './noLongTestTimeout'
 import { noTestDatabaseIsolationFramework } from './noTestDatabaseIsolationFramework'
+import { noTestSleep } from './noTestSleep'
+import { noTestTimeout } from './noTestTimeout'
 import { sortInterface } from './sortInterface'
 import { sortJsxProps } from './sortJsxProps'
 import { sortKeys } from './sortKeys'
@@ -52,9 +55,12 @@ export default {
     'no-extraneous-dependencies': noExtraneousDependencies,
     'no-jsx-line-breaks': noJsxLineBreaks,
     'no-jsx-space-injection': noJsxSpaceInjection,
+    'no-long-test-timeout': noLongTestTimeout,
     'no-mixed-type-imports': noMixedTypeImports,
     'no-object-padding': noObjectPadding,
     'no-test-database-isolation-framework': noTestDatabaseIsolationFramework,
+    'no-test-sleep': noTestSleep,
+    'no-test-timeout': noTestTimeout,
     'sort-interface': sortInterface,
     'sort-jsx-props': sortJsxProps,
     'sort-keys': sortKeys,

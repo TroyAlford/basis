@@ -1,0 +1,73 @@
+import { describe, expect, test } from 'bun:test'
+import { lintRule } from './complianceTestUtils'
+
+const lint = (code: string) => lintRule('noTestTimeout', code, 'fixture.test.ts')
+
+const expectsReport = (code: string): void => {
+  const messages = lint(code)
+  expect(messages).toHaveLength(1)
+  expect(messages[0]?.messageId).toBe('noTestTimeout')
+  expect(messages[0]?.message).toContain('Test timeout override')
+}
+
+const expectsNoReport = (code: string): void => {
+  expect(lint(code)).toHaveLength(0)
+}
+
+describe('noTestTimeout', () => {
+  test('reports a short numeric test timeout', () => {
+    expectsReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, 1_000)')
+  })
+
+  test('reports a long numeric test timeout', () => {
+    expectsReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, 30_000)')
+  })
+
+  test('reports a shared timeout constant', () => {
+    expectsReport([
+      'import { test } from \'bun:test\'',
+      'const TIMEOUT = 150_000',
+      'test(\'slow\', () => {}, TIMEOUT)',
+    ].join('\n'))
+  })
+
+  test('reports a test options object timeout', () => {
+    expectsReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, { timeout: 1_000 })')
+  })
+
+  test('reports a selected test timeout', () => {
+    expectsReport('import { test } from \'bun:test\'\ntest.each([1]) (\'slow\', () => {}, TIMEOUT)')
+  })
+
+  test('reports a test hook timeout', () => {
+    expectsReport('import { beforeAll } from \'bun:test\'\nbeforeAll(() => {}, 1_000)')
+  })
+
+  test('reports setDefaultTimeout', () => {
+    expectsReport('import { setDefaultTimeout } from \'bun:test\'\nsetDefaultTimeout(1_000)')
+  })
+
+  test('reports the second expect argument', () => {
+    expectsReport('import { expect } from \'bun:test\'\nexpect(true, 1_000)')
+  })
+
+  test('reports a global test timeout', () => {
+    expectsReport('test(\'slow\', () => {}, 1_000)')
+  })
+
+  test('allows a test without a timeout', () => {
+    expectsNoReport('import { test } from \'bun:test\'\ntest(\'fast\', () => {})')
+  })
+
+  test('allows test options without a timeout', () => {
+    expectsNoReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, { retry: 2 })')
+  })
+
+  test('allows an unrelated timeout option', () => {
+    expectsNoReport('await page.waitForFunction(() => true, undefined, { timeout: 30_000 })')
+  })
+
+  test('allows a local helper named test', () => {
+    expectsNoReport('const test = () => {}\ntest(\'slow\', () => {}, 30_000)')
+  })
+})

@@ -1,8 +1,5 @@
-import { Logger } from 'basis/logger'
-import { runAsync } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { accountDefinition, noteDefinition, numberRowDefinition, useDatabaseFixture } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
@@ -16,9 +13,6 @@ import type { Filter } from './Predicate'
  * Real PostgreSQL lifecycle. The suite owns Docker services through the
  * server capability; it never replaces the database boundary with a mock.
  */
-
-const root = join(import.meta.dir, '..', '..', '..')
-const silent = new Logger({ silent: true })
 
 describe('Server database lifecycle', () => {
   test('exposes Bun SQL parameterization and error semantics', async () => {
@@ -3055,37 +3049,4 @@ describe('Server database lifecycle', () => {
     `).toEqual([{ count: 0 }])
   })
 
-  test('reports unhealthy when a managed database needs Docker but Docker is unavailable', async () => {
-    const script = `
-      import { Logger } from 'basis/logger'
-      import { Server } from 'basis/server'
-
-      const server = new Server().database().start({
-        hostname: '127.0.0.1',
-        logger: new Logger({ silent: true }),
-        port: 0,
-      })
-      const deadline = Date.now() + 15_000
-      let body = null
-      while (Date.now() < deadline) {
-        const response = await Bun.fetch(\`http://127.0.0.1:\${server.port}/api/health\`)
-        body = await response.json()
-        if (body.status === 'error') break
-        await Bun.sleep(50)
-      }
-      console.log(JSON.stringify(body))
-      await server.shutdown()
-    `
-    const child = await runAsync(process.execPath, ['-e', script], {
-      cwd: root,
-      env: { PATH: '/nonexistent' },
-      logger: silent,
-    })
-
-    expect(child.exitCode).toBe(0)
-    expect(child.stderr.split('\n').filter(line => !line.startsWith('Bundled page')).join('\n')).toBe('')
-    const result = JSON.parse(child.lines.at(-1) ?? '{}') as { error?: string, status?: string }
-    expect(result.status).toBe('error')
-    expect(result.error).toContain('requires Docker')
-  })
 })

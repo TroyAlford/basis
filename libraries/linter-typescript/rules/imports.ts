@@ -30,11 +30,21 @@ interface NodeLike {
 
 /** Globals that participate in compliance policies. */
 const TRACKED_GLOBALS: ReadonlySet<string> = new Set([
+  'afterAll',
+  'afterEach',
+  'beforeAll',
+  'beforeEach',
   'Bun',
   'Deno',
+  'expect',
   'globalThis',
+  'it',
   'process',
   'require',
+  'setDefaultTimeout',
+  'setInterval',
+  'setTimeout',
+  'test',
 ])
 
 // Whether a value is a non-null object.
@@ -263,7 +273,18 @@ export const resolveReference = (
     if (typeof name !== 'string') return null
     const scope = context.sourceCode.getScope(expression as unknown as ESTree.Node)
     const variable = findVariable(scope, name)
-    if (variable) return resolveVariable(context, variable, seen)
+    if (variable) {
+      const resolved = resolveVariable(context, variable, seen)
+      if (resolved) return resolved
+      /*
+       * The parser exposes ambient globals as variables with no definitions.
+       * They still name the platform global, not a local shadow.
+       */
+      if (variable.defs.length === 0 && TRACKED_GLOBALS.has(name)) {
+        return { origin: { kind: 'global', name }, path: [] }
+      }
+      return null
+    }
     return TRACKED_GLOBALS.has(name) ? { origin: { kind: 'global', name }, path: [] } : null
   }
 

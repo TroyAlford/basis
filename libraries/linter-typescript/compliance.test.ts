@@ -151,6 +151,44 @@ describe('createComplianceConfig', () => {
     expect(messagesFor(code, 'src/example.test.ts')).toEqual([])
   })
 
+  test('rejects sleeping tests', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'test(\'slow\', async () => { await Bun.sleep(100) })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noTestSleep'])
+  })
+
+  test('allows fixture delays outside test files', () => {
+    expect(messagesFor('setTimeout(() => channel.send(\'pong\'), 2_500)', 'testing/server/serve.ts'))
+      .toEqual([])
+  })
+
+  test('requires numeric test timeouts within the limit', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'test(\'slow\', () => {}, 30_000)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('rejects a shared test timeout constant', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'const TIMEOUT = 150_000',
+      'test(\'slow\', () => {}, TIMEOUT)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('allows a test timeout at the limit', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'test(\'slow\', () => {}, 5_000)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual([])
+  })
+
   test('reports both process and server rules for a manual server launcher', () => {
     const code = 'Bun.spawn([\'bun\', \'./server.ts\'])'
     expect(messagesFor(code, 'test/server.test.ts')).toEqual([
