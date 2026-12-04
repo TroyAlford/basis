@@ -102,7 +102,7 @@ async function credentials(id: string): Promise<CredentialInspection> {
 
 test('supports independent installs, durable restart, and same-install reconnection', async () => {
   const service = `basis-e2e-${randomUUID()}`
-  const installA = tempDirectory('basis-checkout-a-')
+  const installA = tempDirectory('basis-checkout-a,comma-')
   const installB = tempDirectory('basis-checkout-b-')
   const assetsA1 = tempDirectory('basis-assets-a1-')
   const assetsA2 = tempDirectory('basis-assets-a2-')
@@ -241,7 +241,7 @@ test('rejects a credential source missing from the Docker daemon view', async ()
       service.volumeName,
       service.image,
       missing,
-    )).rejects.toThrow(/bind source path does not exist|invalid mount config/i)
+    )).rejects.toThrow(/bind source path does not exist/u)
     expect(await service.containerState()).toBe('missing')
   } finally {
     process.chdir(previous)
