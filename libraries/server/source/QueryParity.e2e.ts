@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
+import { Action, Graph, Security } from './Graph'
 import { Operator } from './Operator'
 import type { Filter } from './Predicate'
 
@@ -1087,6 +1089,196 @@ describe('Query parity gate', () => {
         expect(containsSource.map(row => row.id)).toEqual([...actorCase.expected])
       }
     }, { entities: definitions, owner: true })
+  })
+
+  test('keeps a filtered reference alias in scope for projection and flat collections', async () => {
+    await withDatabase('reference-alias-scope', null, async database => {
+      await seed(database)
+      interface Row {
+        readonly id: string,
+        readonly manager?: { readonly entity: string, readonly id: string, readonly name: string },
+        readonly permissions?: string,
+        readonly pets: {
+          readonly $matched: number,
+          readonly $total: number,
+          readonly items: readonly {
+            readonly entity: string,
+            readonly id: string,
+            readonly name: string,
+          }[],
+        },
+      }
+      const options = {
+        fields: ['id', 'manager', 'pets{$limit:null}'],
+        limit: null,
+        orderBy: 'id' as const,
+      }
+      const source = await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...options,
+        where: "manager.title = 'Ada'",
+      })
+      const structured = await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...options,
+        where: { field: 'manager.title', operator: Operator.Comparison.Equal, value: 'Ada' },
+      })
+      expect(structured).toEqual(source)
+      expect(source.map(row => row.id)).toEqual([grace, linus])
+      expect(source[0]?.manager).toEqual({ entity: 'SystemUser', id: ada, name: 'Ada' })
+      expect(source[0]?.pets).toEqual({
+        $matched: 1,
+        $total: 1,
+        items: [{ entity: 'Pet', id: petThree, name: 'Pet Three' }],
+      })
+      expect(source[1]?.manager).toEqual({ entity: 'SystemUser', id: ada, name: 'Ada' })
+      expect(source[1]?.pets).toEqual({ $matched: 0, $total: 0, items: [] })
+      expect(await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...options,
+        where: "manager.title = 'Grace'",
+      })).toEqual([])
+
+      const descendantOptions = {
+        fields: ['id', 'permissions', 'pets{$limit:null}'],
+        limit: null,
+        orderBy: 'id' as const,
+      }
+      const descendantSource = await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...descendantOptions,
+        where: "permissions = 'admin'",
+      })
+      const descendantStructured = await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...descendantOptions,
+        where: {
+          field: 'permissions',
+          operator: Operator.Comparison.Equal,
+          value: 'admin',
+        },
+      })
+      expect(descendantStructured).toEqual(descendantSource)
+      expect(descendantSource).toEqual([{
+        id: ada,
+        permissions: 'admin',
+        pets: {
+          $matched: 2,
+          $total: 2,
+          items: [
+            { entity: 'Pet', id: petOne, name: 'Pet One' },
+            { entity: 'Pet', id: petTwo, name: 'Pet Two' },
+          ],
+        },
+      }])
+    }, { entities: definitions, owner: true })
+  })
+
+  test.serial('retains the projected reference scope under restricted-actor RLS', async () => {
+    const actor = randomUUID()
+    const manager = randomUUID()
+    const hidden = randomUUID()
+    const root = randomUUID()
+    const hiddenRoot = randomUUID()
+    const pet = randomUUID()
+    const graph = new Graph({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'title', type: 'String' },
+            { field: 'visible', type: 'Boolean' },
+            { field: 'manager', target: 'Person', type: 'Entity' },
+            {
+              cardinality: 'Many',
+              field: 'pets',
+              inverse: 'owner',
+              target: 'Pet',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Person',
+          security: { [Action.Read]: { where: '$me != null $and visible = true' } },
+        },
+        {
+          extends: 'Person',
+          fields: [{ field: 'permissions', type: 'String' }],
+          name: 'SystemUser',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'age', type: 'Number' },
+            { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
+          ],
+          name: 'Pet',
+          security: { [Action.Read]: Security.Public },
+        },
+      ],
+    })
+    await withDatabase('restricted-reference-alias-scope', actor, async database => {
+      interface Row {
+        readonly id: string,
+        readonly manager: { readonly entity: string, readonly id: string, readonly name: string },
+        readonly pets: {
+          readonly $matched: number,
+          readonly $total: number,
+          readonly items: readonly {
+            readonly entity: string,
+            readonly id: string,
+            readonly name: string,
+          }[],
+        },
+      }
+      const rows = await database.query<Row>('Person', {
+        fields: ['id', 'manager', 'pets{$limit:null}'],
+        limit: null,
+        orderBy: 'id',
+        where: "manager.title = 'Manager'",
+      })
+      expect(rows).toEqual([{
+        id: root,
+        manager: { entity: 'SystemUser', id: manager, name: 'Manager' },
+        pets: {
+          $matched: 1,
+          $total: 1,
+          items: [{ entity: 'Pet', id: pet, name: 'Visible Pet' }],
+        },
+      }])
+      expect(await database.query<Row>('Person', {
+        fields: ['id', 'manager', 'pets{$limit:null}'],
+        limit: null,
+        where: "manager.title = 'Hidden'",
+      })).toEqual([])
+    }, {
+      graph,
+      setup: async owner => {
+        await owner.sql`
+          INSERT INTO "Entity" ("id", "name", "entity")
+          VALUES
+            (${manager}, 'Manager', 'SystemUser'),
+            (${hidden}, 'Hidden', 'SystemUser'),
+            (${root}, 'Root', 'SystemUser'),
+            (${hiddenRoot}, 'Hidden Root', 'SystemUser'),
+            (${pet}, 'Visible Pet', 'Pet')
+        `
+        await owner.sql`
+          INSERT INTO "Person" ("id", "title", "visible", "manager.id")
+          VALUES
+            (${manager}, 'Manager', TRUE, ${null}),
+            (${hidden}, 'Hidden', FALSE, ${null}),
+            (${root}, 'Root', TRUE, ${manager}),
+            (${hiddenRoot}, 'Hidden Root', TRUE, ${hidden})
+        `
+        await owner.sql`
+          INSERT INTO "SystemUser" ("id", "permissions")
+          VALUES
+            (${manager}, 'admin'),
+            (${hidden}, 'admin'),
+            (${root}, 'admin'),
+            (${hiddenRoot}, 'admin')
+        `
+        await owner.sql`
+          INSERT INTO "Pet" ("id", "age", "owner.id")
+          VALUES (${pet}, 1, ${root})
+        `
+      },
+    })
   })
 
   test('enforces descendant field and collection eligibility against PostgreSQL', async () => {
