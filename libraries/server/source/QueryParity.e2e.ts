@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { LifecycleDatabase } from '../testing/DatabaseLifecycle'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
+import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Operator } from './Operator'
@@ -287,7 +287,7 @@ const toyTwo = '00000000-0000-4000-8000-000000000032'
  * Seed the parity fixture.
  * @param database - Isolated PostgreSQL database.
  */
-async function seed(database: LifecycleDatabase): Promise<void> {
+async function seed(database: DatabaseContext): Promise<void> {
   await database.use(definitions)
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
@@ -391,7 +391,7 @@ async function seed(database: LifecycleDatabase): Promise<void> {
  * @param model - Entity definitions to install.
  */
 async function seedEligibility(
-  database: LifecycleDatabase,
+  database: DatabaseContext,
   model = eligibilityDefinitions,
 ): Promise<void> {
   await database.use(model)
@@ -528,7 +528,7 @@ async function seedEligibility(
  * @returns Matching row identities.
  */
 async function executeAsActor(
-  database: LifecycleDatabase,
+  database: DatabaseContext,
   actor: string | null,
   entity: string,
   where: Filter | Readonly<Record<string, unknown>> | string,
@@ -552,7 +552,7 @@ async function executeAsActor(
  * @returns Both result arrays.
  */
 async function execute(
-  database: LifecycleDatabase,
+  database: DatabaseContext,
   queryCase: ParityCase,
 ): Promise<{ source: { id: string }[], structured: { id: string }[] }> {
   const options = queryCase.options ?? {}
@@ -1000,7 +1000,7 @@ const cases: readonly ParityCase[] = [
 
 describe('Query parity gate', () => {
   test('matches source and structured filters against real PostgreSQL', async () => {
-    await withLifecycleDatabase('query-parity', async database => {
+    await withDatabase('query-parity', null, async database => {
       await seed(database)
       for (const queryCase of cases) {
         const result = await execute(database, queryCase)
@@ -1092,11 +1092,11 @@ describe('Query parity gate', () => {
         expect(inverseSource.map(row => row.id)).toEqual([...actorCase.expected])
         expect(containsSource.map(row => row.id)).toEqual([...actorCase.expected])
       }
-    })
+    }, { owner: true })
   })
 
   test('enforces descendant field and collection eligibility against PostgreSQL', async () => {
-    await withLifecycleDatabase('polymorphic-eligibility', async database => {
+    await withDatabase('polymorphic-eligibility', null, async database => {
       await seedEligibility(database)
       const ids = async (entity: string, where: string): Promise<string[]> => (
         (await queryEntity<{ id: string }>(database.sql, eligibilityDefinitions, entity, {
@@ -1380,11 +1380,11 @@ describe('Query parity gate', () => {
         fields: ['id'],
         where: 'missing = 1',
       })).rejects.toThrow()
-    })
+    }, { owner: true })
   })
 
   test('preserves relationship member eligibility in filtered counts', async () => {
-    await withLifecycleDatabase('filtered-membership-eligibility', async database => {
+    await withDatabase('filtered-membership-eligibility', null, async database => {
       await seed(database)
       const client = '00000000-0000-4000-8000-000000000501'
       const campaign = '00000000-0000-4000-8000-000000000502'
@@ -1472,11 +1472,11 @@ describe('Query parity gate', () => {
         fields: ['id'],
         where: roleStructured,
       }).sql))
-    })
+    }, { owner: true })
   })
 
   test('scopes count caches to physical parent occurrences', async () => {
-    await withLifecycleDatabase('count-parent-scope', async database => {
+    await withDatabase('count-parent-scope', null, async database => {
       const selfDefinitions = EntityDefinitions.load(JSON.stringify({
         entities: [{
           fields: [
@@ -1531,11 +1531,11 @@ describe('Query parity gate', () => {
         ],
         operator: Operator.Logical.And,
       })).toEqual([])
-    })
+    }, { owner: true })
   })
 
   test('preserves eligibility results when sibling declarations are reversed', async () => {
-    await withLifecycleDatabase('polymorphic-eligibility-reversed', async database => {
+    await withDatabase('polymorphic-eligibility-reversed', null, async database => {
       await seedEligibility(database, eligibilityDefinitionsReversed)
       const ids = async (where: string): Promise<string[]> => (
         (await queryEntity<{ id: string }>(database.sql, eligibilityDefinitionsReversed, 'A', {
@@ -1549,6 +1549,6 @@ describe('Query parity gate', () => {
       expect(await ids("items $contains (title = 'match')"))
         .toEqual([eligibilityB1, eligibilityC1])
       expect(await ids('items.$total = 0')).toEqual([eligibilityB3, eligibilityC3])
-    })
+    }, { owner: true })
   })
 })

@@ -58,10 +58,10 @@ describe('noCustomDatabaseFixture', () => {
     ].join('\n'))).toHaveLength(0)
   })
 
-  test('allows the internal Basis lifecycle helper', () => {
+  test('allows the internal Basis database fixture', () => {
     expect(lint([
-      'import { withLifecycleDatabase } from \'../testing/DatabaseLifecycle\'',
-      'await withLifecycleDatabase(\'test\', () => undefined)',
+      'import { withDatabase } from \'../testing/DatabaseFixture\'',
+      'await withDatabase(\'test\', null, () => undefined, { owner: true })',
     ].join('\n'))).toHaveLength(0)
   })
 

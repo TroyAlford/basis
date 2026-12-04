@@ -8,7 +8,6 @@ describe('basis/testing public database surface', () => {
       'useDatabaseFixture',
       'withCommittedDatabase',
       'withDurableDatabase',
-      'withLifecycleDatabase',
     ]) {
       expect(name in testing).toBe(false)
     }

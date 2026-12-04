@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { useDatabaseFixture } from '../testing/DatabaseFixture'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
+import { useDatabaseFixture, withDatabase } from '../testing/DatabaseFixture'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 import { DDL } from './Schema'
@@ -32,7 +31,7 @@ function migrationVersion(label: string): string {
 describe('Reviewed schema evolution', () => {
   test('applies a reviewed artifact, records it once, verifies readiness, and rejects drift', async () => {
     const desired = model('Note')
-    await withLifecycleDatabase('migration-apply', async database => {
+    await withDatabase('migration-apply', null, async database => {
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired })
       const attemptVersion = migrationVersion('001-note')
@@ -89,7 +88,7 @@ describe('Reviewed schema evolution', () => {
       const drifted = await DDL.readiness(database.sql, artifact)
       expect(drifted.ready).toBe(false)
       expect(drifted.discrepancies.length).toBeGreaterThan(0)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('requires an explicit approved resolution for a rename ambiguity', async () => {
@@ -99,7 +98,7 @@ describe('Reviewed schema evolution', () => {
     const desired = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'NewNote' }],
     }))
-    await withLifecycleDatabase('migration-rename', async database => {
+    await withDatabase('migration-rename', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const first = DDL.review(DDL.plan({ actual: empty, desired: previous }), {
         schema: database.schema,
@@ -127,13 +126,13 @@ describe('Reviewed schema evolution', () => {
       })
       expect(artifact.operations.some(operation => operation.id === 'rename:OldNote -> NewNote'))
         .toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('applies an additive transition from a reviewed previous artifact', async () => {
     const previous = model('Note')
     const desired = model('Note', 'Tag')
-    await withLifecycleDatabase('migration-additive', async database => {
+    await withDatabase('migration-additive', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const first = DDL.review(DDL.plan({ actual: empty, desired: previous }), {
         schema: database.schema,
@@ -153,11 +152,11 @@ describe('Reviewed schema evolution', () => {
       const second = DDL.review(plan, { schema: database.schema, version: migrationVersion('002-tag') })
       await DDL.apply(database.sql, second)
       expect((await DDL.readiness(database.sql, second)).ready).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('applies and verifies a Graph security schema', async () => {
-    await withLifecycleDatabase('migration-graph', async database => {
+    await withDatabase('migration-graph', null, async database => {
       const appRole = `basis_graph_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const graph = new Graph({
@@ -184,12 +183,12 @@ describe('Reviewed schema evolution', () => {
       const readiness = await DDL.readiness(database.sql, artifact)
       expect(readiness.ready).toBe(true)
       expect(readiness.discrepancies).toEqual([])
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('refreshes substrate identity denials through a reviewed upgrade', async () => {
     const appRole = `basis_identity_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    await withLifecycleDatabase('migration-identity-upgrade', async database => {
+    await withDatabase('migration-identity-upgrade', null, async database => {
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const firstGraph = new Graph({
         entities: [{ fields: [{ field: 'email', type: 'String' }], name: 'User' }],
@@ -304,7 +303,7 @@ describe('Reviewed schema evolution', () => {
           basis.resolve_identity(${database.schema}, ${user}) AS "id",
           basis.has_role(${database.schema}, ${ADMIN_ROLE_ID}) AS "role"
       `).toEqual([{ id: null, role: false }])
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('applies and verifies an MTI transition', async () => {
@@ -314,7 +313,7 @@ describe('Reviewed schema evolution', () => {
         { extends: 'Profile', fields: [], name: 'Employee' },
       ],
     }))
-    await withLifecycleDatabase('migration-mti', async database => {
+    await withDatabase('migration-mti', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const artifact = DDL.review(DDL.plan({ actual: empty, desired }), {
         schema: database.schema,
@@ -322,7 +321,7 @@ describe('Reviewed schema evolution', () => {
       })
       await DDL.apply(database.sql, artifact)
       expect((await DDL.readiness(database.sql, artifact)).ready).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('requires an explicit approved SQL resolution for a data operation', async () => {
@@ -332,7 +331,7 @@ describe('Reviewed schema evolution', () => {
     const desired = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'amount', type: 'Number' }], name: 'Note' }],
     }))
-    await withLifecycleDatabase('migration-data', async database => {
+    await withDatabase('migration-data', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const first = DDL.review(DDL.plan({ actual: empty, desired: previous }), {
         schema: database.schema,
@@ -365,12 +364,12 @@ describe('Reviewed schema evolution', () => {
       })
       await DDL.apply(database.sql, artifact)
       expect((await DDL.readiness(database.sql, artifact)).ready).toBe(true)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('rolls back an interrupted migration before writing the ledger', async () => {
     const desired = model('Note')
-    await withLifecycleDatabase('migration-interrupted', async database => {
+    await withDatabase('migration-interrupted', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual: empty, desired })
       const failing = plan.operations.find(operation => (
@@ -404,7 +403,7 @@ describe('Reviewed schema evolution', () => {
         SELECT TO_REGCLASS(${`"${database.schema}"."Note"`}) IS NOT NULL AS present
       `
       expect(table?.present).toBe(false)
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 
   test('applies a CONCURRENTLY operation through a reserved pooled session', async () => {
@@ -483,7 +482,7 @@ describe('Reviewed schema evolution', () => {
 
   test('rejects application when the live source drifted from the approved plan', async () => {
     const desired = model('Note')
-    await withLifecycleDatabase('migration-drift', async database => {
+    await withDatabase('migration-drift', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const artifact = DDL.review(DDL.plan({ actual: empty, desired }), {
         schema: database.schema,
@@ -491,6 +490,6 @@ describe('Reviewed schema evolution', () => {
       })
       await database.sql.unsafe('CREATE TABLE "Unapproved" ("id" text PRIMARY KEY)').simple()
       await expect(DDL.apply(database.sql, artifact)).rejects.toThrow('drifted')
-    }, { fresh: true })
+    }, { fresh: true, owner: true })
   })
 })

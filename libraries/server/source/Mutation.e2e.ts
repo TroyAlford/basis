@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { withDatabase } from '../testing/DatabaseFixture'
-import { withLifecycleDatabase } from '../testing/DatabaseLifecycle'
 import { installSchema } from '../testing/Schema'
 import { EntityDefinitions } from './EntityDefinitions'
 import { MutationError } from './Mutation'
@@ -58,7 +57,7 @@ async function mutationFailure(work: () => Promise<unknown>): Promise<MutationEr
 
 describe('Graph mutations', () => {
   test('creates one object, finite batches, MTI chains, arrays, and JSON', async () => {
-    await withLifecycleDatabase('mutation-create', async database => {
+    await withDatabase('mutation-create', null, async database => {
 
       const user = await database.create('User', {
         email: 'ada@example.com',
@@ -118,11 +117,11 @@ describe('Graph mutations', () => {
         { payload: { kind: 'note' }, score: 5, tags: ['one', 'two'], title: 'First' },
         { payload: null, score: 0, tags: null, title: 'Second' },
       ])
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('returns hydrated records for single mutations and counts only for sets', async () => {
-    await withLifecycleDatabase('mutation-records', async database => {
+    await withDatabase('mutation-records', null, async database => {
 
       const user = await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const userRecord = user as { id: string }
@@ -206,7 +205,7 @@ describe('Graph mutations', () => {
         edited: 1,
         record: { id: upsertCreate.record.id, score: 7, title: 'Upsert' },
       })
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('hydrates full records beyond the public projection path budget', async () => {
@@ -223,7 +222,7 @@ describe('Graph mutations', () => {
         },
       ],
     }))
-    await withLifecycleDatabase('mutation-wide-record', async database => {
+    await withDatabase('mutation-wide-record', null, async database => {
 
       const created = await database.create('WideThing', { name: 'Wide' })
       const createdRecord = created as unknown as { readonly field69: unknown, readonly id: string }
@@ -257,11 +256,11 @@ describe('Graph mutations', () => {
       expect(upsertEdited).toMatchObject({
         record: { field1: 'upserted', id: upsertCreated.record.id },
       })
-    }, { entities: wide })
+    }, { entities: wide, owner: true })
   })
 
   test('validates payloads and rolls an entire batch back on a database constraint', async () => {
-    await withLifecycleDatabase('mutation-create-rollback', async database => {
+    await withDatabase('mutation-create-rollback', null, async database => {
 
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -293,11 +292,11 @@ describe('Graph mutations', () => {
       expect((duplicate as MutationError).code).toBe('constraint')
       expect(await database.query('Article', { fields: ['title'], orderBy: 'title' }))
         .toEqual([{ title: 'Duplicate' }])
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('edits zero-to-many frozen sets with string and structured filters', async () => {
-    await withLifecycleDatabase('mutation-edit', async database => {
+    await withDatabase('mutation-edit', null, async database => {
 
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -362,11 +361,11 @@ describe('Graph mutations', () => {
       expect(nulls.path).toBe('/changes/title')
       expect(await database.edit('Article', 'title == \'Keep\'', { payload: null }))
         .toMatchObject({ edited: 1, record: { payload: null, title: 'Keep' } })
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('deletes filtered sets and preserves references and inheritance integrity', async () => {
-    await withLifecycleDatabase('mutation-delete', async database => {
+    await withDatabase('mutation-delete', null, async database => {
 
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -387,11 +386,11 @@ describe('Graph mutations', () => {
       expect(await database.delete('Comment', 'body == \'First\'')).toEqual({ deleted: 1 })
       expect(await database.delete('Article', 'title == \'A\'')).toEqual({ deleted: 1 })
       expect(await database.delete('Article', 'title == \'A\'')).toEqual({ deleted: 0 })
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('upserts with zero, one, and ambiguous authorized matches', async () => {
-    await withLifecycleDatabase('mutation-upsert', async database => {
+    await withDatabase('mutation-upsert', null, async database => {
 
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -432,11 +431,11 @@ describe('Graph mutations', () => {
         { score: 9, title: 'One' },
         { score: 0, title: 'Two' },
       ])
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('requires upsert create values to satisfy the selector and repeat stably', async () => {
-    await withLifecycleDatabase('mutation-upsert-selector', async database => {
+    await withDatabase('mutation-upsert-selector', null, async database => {
 
       await database.create('User', { email: 'ada@example.com', name: 'Ada' })
       const [ada] = await database.query<{ id: string }>('User', { fields: ['id'] })
@@ -474,7 +473,7 @@ describe('Graph mutations', () => {
       })
       expect(await database.query('Article', { fields: ['score', 'title'] }))
         .toEqual([{ score: 8, title: 'Toby' }])
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 
   test('serializes concurrent upserts for the same filter', async () => {
@@ -558,7 +557,7 @@ describe('Graph mutations', () => {
   })
 
   test('queries canonical entities through the transaction client', async () => {
-    await withLifecycleDatabase('mutation-transaction-query', async database => {
+    await withDatabase('mutation-transaction-query', null, async database => {
 
       await database.tx(async sql => {
         const user = await sql.create('User', {
@@ -580,6 +579,6 @@ describe('Graph mutations', () => {
           orderBy: 'title',
         })).toEqual([{ title: 'First' }, { title: 'Second' }])
       })
-    }, { entities: definitions })
+    }, { entities: definitions, owner: true })
   })
 })
