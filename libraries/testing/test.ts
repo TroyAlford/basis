@@ -43,7 +43,7 @@ interface TestContext {
 type TestBody = () => unknown
 
 /** A test registration function. */
-type TestRegistration = (label: string, body: TestBody, options?: TestOptions) => void
+type TestRegistration = (label: string, body: TestBody, options?: number | TestOptions) => void
 
 /** A describe body. */
 type DescribeBody = () => unknown
@@ -53,7 +53,7 @@ type DescribeRegistration = (label: string, body: DescribeBody) => void
 
 const files = new Map<string, FileState>()
 const storage = new AsyncLocalStorage<TestContext>()
-const describeStack: string[] = []
+let describeStack: string[] = []
 
 /**
  * Resolve or create the state owned by one test file.
@@ -127,12 +127,16 @@ function registerDescribe(
       stateFor(file).pending.add(Symbol())
     }
 
+    const names = [...describeStack, label]
+
     registration(label, () => {
-      describeStack.push(label)
+      const previous = describeStack
+      describeStack = names
+
       try {
         return body()
       } finally {
-        describeStack.pop()
+        describeStack = previous
       }
     })
   }

@@ -107,8 +107,10 @@ ${preamble()}
 import { captureFromHelper } from './helpers'
 
 describe('Editor', () => {
-  test('renders the selected state', async () => {
-    await matchScreenshot(TARGET)
+  describe('Selection', () => {
+    test('renders the selected state', async () => {
+      await matchScreenshot(TARGET)
+    })
   })
 })
 
@@ -424,7 +426,8 @@ describe('custom test lanes', () => {
       const result = await run(directory, [`./${lane.name}`])
 
       expect(result.code).toBe(0)
-      expect(hasBaseline(directory, lane.name, 'editor-renders-the-selected-state-1')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'editor-selection-renders-the-selected-state-1'))
+        .toBe(true)
       expect(hasBaseline(directory, lane.name, 'repeats-captures-1')).toBe(true)
       expect(hasBaseline(directory, lane.name, 'repeats-captures-2')).toBe(true)
       expect(hasBaseline(directory, lane.name, 'repeats-captures-hover-1')).toBe(true)
