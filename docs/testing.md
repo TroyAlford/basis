@@ -90,6 +90,8 @@ The runtime is memoised on `globalThis`, so every test file in the process resol
 
 Components whose meaningful state only exists after mount — the resolved `Await`, a rendered `Mermaid` diagram, a placed `Tooltip` — are captured live through `app.visit` in `visual.live.e2e.ts`. Everything else is a static element capture.
 
+Basis owns the deterministic capture mechanics: loading the document, waiting for fonts, disabling animations, and capturing and comparing the image. It does not infer application readiness. For DOM state, wait with `waitFor`; for browser state, use the existing Playwright locator waits before calling `matchScreenshot`. There is no screenshot-specific polling or settling API.
+
 ## Application captures
 
 `useApplication({ entry })` starts one development server per application identity on a free loopback port, waits for readiness, and shares it across the run. The preload stops it at teardown. `app.visit(path, options?, fn)` opens a fresh browser context on the shared browser, applies the deterministic network policy, navigates, and runs the callback. Contexts are cheap: they keep server and browser state from leaking between visits without paying for a new browser.
