@@ -1089,6 +1089,52 @@ describe('Query parity gate', () => {
     }, { entities: definitions, owner: true })
   })
 
+  test('keeps a filtered reference alias in scope for projection and flat collections', async () => {
+    await withDatabase('reference-alias-scope', null, async database => {
+      await seed(database)
+      interface Row {
+        readonly id: string,
+        readonly manager: { readonly entity: string, readonly id: string, readonly name: string },
+        readonly pets: {
+          readonly $matched: number,
+          readonly $total: number,
+          readonly items: readonly {
+            readonly entity: string,
+            readonly id: string,
+            readonly name: string,
+          }[],
+        },
+      }
+      const options = {
+        fields: ['id', 'manager', 'pets{$limit:null}'],
+        limit: null,
+        orderBy: 'id' as const,
+      }
+      const source = await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...options,
+        where: "manager.title = 'Ada'",
+      })
+      const structured = await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...options,
+        where: { field: 'manager.title', operator: Operator.Comparison.Equal, value: 'Ada' },
+      })
+      expect(structured).toEqual(source)
+      expect(source.map(row => row.id)).toEqual([grace, linus])
+      expect(source[0]?.manager).toEqual({ entity: 'SystemUser', id: ada, name: 'Ada' })
+      expect(source[0]?.pets).toEqual({
+        $matched: 1,
+        $total: 1,
+        items: [{ entity: 'Pet', id: petThree, name: 'Pet Three' }],
+      })
+      expect(source[1]?.manager).toEqual({ entity: 'SystemUser', id: ada, name: 'Ada' })
+      expect(source[1]?.pets).toEqual({ $matched: 0, $total: 0, items: [] })
+      expect(await queryEntity<Row>(database.sql, definitions, 'Person', {
+        ...options,
+        where: "manager.title = 'Grace'",
+      })).toEqual([])
+    }, { entities: definitions, owner: true })
+  })
+
   test('enforces descendant field and collection eligibility against PostgreSQL', async () => {
     await withDatabase('polymorphic-eligibility', null, async database => {
       await seedEligibility(database)

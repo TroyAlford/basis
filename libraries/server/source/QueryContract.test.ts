@@ -444,6 +444,53 @@ describe('Query contract', () => {
     expect(combined.sql).toContain('owner__id')
   })
 
+  test('retains a shared filter join when flat root materialization changes scope', () => {
+    const aliasDefinitions = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'title', type: 'String' },
+            { field: 'manager', target: 'Person', type: 'Entity' },
+            {
+              cardinality: 'Many',
+              field: 'pets',
+              inverse: 'owner',
+              target: 'Pet',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Person',
+        },
+        {
+          extends: 'Person',
+          fields: [{ field: 'permissions', type: 'String' }],
+          name: 'SystemUser',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'age', type: 'Number' },
+            { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
+          ],
+          name: 'Pet',
+        },
+      ],
+    }))
+    const structured = compileEntityQuery(aliasDefinitions, 'Person', {
+      fields: ['id', 'manager', 'pets{$limit:null}'],
+      where: { 'manager.title': 'Ada' },
+    })
+    const source = compileEntityQuery(aliasDefinitions, 'Person', {
+      fields: ['id', 'manager', 'pets{$limit:null}'],
+      where: "manager.title = 'Ada'",
+    })
+    expect(source.sql).toBe(structured.sql)
+    expect(source.values).toEqual(structured.values)
+    expect(source.sql).toContain('batch_selected_rows')
+    expect(source.sql.match(/LEFT JOIN "authorized_Person"/g)).toHaveLength(2)
+  })
+
   test('enforces reference depth and target identity format in filters', () => {
     const treeDefinitions = EntityDefinitions.load(JSON.stringify({
       entities: [{
