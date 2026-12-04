@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
@@ -40,15 +40,6 @@ export interface ScreenshotOptions {
  */
 export function snapshotDirectory(file: string): string {
   return join(dirname(file), '__screenshots__', basename(file))
-}
-
-/**
- * Read and decode a PNG file.
- * @param path - Path to a PNG file.
- * @returns The decoded image.
- */
-export function readPng(path: string): PNG {
-  return PNG.sync.read(readFileSync(path))
 }
 
 /**

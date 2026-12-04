@@ -27,44 +27,61 @@ afterAll(() => {
 
 /** The suffix-specific part of a generated fixture. */
 interface Lane {
-  /** Element expression valid in the fixture's language. */
-  element: string,
-  /** Extra imports the element needs. */
-  imports: string,
   /** Fixture filename. */
   name: string,
 }
 
 const SCREENSHOT: Lane = {
-  element: '<span>lane</span>',
-  imports: '',
   name: 'lane.screenshot.tsx',
 }
 
 const E2E: Lane = {
-  element: "createElement('span', null, 'lane')",
-  imports: "import { createElement } from 'react'",
   name: 'lane.e2e.ts',
 }
 
+/** A 1x1 PNG fixture used by the public matcher tests. */
+const MATCH_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWPgEpH7DwABpAE8YfuNRQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A red 1x1 PNG fixture. */
+const RED_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A green 1x1 PNG fixture. */
+const GREEN_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWNg+M/wHwAEAQH/g5vEFwAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A blue 1x1 PNG fixture. */
+const BLUE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWNgYPj/HwADAgH/FAeIXAAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 /**
- * Build the shared fixture imports and helpers.
+ * Build shared fixture imports and helpers.
  * @param lane - The lane being generated.
+ * @param bytes - The screenshot bytes expression. Defaults to the lane capture string.
  * @returns Fixture source.
  */
-function preamble(lane: Lane): string {
+function preamble(lane: Lane, bytes = "Buffer.from('basis-lane-capture')"): string {
   return `
 import { afterAll, expect } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator } from 'playwright'
-${lane.imports ? `${lane.imports}\n` : ''}import { callerFile } from ${JSON.stringify(caller)}
-import { matchScreenshot, runMatchScreenshot } from ${JSON.stringify(matcher)}
+import { callerFile } from ${JSON.stringify(caller)}
+import { matchScreenshot } from ${JSON.stringify(matcher)}
 import { snapshotDirectory } from ${JSON.stringify(snapshots)}
 import { currentTestName, fullyRunFiles, test } from ${JSON.stringify(testModule)}
 
 const HERE = import.meta.path
-const BYTES = Buffer.from('basis-lane-capture')
+const BYTES = ${bytes}
 const TARGET = {
   evaluate: async () => undefined,
   screenshot: async () => BYTES,
@@ -89,9 +106,8 @@ test('captures a locator natively', async () => {
   expect(existsSync(baseline('captures-a-locator-natively-1'))).toBe(true)
 })
 
-test('captures an element natively', async () => {
-  await runMatchScreenshot(${lane.element}, 'element', {}, { capture: async () => BYTES })
-  expect(existsSync(baseline('captures-an-element-natively-element-1'))).toBe(true)
+test('rejects an unsupported subject', async () => {
+  await expect(matchScreenshot(undefined as never)).rejects.toThrow('expected a React element')
 })
 
 afterAll(() => {
@@ -173,6 +189,25 @@ test('failed capture', async () => {
 }
 
 /**
+ * A fixture whose one capture returns the supplied PNG bytes.
+ * @param lane - The lane being generated.
+ * @param name - The test name, which also derives the baseline filename.
+ * @param bytes - The captured PNG bytes.
+ * @param options - The comparison options expression. Defaults to none.
+ * @returns The fixture source.
+ */
+function captureFixture(lane: Lane, name: string, bytes: Buffer, options = '{}'): string {
+  const encoded = JSON.stringify(bytes.toString('base64'))
+  return `
+${preamble(lane, `Buffer.from(${encoded}, 'base64')`)}
+
+test(${JSON.stringify(name)}, async () => {
+  await matchScreenshot(TARGET, undefined, ${options})
+})
+  `.trim()
+}
+
+/**
  * Write a fixture directory with a linked dependency tree.
  * @param files - Fixture sources keyed by file name.
  * @param withPreload - Whether to register the testing preload (needed for pruning).
@@ -230,7 +265,7 @@ function snapshotDir(directory: string, name: string): string {
  * @param stem - The baseline filename stem.
  * @param bytes - The baseline contents.
  */
-function writeBaseline(directory: string, name: string, stem: string, bytes: string): void {
+function writeBaseline(directory: string, name: string, stem: string, bytes: string | Buffer): void {
   mkdirSync(snapshotDir(directory, name), { recursive: true })
   writeFileSync(join(snapshotDir(directory, name), `${stem}.png`), bytes)
 }
@@ -244,6 +279,17 @@ function writeBaseline(directory: string, name: string, stem: string, bytes: str
  */
 function readBaseline(directory: string, name: string, stem: string): string {
   return readFileSync(join(snapshotDir(directory, name), `${stem}.png`), 'utf8')
+}
+
+/**
+ * Read a fixture baseline's raw bytes.
+ * @param directory - The fixture directory.
+ * @param name - The fixture filename.
+ * @param stem - The baseline filename stem.
+ * @returns The baseline bytes.
+ */
+function readBaselineBytes(directory: string, name: string, stem: string): Buffer {
+  return readFileSync(join(snapshotDir(directory, name), `${stem}.png`))
 }
 
 describe('custom test lanes', () => {
@@ -316,5 +362,57 @@ describe('custom test lanes', () => {
     expect(result.code).not.toBe(0)
     expect(result.output).toContain('capture failed')
     expect(readBaseline(directory, SCREENSHOT.name, 'failed-capture-1')).toBe('original')
+  })
+})
+
+describe('public screenshot assertion', () => {
+  test('resolves when the capture matches the committed baseline', async () => {
+    const name = 'matches a committed capture'
+    const stem = 'matches-a-committed-capture-1'
+    const bytes = MATCH_PNG
+    const directory = fixture({ [SCREENSHOT.name]: captureFixture(SCREENSHOT, name, bytes) })
+    writeBaseline(directory, SCREENSHOT.name, stem, bytes)
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`])
+
+    expect(result.code).toBe(0)
+    expect(result.output).toContain('pass')
+    expect(readBaselineBytes(directory, SCREENSHOT.name, stem).equals(bytes)).toBe(true)
+  })
+
+  test('rejects a mismatched capture without mutating the baseline or writing artifacts', async () => {
+    const name = 'rejects a mismatched capture'
+    const stem = 'rejects-a-mismatched-capture-1'
+    const baselineBytes = RED_PNG
+    const directory = fixture({
+      [SCREENSHOT.name]: captureFixture(
+        SCREENSHOT,
+        name,
+        GREEN_PNG,
+        '{ maxDiffPixels: 0 }',
+      ),
+    })
+    writeBaseline(directory, SCREENSHOT.name, stem, baselineBytes)
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`])
+
+    expect(result.code).not.toBe(0)
+    expect(result.output).toContain('differs from')
+    expect(readBaselineBytes(directory, SCREENSHOT.name, stem).equals(baselineBytes)).toBe(true)
+    expect(existsSync(join(snapshotDir(directory, SCREENSHOT.name), `${stem}.actual.png`))).toBe(false)
+    expect(existsSync(join(snapshotDir(directory, SCREENSHOT.name), `${stem}.diff.png`))).toBe(false)
+  })
+
+  test('rewrites the baseline when the update is explicit', async () => {
+    const name = 'rewrites the baseline on update'
+    const stem = 'rewrites-the-baseline-on-update-1'
+    const next = BLUE_PNG
+    const directory = fixture({ [SCREENSHOT.name]: captureFixture(SCREENSHOT, name, next) })
+    writeBaseline(directory, SCREENSHOT.name, stem, RED_PNG)
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
+
+    expect(result.code).toBe(0)
+    expect(readBaselineBytes(directory, SCREENSHOT.name, stem).equals(next)).toBe(true)
   })
 })

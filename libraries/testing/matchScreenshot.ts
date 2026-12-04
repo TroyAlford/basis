@@ -9,17 +9,9 @@ import { trackSnapshot } from './cleanup'
 import { renderHtml } from './document'
 import { formatSnapshotKey, slug } from './naming'
 import type { ScreenshotOptions } from './snapshots'
-import { comparePng, readPng, snapshotDirectory, writePngBytes } from './snapshots'
+import { comparePng, snapshotDirectory, writePngBytes } from './snapshots'
 import { currentTestName, nextSnapshotIndex } from './test'
 import { updating } from './update'
-
-/** Result returned by {@link runScreenshot} and {@link commitScreenshot}. */
-export interface MatcherResult {
-  /** Human-readable success or failure message. */
-  message: () => string,
-  /** Whether the assertion passed. */
-  pass: boolean,
-}
 
 /** Anything the matcher can capture: a React element or a Playwright target. */
 export type ScreenshotSubject = React.ReactElement | Page | Locator
@@ -130,27 +122,6 @@ async function screenshotWithRetry<T>(action: () => Promise<T>, attempts = 3): P
 }
 
 /**
- * Wait until the page has loaded its fonts.
- *
- * A capture would otherwise race a webfont that applies after first paint,
- * committing the fallback (for example, blank glyphs). `fonts.ready` resolves
- * once in-flight loads settle, and a failed load counts, so a blocked font
- * cannot hang the matcher.
- * @param target - The page or locator whose page to wait on.
- */
-async function waitForFonts(target: Page | Locator): Promise<void> {
-  const ready = async () => {
-    await document.fonts.ready
-  }
-
-  if (isPage(target)) {
-    await target.evaluate(ready)
-  } else {
-    await target.evaluate(ready)
-  }
-}
-
-/**
  * Capture a subject to a PNG buffer.
  *
  * A Playwright page or locator is screenshotted directly (a locator is cropped
@@ -162,7 +133,15 @@ async function waitForFonts(target: Page | Locator): Promise<void> {
  */
 async function capture(subject: ScreenshotSubject, options: ScreenshotOptions): Promise<Buffer> {
   if (isScreenshotTarget(subject)) {
-    await waitForFonts(subject)
+    /*
+     * A capture would otherwise race a webfont that applies after first paint,
+     * committing the fallback (for example, blank glyphs). `fonts.ready`
+     * resolves once in-flight loads settle, and a failed load counts, so a
+     * blocked font cannot hang the matcher.
+     */
+    await (subject as Page).evaluate(async () => {
+      await document.fonts.ready
+    })
     const shot = await screenshotWithRetry(() => subject.screenshot({
       animations: 'disabled',
       caret: 'hide',
@@ -203,15 +182,15 @@ async function capture(subject: ScreenshotSubject, options: ScreenshotOptions): 
  * The baseline is the only file written: a new one is written on first capture,
  * and an existing one is replaced only when `update` is true
  * (`--update-snapshots` / `UPDATE_SNAPSHOTS=1`). A comparison failure keeps the
- * diff in memory and writes nothing, so a mismatched run can neither mutate a
- * committed snapshot nor leave artifacts in the working tree. Exported so tests
- * can prove that guarantee without a browser.
+ * diff in memory and throws without writing anything, so a mismatched run can
+ * neither mutate a committed snapshot nor leave artifacts in the working tree.
+ * Exported so tests can prove that guarantee without a browser.
  * @param file - The calling test file.
  * @param key - The snapshot key.
  * @param bytes - The captured PNG bytes.
  * @param options - Comparison options.
  * @param update - Whether to rewrite the baseline. Defaults to {@link updating}.
- * @returns The matcher result.
+ * @throws {Error} An `AssertionError` when the capture differs from the baseline.
  */
 export function commitScreenshot(
   file: string,
@@ -219,23 +198,24 @@ export function commitScreenshot(
   bytes: Buffer,
   options: ScreenshotOptions = {},
   update = updating(),
-): MatcherResult {
+): void {
   const { actual: actualPath, baseline, diff: diffPath } = snapshotPaths(file, key)
 
   if (update || !existsSync(baseline)) {
     writePngBytes(baseline, bytes)
-    return { message: () => `matchScreenshot: wrote ${baseline}`, pass: true }
+    return
   }
 
+  const expected = readFileSync(baseline)
   // Identical bytes are identical pixels; skip the decode and the pixel diff.
-  if (readFileSync(baseline).equals(bytes)) {
+  if (expected.equals(bytes)) {
     rmSync(actualPath, { force: true })
     rmSync(diffPath, { force: true })
-    return { message: () => `matchScreenshot: matches ${baseline}`, pass: true }
+    return
   }
 
   const actual = PNG.sync.read(bytes)
-  const comparison = comparePng(readPng(baseline), actual, options)
+  const comparison = comparePng(PNG.sync.read(expected), actual, options)
   if (comparison.pass) {
     /*
      * A passing comparison supersedes any artifacts a previous failing run
@@ -243,100 +223,20 @@ export function commitScreenshot(
      */
     rmSync(actualPath, { force: true })
     rmSync(diffPath, { force: true })
-    return { message: () => `matchScreenshot: matches ${baseline}`, pass: true }
+    return
   }
 
   /*
    * A failure keeps the comparison in memory. Nothing is written to the disk:
    * a mismatched run must not leave artifacts in the working tree.
    */
-  return {
-    message: () => `
+  const message = `
 matchScreenshot: "${key}" differs from ${baseline}
 ${`${comparison.diffPixels}/${comparison.total} pixels ` +
-        `(${(comparison.ratio * 100).toFixed(2)}%) differ`}
+    `(${(comparison.ratio * 100).toFixed(2)}%) differ`}
 the diff is kept in memory and not written to disk
-    `.trim(),
-    pass: false,
-  }
-}
-
-/**
- * Injectable seams for {@link runScreenshot}, used by tests to prove the
- * baseline-mutation guarantees without a browser.
- */
-interface ScreenshotRun {
-  /** Capture implementation. Defaults to the Playwright/render capture. */
-  capture?: (subject: ScreenshotSubject, options: ScreenshotOptions) => Promise<Buffer>,
-  /** Calling test file. Defaults to the stack-derived caller. */
-  file?: string,
-  /** Snapshot key. Defaults to the test-name-derived key. */
-  key?: string,
-}
-
-/**
- * Run one screenshot assertion: validate, mark the baseline in scope, capture,
- * then compare or write.
- *
- * The baseline is tracked before capture so a capture failure cannot make it
- * look orphaned, and nothing is written until capture returns bytes.
- * @param received - The subject to capture.
- * @param hint - Optional hint; the snapshot is keyed by test name and hint.
- * @param options - Comparison options.
- * @param run - Injectable seams. Tests only.
- * @returns The matcher result.
- */
-export async function runScreenshot(
-  received: ScreenshotSubject,
-  hint?: string,
-  options: ScreenshotOptions = {},
-  run: ScreenshotRun = {},
-): Promise<MatcherResult> {
-  if (
-    !received
-    || typeof received !== 'object'
-    || (!('type' in received) && !isScreenshotTarget(received))
-  ) {
-    return {
-      message: () => 'matchScreenshot: expected a React element, Playwright page, or locator',
-      pass: false,
-    }
-  }
-
-  const file = run.file ?? resolvedCallerFile()
-  const key = run.key ?? snapshotKey(file, hint)
-
-  /*
-   * Track the baseline before capturing: if acquisition fails, the baseline
-   * must be treated as in scope (protected from pruning) rather than stale.
-   */
-  trackSnapshot(snapshotPaths(file, key).baseline)
-  const bytes = await (run.capture ?? capture)(received, options)
-  return commitScreenshot(file, key, bytes, options)
-}
-
-/**
- * Run the screenshot assertion with injectable seams.
- *
- * Internal: the public {@link matchScreenshot} is exactly three arguments, and
- * the behavior tests inject their capture here. Not re-exported from
- * `basis/testing`.
- * @param subject - The subject to capture.
- * @param hint - Optional hint; the snapshot is keyed by test name and hint.
- * @param options - Comparison options.
- * @param run - Injectable seams. Tests only.
- * @returns Resolves on a match or a written baseline; throws otherwise.
- */
-export async function runMatchScreenshot(
-  subject: ScreenshotSubject,
-  hint?: string,
-  options: ScreenshotOptions = {},
-  run: ScreenshotRun = {},
-): Promise<void> {
-  const result = await runScreenshot(subject, hint, options, run)
-  if (result.pass) return
-
-  const error = new Error(result.message())
+  `.trim()
+  const error = new Error(message)
   error.name = 'AssertionError'
   throw error
 }
@@ -364,5 +264,26 @@ export async function matchScreenshot(
   hint?: string,
   options: ScreenshotOptions = {},
 ): Promise<void> {
-  await runMatchScreenshot(subject, hint, options)
+  // Validate the subject.
+  if (
+    !subject
+    || typeof subject !== 'object'
+    || (!('type' in subject) && !isScreenshotTarget(subject))
+  ) {
+    const error = new Error('matchScreenshot: expected a React element, Playwright page, or locator')
+    error.name = 'AssertionError'
+    throw error
+  }
+
+  const file = resolvedCallerFile()
+  const key = snapshotKey(file, hint)
+
+  /*
+   * Track the baseline before capturing: if acquisition fails, the baseline
+   * must be treated as in scope (protected from pruning) rather than stale.
+   */
+  trackSnapshot(snapshotPaths(file, key).baseline)
+
+  const bytes = await capture(subject, options)
+  commitScreenshot(file, key, bytes, options)
 }
