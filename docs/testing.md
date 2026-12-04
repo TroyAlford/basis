@@ -35,7 +35,7 @@ The end-to-end suffix is partitioned into a database suite and a browser suite. 
 
 Explicit file paths execute the custom suffixes under the pinned Bun version. Shell-expanded `*` globs work when a lane lives in a flat directory; for a nested tree, pass the files explicitly (Basis's own lane scripts collect them with `find`). Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. Keep `[test] preload = ["basis/testing/bun"]`; the preload supplies the shared browser lifecycle and pruning. Basis CI runs the four test jobs in parallel: `test:unit` fans test files across Bun worker processes and includes screenshots, `test:database` runs one seeded PostgreSQL instance, `test:e2e` runs the browser journeys, and `test:lifecycle` runs the small fixture/recovery proofs concurrently. `test:runtime-lifecycle` is the focused snapshot-runtime proof and is run explicitly rather than in the required CI lifecycle lane. `test:recovery` is the explicit manual lane for the expensive destructive database proofs; it is not part of the required CI feedback path. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
 
-Basis recognizes all three lanes when it attributes a caller, registers a test, and scopes orphan pruning. That recognition never makes a heavy lane a default test: Bun still discovers only `.test` and `.spec`.
+Basis recognizes all three lanes when it resolves the declaring test file, registers a test, and scopes orphan pruning. That recognition never makes a heavy lane a default test: Bun still discovers only `.test` and `.spec`.
 
 Visual snapshots assert appearance; mounted component tests assert behavior; end-to-end journeys validate actual browser and integration boundaries.
 
@@ -46,6 +46,25 @@ A test-lane run is fast and deterministic because the expensive part — the bro
 - component/JSX snapshots and `app.visit` snapshots share that one browser;
 - the runtime starts on the first capture, never per file, test, assertion, visit, or component;
 - the testing preload closes the browser and contexts once when the run ends and removes the container.
+
+## Test registration and naming
+
+Import `test`, `it`, and `describe` from `basis/testing` for any file that captures screenshots. Screenshot identity is resolved when the test is registered, from the declaring test file and the composed `describe` names:
+
+```tsx
+import { Editor } from './Editor'
+import { matchScreenshot, describe, test } from 'basis/testing'
+
+describe('Editor', () => {
+  test('renders the selected state', async () => {
+    await matchScreenshot(<Editor />)
+  })
+})
+```
+
+The `test` helpers support `.skip`, `.only`, `.serial`, and `.concurrent`; `describe` supports the same direct modifiers. These delegate to Bun, so `.only` is rejected when `CI` is true. Each registered callback runs with its own execution context and screenshot counters. Repeated captures are numbered automatically, and a hint keeps the existing `test-name: hint <n>` filename convention. A helper imported from a non-test file still belongs to the test file that declared the executing test.
+
+All tests in a screenshot-producing file must use Basis registration so file completion is meaningful. Ordinary tests that never capture screenshots should import `test` directly from `bun:test`. Calling `matchScreenshot` outside a Basis test context throws without creating a PNG.
 
 ## Lifecycle
 
@@ -70,6 +89,8 @@ The runtime is memoised on `globalThis`, so every test file in the process resol
 `matchScreenshot(<Button>Save</Button>)` renders the element to a standalone document with `react-dom/server`, inlines Basis's component styles and default theme, and loads it into one reused page with `setContent`. Each capture replaces that page's document, so the page — and the browser behind it — is created once. Playwright round-trips are kept to a minimum: one `evaluate` that waits for fonts and measures the element, then one screenshot. Put these captures in `*.screenshot.tsx` and run them with `bun run test:unit`.
 
 Components whose meaningful state only exists after mount — the resolved `Await`, a rendered `Mermaid` diagram, a placed `Tooltip` — are captured live through `app.visit` in `visual.live.e2e.ts`. Everything else is a static element capture.
+
+Basis owns the deterministic capture mechanics: loading the document, waiting for fonts, disabling animations, and capturing and comparing the image. It does not infer application readiness. For DOM state, wait with `waitFor`; for browser state, use the existing Playwright locator waits before calling `matchScreenshot`. There is no screenshot-specific polling or settling API.
 
 ## Application captures
 
@@ -244,4 +265,4 @@ bun run test:e2e --update-snapshots
 UPDATE_SNAPSHOTS=1 bun run test:unit
 ```
 
-A committed baseline is only rewritten when the run explicitly updates. A failed or browser-less run never mutates a committed snapshot; a comparison failure writes nothing, and any legacy `.actual` / `.diff` artefacts from an older run are cleared on the next pass. Obsolete snapshots are pruned only while updating, and only for files whose entire suite executed.
+A committed baseline is only rewritten when the run explicitly updates. A failed or browser-less run never mutates a committed snapshot; a comparison failure writes nothing, and any legacy `.actual` / `.diff` artefacts from an older run are cleared on the next pass. Obsolete snapshots are pruned only while updating, only inside the originating test file's `__screenshots__` directory, and only when every registered test callback in that file completed successfully. Skipped, filtered, focused, or failed callbacks keep the file pending and prevent pruning. That contract is successful completion of registered callbacks; Basis deliberately does not reconstruct Bun's complete run outcome, hooks, retries, or scheduling.

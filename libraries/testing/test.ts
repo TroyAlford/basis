@@ -1,156 +1,220 @@
-import { describe as bunDescribe, it as bunIt, test as bunTest } from 'bun:test'
+import type { TestOptions } from 'bun:test'
+import { describe as bunDescribe, test as bunTest } from 'bun:test'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { readdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { callerFile } from './caller'
+import { formatSnapshotKey, slug } from './naming'
+import { snapshotDirectory } from './snapshots'
+import { updating } from './update'
 
 /*
- * Bun does not expose the current test name to custom matchers (there is no
- * `expect.getState()`), so `matchScreenshot` cannot key snapshots the way
- * `toMatchSnapshot` does. This module wraps `test`, `it`, and `describe` to
- * record the name while a body runs and to compose `describe` ancestors.
+ * Test registration records the originating file and composed test name, then
+ * runs each callback under one execution context. Screenshot identity and
+ * orphan pruning both read the same file-scoped state.
  *
- * A recursive Proxy preserves Bun's full modifier surface (`.skip`, `.only`,
- * `.each`, `.if`, ...) without re-declaring it. The `as unknown as` casts are
- * required because a Proxy cannot preserve the nominal function type.
+ * Completion means every registered callback returned successfully. A skipped,
+ * filtered, focused, or failed callback leaves its identity pending, so pruning
+ * only happens when complete registration can be established. This deliberately
+ * does not reconstruct Bun's runner result, hooks, retries, or scheduling.
  */
 
-let currentName: string | null = null
-const describeStack: string[] = []
-const counts = new Map<string, number>()
+/** The declared test identities and screenshots owned by one test file. */
+interface FileState {
+  /** Tests that have not completed successfully. */
+  readonly pending: Set<symbol>,
+  /** Screenshot keys referenced by completed or in-flight captures. */
+  readonly referenced: Set<string>,
+}
 
-/** Number of wrapped tests declared per test file. */
-const declared = new Map<string, number>()
-/** Number of wrapped test bodies that actually ran per test file. */
-const executed = new Map<string, number>()
+/** One test execution's immutable identity and per-test screenshot counters. */
+interface TestContext {
+  /** Screenshot counters for this execution, keyed by hint. */
+  readonly counts: Map<string, number>,
+  /** The test file that declared the test. */
+  readonly file: string,
+  /** The composed test name. */
+  readonly name: string,
+  /** The file-scoped state shared by every test in the file. */
+  readonly state: FileState,
+}
+
+/** A callback accepted by {@link test}. */
+type TestBody = () => unknown
+
+/** A test registration function. */
+type TestRegistration = (label: string, body: TestBody, options?: number | TestOptions) => void
+
+/** A describe body. */
+type DescribeBody = () => unknown
+
+/** A describe registration function. */
+type DescribeRegistration = (label: string, body: DescribeBody) => void
+
+const files = new Map<string, FileState>()
+const storage = new AsyncLocalStorage<TestContext>()
+let describeStack: string[] = []
 
 /**
- * Test files whose entire declared suite executed.
- *
- * `matchScreenshot`'s cleanup only prunes snapshots for these, so a file
- * filtered with `-t` — or one containing a skipped test — is never mistaken for
- * a file whose snapshots are stale.
- * @returns The fully executed test file paths.
+ * Resolve or create the state owned by one test file.
+ * @param file - The test file path.
+ * @returns Its file-scoped state.
  */
-export function fullyRunFiles(): string[] {
-  const files: string[] = []
-  for (const [file, total] of declared) {
-    if (total > 0 && executed.get(file) === total) files.push(file)
+function stateFor(file: string): FileState {
+  let state = files.get(file)
+  if (!state) {
+    state = { pending: new Set(), referenced: new Set() }
+    files.set(file, state)
   }
-  return files
+  return state
 }
 
 /**
- * The full name of the test currently executing.
+ * Wrap one Bun test registration function with Basis test attribution.
  *
- * `matchScreenshot` uses this to mirror Bun's snapshot keys (`<test name> <n>`
- * or `<test name>: <hint> <n>`). It is `null` outside a test registered through
- * this module's wrapped `test`/`it`.
- * @returns The current test name, or null.
+ * The identity is recorded at registration, so a test that never runs keeps the
+ * file pending. It is removed only after the callback resolves successfully.
+ * @param native - Resolves the Bun registration function when registration occurs.
+ * @param excludePruning - Whether the file must never be pruned, such as for `.only`.
+ * @returns A Basis registration function with the supported direct signature.
  */
-export function currentTestName(): string | null {
-  return currentName
-}
-
-/**
- * Reserve the next index for a snapshot key, mirroring Bun's per-key counter.
- * @param key - The snapshot key (test name plus optional hint).
- * @returns The next index, starting at 1.
- */
-export function nextSnapshotIndex(key: string): number {
-  const next = (counts.get(key) ?? 0) + 1
-  counts.set(key, next)
-  return next
-}
-
-/**
- * Wrap a test body so it records the current test name while it runs.
- * @param name - The test name.
- * @param body - The test body.
- * @param file - The test file that declared the test, when known.
- * @returns The wrapped body, or the original value when it is not a function.
- */
-const track = (name: string, body: unknown, file: string | null): unknown => {
-  if (typeof body !== 'function') return body
-  const fullName = [...describeStack, name].filter(Boolean).join(' ')
-  return function tracked(this: unknown, ...args: unknown[]): unknown {
-    if (file) executed.set(file, (executed.get(file) ?? 0) + 1)
-    const previous = currentName
-    currentName = fullName
-    const restore = () => {
-      currentName = previous
-    }
-
-    let result: unknown
-    try {
-      result = (body as (...inner: unknown[]) => unknown).apply(this, args)
-    } catch (error) {
-      restore()
-      throw error
-    }
-
-    /*
-     * An async body records its name until the returned promise settles; a
-     * synchronous `finally` would clear it before the awaited assertions run.
-     */
-    if (result && typeof (result as Promise<unknown>).then === 'function') {
-      return (result as Promise<unknown>).finally(restore)
-    }
-
-    restore()
-    return result
-  }
-}
-
-/**
- * Recursively proxy a Bun test function so every callback is tracked.
- * @param target - The test function or one of its modifiers.
- * @returns The proxied function.
- */
-const wrapTest = (target: unknown): unknown => new Proxy(target as object, {
-  apply(fn, thisArg, args) {
-    const [name, body, ...rest] = args as [string, unknown, ...unknown[]]
+function register(
+  native: () => TestRegistration,
+  excludePruning = false,
+): TestRegistration {
+  return (label, body, options): void => {
     const file = callerFile()
-    if (typeof body === 'function' && file) declared.set(file, (declared.get(file) ?? 0) + 1)
-    return Reflect.apply(fn as (...inner: unknown[]) => unknown, thisArg, [
-      name,
-      track(String(name), body, file),
-      ...rest,
-    ])
-  },
-  get(fn, property) {
-    const value = Reflect.get(fn as object, property)
-    return typeof value === 'function' ? wrapTest(value) : value
-  },
-}) as unknown
+    if (!file) throw new Error('Basis test registration requires a test file')
+
+    const registration = native()
+    const state = stateFor(file)
+    if (excludePruning) state.pending.add(Symbol())
+
+    const name = [...describeStack, label].filter(Boolean).join(' ')
+    const identity = Symbol(name)
+    state.pending.add(identity)
+
+    registration(label, async () => {
+      state.pending.add(identity)
+
+      await storage.run({
+        counts: new Map(),
+        file,
+        name,
+        state,
+      }, body)
+
+      state.pending.delete(identity)
+    }, options)
+  }
+}
 
 /**
- * Recursively proxy a Bun describe function so nested test names compose.
- * @param target - The describe function or one of its modifiers.
- * @returns The proxied function.
+ * Wrap one Bun describe registration function so nested names compose.
+ * @param native - Resolves the Bun describe function when registration occurs.
+ * @param excludePruning - Whether the file must never be pruned, such as for `.only`.
+ * @returns A Basis describe registration function.
  */
-const wrapDescribe = (target: unknown): unknown => new Proxy(target as object, {
-  apply(fn, thisArg, args) {
-    const [name, body, ...rest] = args as [string, unknown, ...unknown[]]
-    if (typeof body !== 'function') return Reflect.apply(fn as (...inner: unknown[]) => unknown, thisArg, args)
-    const scoped = () => {
-      describeStack.push(String(name))
-      try {
-        return (body as () => unknown)()
-      } finally {
-        describeStack.pop()
-      }
+function registerDescribe(
+  native: () => DescribeRegistration,
+  excludePruning = false,
+): DescribeRegistration {
+  return (label, body): void => {
+    const registration = native()
+    if (excludePruning) {
+      const file = callerFile()
+      if (!file) throw new Error('Basis describe registration requires a test file')
+      stateFor(file).pending.add(Symbol())
     }
-    return Reflect.apply(fn as (...inner: unknown[]) => unknown, thisArg, [name, scoped, ...rest])
-  },
-  get(fn, property) {
-    const value = Reflect.get(fn as object, property)
-    return typeof value === 'function' ? wrapDescribe(value) : value
-  },
-}) as unknown
 
-/** `bun:test`'s `test`, tracking the current test name for snapshots. */
-export const test = wrapTest(bunTest) as unknown as typeof bunTest
+    const names = [...describeStack, label]
+
+    registration(label, () => {
+      const previous = describeStack
+      describeStack = names
+
+      try {
+        return body()
+      } finally {
+        describeStack = previous
+      }
+    })
+  }
+}
+
+/** A test registered with Basis screenshot attribution. */
+export const test = Object.assign(register(() => bunTest), {
+  concurrent: register(() => bunTest.concurrent),
+  only: register(() => bunTest.only, true),
+  serial: register(() => bunTest.serial),
+  skip: register(() => bunTest.skip),
+})
 
 /** Alias of {@link test}. */
-export const it = wrapTest(bunIt) as unknown as typeof bunIt
+export const it = test
 
-/** `bun:test`'s `describe`, composing nested names for snapshots. */
-export const describe = wrapDescribe(bunDescribe) as unknown as typeof bunDescribe
+/** A test group whose name composes into its children's screenshot identities. */
+export const describe = Object.assign(registerDescribe(() => bunDescribe), {
+  concurrent: registerDescribe(() => bunDescribe.concurrent),
+  only: registerDescribe(() => bunDescribe.only, true),
+  serial: registerDescribe(() => bunDescribe.serial),
+  skip: registerDescribe(() => bunDescribe.skip, true),
+})
+
+/**
+ * Allocate the next screenshot identity for the active test.
+ *
+ * Counters are per test execution and per hint, so repeated captures keep the
+ * existing `<test name> [<hint>] <n>` filename convention. The key is recorded
+ * as referenced immediately, before capture, so a capture failure keeps its
+ * baseline in scope.
+ * @param hint - Optional hint disambiguating multiple captures in one test.
+ * @returns The declaring test file and snapshot key.
+ * @throws {Error} When called outside a Basis-registered test.
+ */
+export function nextScreenshot(hint?: string): { file: string, key: string } {
+  const context = storage.getStore()
+  if (!context) throw new Error('matchScreenshot requires a Basis test context')
+
+  const count = context.counts.get(hint ?? '') ?? 0
+  const index = count + 1
+  context.counts.set(hint ?? '', index)
+
+  const key = formatSnapshotKey(context.name, hint, index)
+  context.state.referenced.add(key)
+  return { file: context.file, key }
+}
+
+/**
+ * Prune orphaned committed screenshots for fully completed test files.
+ *
+ * Runs only during explicit snapshot updates. A file with any pending test is
+ * skipped, which conservatively covers skipped, filtered, focused, and failed
+ * callbacks. Only the file's own snapshot directory is considered, and only
+ * committed `*.png` baselines are removed; transient actual/diff artifacts are
+ * left alone.
+ */
+export function pruneSnapshots(): void {
+  if (!updating()) return
+
+  for (const [file, state] of files) {
+    if (state.pending.size !== 0) continue
+
+    const directory = snapshotDirectory(file)
+    const referenced = new Set([...state.referenced].map(key => `${slug(key)}.png`))
+
+    let entries: string[]
+    try {
+      entries = readdirSync(directory)
+    } catch {
+      continue
+    }
+
+    for (const entry of entries) {
+      if (!entry.endsWith('.png')) continue
+      if (entry.endsWith('.actual.png') || entry.endsWith('.diff.png')) continue
+      if (referenced.has(entry)) continue
+      rmSync(join(directory, entry), { force: true })
+    }
+  }
+}
