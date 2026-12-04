@@ -62,7 +62,7 @@ describe('Editor', () => {
 })
 ```
 
-The `test` helpers support `.skip`, `.only`, `.serial`, and `.concurrent`; `describe` supports the same direct modifiers. Each registered callback runs with its own execution context and screenshot counters. Repeated captures are numbered automatically, and a hint keeps the existing `test-name: hint <n>` filename convention. A helper imported from a non-test file still belongs to the test file that declared the executing test.
+The `test` helpers support `.skip`, `.only`, `.serial`, and `.concurrent`; `describe` supports the same direct modifiers. These delegate to Bun, so `.only` is rejected when `CI` is true. Each registered callback runs with its own execution context and screenshot counters. Repeated captures are numbered automatically, and a hint keeps the existing `test-name: hint <n>` filename convention. A helper imported from a non-test file still belongs to the test file that declared the executing test.
 
 All tests in a screenshot-producing file must use Basis registration so file completion is meaningful. Ordinary tests that never capture screenshots should import `test` directly from `bun:test`. Calling `matchScreenshot` outside a Basis test context throws without creating a PNG.
 

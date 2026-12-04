@@ -1,6 +1,6 @@
 import { runAsync } from 'basis/utilities'
 import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirectory } from './tempDirectory'
 
@@ -64,27 +64,21 @@ const BLUE_PNG = Buffer.from(
 
 /**
  * Build shared fixture imports and helpers.
- * @param lane - The lane being generated.
  * @param bytes - The screenshot bytes expression. Defaults to the lane capture string.
  * @returns Fixture source.
  */
-function preamble(lane: Lane, bytes = "Buffer.from('basis-lane-capture')"): string {
+function preamble(bytes = "Buffer.from('basis-lane-capture')"): string {
   return `
 import { expect } from 'bun:test'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import type { Locator } from 'playwright'
 import { matchScreenshot } from ${JSON.stringify(matcher)}
-import { snapshotDirectory } from ${JSON.stringify(snapshots)}
 import { describe, test } from ${JSON.stringify(testModule)}
 
-const HERE = import.meta.path
 const BYTES = ${bytes}
 const TARGET = {
   evaluate: async () => undefined,
   screenshot: async () => BYTES,
 } as unknown as Locator
-const baseline = (stem: string): string => join(snapshotDirectory(HERE), \`\${stem}.png\`)
   `.trim()
 }
 
@@ -104,13 +98,12 @@ export async function captureFromHelper(target: Locator): Promise<void> {
 }
 
 /**
- * A fixture proving composed names, numbering, hints, and imported helpers.
- * @param lane - The lane being generated.
+ * A fixture proving composed names, numbering, hints, imported helpers, and validation.
  * @returns The fixture source.
  */
-function identityFixture(lane: Lane): string {
+function identityFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
 import { captureFromHelper } from './helpers'
 
 describe('Editor', () => {
@@ -129,53 +122,53 @@ test('repeats captures', async () => {
 test('uses an imported helper', async () => {
   await captureFromHelper(TARGET)
 })
+
+test('rejects an unsupported subject', async () => {
+  await expect(matchScreenshot(undefined as never)).rejects.toThrow('expected a React element')
+})
   `.trim()
 }
 
 /**
  * A fixture whose concurrent tests must not share execution context.
- * @param lane - The lane being generated.
  * @returns The fixture source.
  */
-function overlapFixture(lane: Lane): string {
+function overlapFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
 
-let release!: () => void
-const gate = new Promise<void>(resolve => { release = resolve })
-const WAITING = {
-  evaluate: async () => undefined,
-  screenshot: async () => {
-    await gate
-    return BYTES
-  },
-} as unknown as Locator
-const RELEASING = {
-  evaluate: async () => undefined,
-  screenshot: async () => {
-    release()
-    return BYTES
-  },
-} as unknown as Locator
+let aReady!: () => void
+let bReady!: () => void
+let aDone!: () => void
+const aReadyPromise = new Promise<void>(resolve => { aReady = resolve })
+const bReadyPromise = new Promise<void>(resolve => { bReady = resolve })
+const aDonePromise = new Promise<void>(resolve => { aDone = resolve })
 
 test.concurrent('first overlap', async () => {
-  await matchScreenshot(WAITING)
+  await matchScreenshot(TARGET)
+  aReady()
+  await bReadyPromise
+  await matchScreenshot(TARGET)
+  aDone()
 })
 
 test.concurrent('second overlap', async () => {
-  await matchScreenshot(RELEASING)
+  await aReadyPromise
+  await matchScreenshot(TARGET)
+  bReady()
+  await aDonePromise
+  await matchScreenshot(TARGET)
 })
   `.trim()
 }
 
 /**
  * A fixture whose fully executed update must prune an orphaned baseline.
- * @param lane - The lane being generated.
  * @returns The fixture source.
  */
-function pruneFixture(lane: Lane): string {
+function pruneFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
 
 test('keeps the capture', async () => {
   await matchScreenshot(TARGET)
@@ -185,12 +178,11 @@ test('keeps the capture', async () => {
 
 /**
  * A fixture with one selected and one filtered test.
- * @param lane - The lane being generated.
  * @returns The fixture source.
  */
-function selectionFixture(lane: Lane): string {
+function selectionFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
 
 test('kept capture', async () => {
   await matchScreenshot(TARGET)
@@ -203,32 +195,58 @@ test('filtered capture', async () => {
 }
 
 /**
- * A fixture with one focused and one unselected test.
- * @param lane - The lane being generated.
+ * A fixture with one focused test.
  * @returns The fixture source.
  */
-function onlyFixture(lane: Lane): string {
+function onlyFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
 
 test.only('only capture', async () => {
-  await matchScreenshot(TARGET)
-})
-
-test('other capture', async () => {
   await matchScreenshot(TARGET)
 })
   `.trim()
 }
 
 /**
- * A fixture with one selected and one skipped test.
- * @param lane - The lane being generated.
+ * A fixture with only one focused describe group.
  * @returns The fixture source.
  */
-function skipFixture(lane: Lane): string {
+function describeOnlyFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
+
+describe.only('focused group', () => {
+  test('focused capture', async () => {
+    await matchScreenshot(TARGET)
+  })
+})
+  `.trim()
+}
+
+/**
+ * A fixture whose skipped describe contains no tests.
+ * @returns The fixture source.
+ */
+function describeSkipFixture(): string {
+  return `
+${preamble()}
+
+test('kept capture', async () => {
+  await matchScreenshot(TARGET)
+})
+
+describe.skip('skipped group', () => {})
+  `.trim()
+}
+
+/**
+ * A fixture with one selected and one skipped test.
+ * @returns The fixture source.
+ */
+function skipFixture(): string {
+  return `
+${preamble()}
 
 test('kept capture', async () => {
   await matchScreenshot(TARGET)
@@ -242,12 +260,11 @@ test.skip('skipped capture', async () => {
 
 /**
  * A fixture whose only capture fails after its identity was recorded.
- * @param lane - The lane being generated.
  * @returns The fixture source.
  */
-function captureFailureFixture(lane: Lane): string {
+function captureFailureFixture(): string {
   return `
-${preamble(lane)}
+${preamble()}
 
 test('failed capture', async () => {
   const failing = {
@@ -261,16 +278,15 @@ test('failed capture', async () => {
 
 /**
  * A fixture whose one capture returns the supplied PNG bytes.
- * @param lane - The lane being generated.
  * @param name - The test name, which also derives the baseline filename.
  * @param bytes - The captured PNG bytes.
  * @param options - The comparison options expression. Defaults to none.
  * @returns The fixture source.
  */
-function captureFixture(lane: Lane, name: string, bytes: Buffer, options = '{}'): string {
+function captureFixture(name: string, bytes: Buffer, options = '{}'): string {
   const encoded = JSON.stringify(bytes.toString('base64'))
   return `
-${preamble(lane, `Buffer.from(${encoded}, 'base64')`)}
+${preamble(`Buffer.from(${encoded}, 'base64')`)}
 
 test(${JSON.stringify(name)}, async () => {
   await matchScreenshot(TARGET, undefined, ${options})
@@ -403,7 +419,7 @@ describe('custom test lanes', () => {
     test(`runs and attributes ${lane.name}`, async () => {
       const directory = fixture({
         'helpers.ts': helperFixture(),
-        [lane.name]: identityFixture(lane),
+        [lane.name]: identityFixture(),
       })
       const result = await run(directory, [`./${lane.name}`])
 
@@ -419,12 +435,16 @@ describe('custom test lanes', () => {
   }
 
   test('gives overlapping tests separate identities and counters', async () => {
-    const directory = fixture({ [SCREENSHOT.name]: overlapFixture(SCREENSHOT) })
+    const directory = fixture({ [SCREENSHOT.name]: overlapFixture() })
     const result = await run(directory, [`./${SCREENSHOT.name}`, '--timeout', '5000'])
 
     expect(result.code).toBe(0)
-    expect(hasBaseline(directory, SCREENSHOT.name, 'first-overlap-1')).toBe(true)
-    expect(hasBaseline(directory, SCREENSHOT.name, 'second-overlap-1')).toBe(true)
+    expect(readdirSync(snapshotDir(directory, SCREENSHOT.name)).sort()).toEqual([
+      'first-overlap-1.png',
+      'first-overlap-2.png',
+      'second-overlap-1.png',
+      'second-overlap-2.png',
+    ])
   })
 
   test('does not auto-discover the heavy lanes from the default command', async () => {
@@ -439,9 +459,26 @@ describe('custom test lanes', () => {
     expect(result.code).toBe(0)
   })
 
+  test('runs an ordinary screenshot test with CI enabled', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: pruneFixture() })
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { CI: 'true' })
+
+    expect(result.code).toBe(0)
+    expect(result.output).toContain('pass')
+    expect(hasBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1')).toBe(true)
+  })
+
+  test('rejects .only registration with CI enabled', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: onlyFixture() })
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { CI: 'true' })
+
+    expect(result.code).not.toBe(0)
+    expect(result.output).toContain('.only is disabled in CI')
+  })
+
   for (const lane of [SCREENSHOT, E2E]) {
     test(`prunes an orphan after a fully executed ${lane.name} update`, async () => {
-      const directory = fixture({ [lane.name]: pruneFixture(lane) })
+      const directory = fixture({ [lane.name]: pruneFixture() })
       writeBaseline(directory, lane.name, 'keeps-the-capture-1', 'kept')
       writeBaseline(directory, lane.name, 'orphan-1', 'orphan')
 
@@ -455,8 +492,8 @@ describe('custom test lanes', () => {
 
   test('never prunes outside the originating file directory', async () => {
     const directory = fixture({
-      'other.screenshot.tsx': pruneFixture(SCREENSHOT),
-      [SCREENSHOT.name]: pruneFixture(SCREENSHOT),
+      'other.screenshot.tsx': pruneFixture(),
+      [SCREENSHOT.name]: pruneFixture(),
     })
     writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1', 'kept')
     writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
@@ -470,7 +507,7 @@ describe('custom test lanes', () => {
   })
 
   test('never prunes without an explicit update', async () => {
-    const directory = fixture({ [SCREENSHOT.name]: pruneFixture(SCREENSHOT) })
+    const directory = fixture({ [SCREENSHOT.name]: pruneFixture() })
     writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1', 'basis-lane-capture')
     writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
 
@@ -481,7 +518,7 @@ describe('custom test lanes', () => {
   })
 
   test('preserves baselines when -t filters a custom-suffix file', async () => {
-    const directory = fixture({ [SCREENSHOT.name]: selectionFixture(SCREENSHOT) })
+    const directory = fixture({ [SCREENSHOT.name]: selectionFixture() })
     writeBaseline(directory, SCREENSHOT.name, 'kept-capture-1', 'kept')
     writeBaseline(directory, SCREENSHOT.name, 'filtered-capture-1', 'filtered')
     writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
@@ -496,20 +533,50 @@ describe('custom test lanes', () => {
   })
 
   test('preserves baselines when test.only focuses execution', async () => {
-    const directory = fixture({ [SCREENSHOT.name]: onlyFixture(SCREENSHOT) })
-    writeBaseline(directory, SCREENSHOT.name, 'only-capture-1', 'only')
-    writeBaseline(directory, SCREENSHOT.name, 'other-capture-1', 'other')
+    const directory = fixture({ [SCREENSHOT.name]: onlyFixture() })
+    writeBaseline(directory, SCREENSHOT.name, 'only-capture-1', 'basis-lane-capture')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`], {
+      CI: 'false',
+      UPDATE_SNAPSHOTS: '1',
+    })
+
+    expect(result.code).toBe(0)
+    expect(readBaseline(directory, SCREENSHOT.name, 'only-capture-1')).toBe('basis-lane-capture')
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
+  })
+
+  test('preserves baselines when describe.only focuses execution', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: describeOnlyFixture() })
+    writeBaseline(directory, SCREENSHOT.name, 'focused-group-focused-capture-1', 'basis-lane-capture')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`], {
+      CI: 'false',
+      UPDATE_SNAPSHOTS: '1',
+    })
+
+    expect(result.code).toBe(0)
+    expect(readBaseline(directory, SCREENSHOT.name, 'focused-group-focused-capture-1'))
+      .toBe('basis-lane-capture')
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
+  })
+
+  test('preserves baselines when describe.skip excludes a suite', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: describeSkipFixture() })
+    writeBaseline(directory, SCREENSHOT.name, 'kept-capture-1', 'basis-lane-capture')
     writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
 
     const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
 
     expect(result.code).toBe(0)
-    expect(readBaseline(directory, SCREENSHOT.name, 'other-capture-1')).toBe('other')
+    expect(readBaseline(directory, SCREENSHOT.name, 'kept-capture-1')).toBe('basis-lane-capture')
     expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
   })
 
   test('preserves baselines when a custom-suffix file skips a test', async () => {
-    const directory = fixture({ [E2E.name]: skipFixture(E2E) })
+    const directory = fixture({ [E2E.name]: skipFixture() })
     writeBaseline(directory, E2E.name, 'kept-capture-1', 'kept')
     writeBaseline(directory, E2E.name, 'skipped-capture-1', 'skipped')
     writeBaseline(directory, E2E.name, 'orphan-1', 'orphan')
@@ -522,7 +589,7 @@ describe('custom test lanes', () => {
   })
 
   test('preserves the baseline when a capture fails during an update', async () => {
-    const directory = fixture({ [SCREENSHOT.name]: captureFailureFixture(SCREENSHOT) })
+    const directory = fixture({ [SCREENSHOT.name]: captureFailureFixture() })
     writeBaseline(directory, SCREENSHOT.name, 'failed-capture-1', 'original')
     writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
 
@@ -549,7 +616,7 @@ describe('public screenshot assertion', () => {
     const name = 'matches a committed capture'
     const stem = 'matches-a-committed-capture-1'
     const bytes = MATCH_PNG
-    const directory = fixture({ [SCREENSHOT.name]: captureFixture(SCREENSHOT, name, bytes) })
+    const directory = fixture({ [SCREENSHOT.name]: captureFixture(name, bytes) })
     writeBaseline(directory, SCREENSHOT.name, stem, bytes)
 
     const result = await run(directory, [`./${SCREENSHOT.name}`])
@@ -565,7 +632,6 @@ describe('public screenshot assertion', () => {
     const baselineBytes = RED_PNG
     const directory = fixture({
       [SCREENSHOT.name]: captureFixture(
-        SCREENSHOT,
         name,
         GREEN_PNG,
         '{ maxDiffPixels: 0 }',
@@ -586,7 +652,7 @@ describe('public screenshot assertion', () => {
     const name = 'rewrites the baseline on update'
     const stem = 'rewrites-the-baseline-on-update-1'
     const next = BLUE_PNG
-    const directory = fixture({ [SCREENSHOT.name]: captureFixture(SCREENSHOT, name, next) })
+    const directory = fixture({ [SCREENSHOT.name]: captureFixture(name, next) })
     writeBaseline(directory, SCREENSHOT.name, stem, RED_PNG)
 
     const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })

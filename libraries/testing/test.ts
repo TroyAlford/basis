@@ -1,3 +1,4 @@
+import type { TestOptions } from 'bun:test'
 import { describe as bunDescribe, test as bunTest } from 'bun:test'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { readdirSync, rmSync } from 'node:fs'
@@ -38,16 +39,6 @@ interface TestContext {
   readonly state: FileState,
 }
 
-/** The test timeout or options supported by {@link test}. */
-type TestOptions = number | {
-  /** Number of times to repeat the test. */
-  repeats?: number,
-  /** Number of retries after failure. */
-  retry?: number,
-  /** Test timeout in milliseconds. */
-  timeout?: number,
-}
-
 /** A callback accepted by {@link test}. */
 type TestBody = () => unknown
 
@@ -79,33 +70,31 @@ function stateFor(file: string): FileState {
 }
 
 /**
- * Compose the current describe chain with one test label.
- * @param label - The test label.
- * @returns The full test name.
- */
-function testName(label: string): string {
-  return [...describeStack, label].filter(Boolean).join(' ')
-}
-
-/**
- * Wrap one Bun registration function with Basis test attribution.
+ * Wrap one Bun test registration function with Basis test attribution.
  *
  * The identity is recorded at registration, so a test that never runs keeps the
  * file pending. It is removed only after the callback resolves successfully.
- * @param native - The Bun registration function to delegate to.
+ * @param native - Resolves the Bun registration function when registration occurs.
+ * @param excludePruning - Whether the file must never be pruned, such as for `.only`.
  * @returns A Basis registration function with the supported direct signature.
  */
-function register(native: TestRegistration): TestRegistration {
+function register(
+  native: () => TestRegistration,
+  excludePruning = false,
+): TestRegistration {
   return (label, body, options): void => {
     const file = callerFile()
     if (!file) throw new Error('Basis test registration requires a test file')
 
-    const name = testName(label)
+    const registration = native()
     const state = stateFor(file)
+    if (excludePruning) state.pending.add(Symbol())
+
+    const name = [...describeStack, label].filter(Boolean).join(' ')
     const identity = Symbol(name)
     state.pending.add(identity)
 
-    native(label, async () => {
+    registration(label, async () => {
       state.pending.add(identity)
 
       await storage.run({
@@ -122,12 +111,23 @@ function register(native: TestRegistration): TestRegistration {
 
 /**
  * Wrap one Bun describe registration function so nested names compose.
- * @param native - The Bun describe registration function.
+ * @param native - Resolves the Bun describe function when registration occurs.
+ * @param excludePruning - Whether the file must never be pruned, such as for `.only`.
  * @returns A Basis describe registration function.
  */
-function registerDescribe(native: DescribeRegistration): DescribeRegistration {
+function registerDescribe(
+  native: () => DescribeRegistration,
+  excludePruning = false,
+): DescribeRegistration {
   return (label, body): void => {
-    native(label, () => {
+    const registration = native()
+    if (excludePruning) {
+      const file = callerFile()
+      if (!file) throw new Error('Basis describe registration requires a test file')
+      stateFor(file).pending.add(Symbol())
+    }
+
+    registration(label, () => {
       describeStack.push(label)
       try {
         return body()
@@ -139,22 +139,22 @@ function registerDescribe(native: DescribeRegistration): DescribeRegistration {
 }
 
 /** A test registered with Basis screenshot attribution. */
-export const test = Object.assign(register(bunTest), {
-  concurrent: register(bunTest.concurrent),
-  only: register(bunTest.only),
-  serial: register(bunTest.serial),
-  skip: register(bunTest.skip),
+export const test = Object.assign(register(() => bunTest), {
+  concurrent: register(() => bunTest.concurrent),
+  only: register(() => bunTest.only, true),
+  serial: register(() => bunTest.serial),
+  skip: register(() => bunTest.skip),
 })
 
 /** Alias of {@link test}. */
 export const it = test
 
 /** A test group whose name composes into its children's screenshot identities. */
-export const describe = Object.assign(registerDescribe(bunDescribe), {
-  concurrent: registerDescribe(bunDescribe.concurrent),
-  only: registerDescribe(bunDescribe.only),
-  serial: registerDescribe(bunDescribe.serial),
-  skip: registerDescribe(bunDescribe.skip),
+export const describe = Object.assign(registerDescribe(() => bunDescribe), {
+  concurrent: registerDescribe(() => bunDescribe.concurrent),
+  only: registerDescribe(() => bunDescribe.only, true),
+  serial: registerDescribe(() => bunDescribe.serial),
+  skip: registerDescribe(() => bunDescribe.skip, true),
 })
 
 /**

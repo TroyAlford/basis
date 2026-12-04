@@ -120,7 +120,7 @@ Snapshots are keyed the same way Bun keys text snapshots — by the test name pl
 __screenshots__/Button.screenshot.tsx/renders-a-button-1.png
 ```
 
-Import `test`, `it`, and `describe` from `basis/testing` for screenshot-producing files. The declaring file and composed describe name are recorded at registration, and each test execution gets its own counters. `test` and `describe` support their direct `.skip`, `.only`, `.serial`, and `.concurrent` modifiers. Pass a hint (`matchScreenshot(element, 'primary')`) to disambiguate multiple captures in one test, exactly like `toMatchSnapshot('hint')`. Helpers imported from non-test files still attribute captures to the test file that declared the executing test. Ordinary tests that never capture screenshots should use `bun:test` directly.
+Import `test`, `it`, and `describe` from `basis/testing` for screenshot-producing files. The declaring file and composed describe name are recorded at registration, and each test execution gets its own counters. `test` and `describe` support their direct `.skip`, `.only`, `.serial`, and `.concurrent` modifiers; they delegate to Bun, so `.only` is rejected when `CI` is true. Pass a hint (`matchScreenshot(element, 'primary')`) to disambiguate multiple captures in one test, exactly like `toMatchSnapshot('hint')`. Helpers imported from non-test files still attribute captures to the test file that declared the executing test. Ordinary tests that never capture screenshots should use `bun:test` directly.
 
 ## Application tests
 
