@@ -155,13 +155,13 @@ describe('Graph mutations', () => {
         title: 'Bulk',
       }])
       expect(bulk).toEqual({ created: 1 })
-      const invalid = await database.captureError(() => database.create('Article', {
+      const invalid = database.create('Article', {
         name: 'Invalid',
         owner: '00000000-0000-4000-8000-000000000099',
         title: 'Invalid',
-      }))
-      expect(invalid).toBeInstanceOf(MutationError)
-      expect((invalid as MutationError).code).toBe('constraint')
+      })
+      await expect(invalid).rejects.toBeInstanceOf(MutationError)
+      await expect(invalid).rejects.toMatchObject({ code: 'constraint' })
       expect(await database.query('Article', {
         fields: ['id'],
         where: 'title == \'Invalid\'',
@@ -284,12 +284,12 @@ describe('Graph mutations', () => {
         owner: { entity: 'User', id: ada.id, name: 'Ada' },
         title: 'Duplicate',
       })
-      const duplicate = await database.captureError(() => database.create('Article', [
+      const duplicate = database.create('Article', [
         { name: 'Third', owner: ada.id, title: 'Third' },
         { id, name: 'Fourth', owner: ada.id, title: 'Fourth' },
-      ]))
-      expect(duplicate).toBeInstanceOf(MutationError)
-      expect((duplicate as MutationError).code).toBe('constraint')
+      ])
+      await expect(duplicate).rejects.toBeInstanceOf(MutationError)
+      await expect(duplicate).rejects.toMatchObject({ code: 'constraint' })
       expect(await database.query('Article', { fields: ['title'], orderBy: 'title' }))
         .toEqual([{ title: 'Duplicate' }])
     }, { entities: definitions, owner: true })
@@ -379,9 +379,9 @@ describe('Graph mutations', () => {
         name: 'Comment',
       })
 
-      const blocked = await database.captureError(() => database.delete('Article', 'title == \'A\''))
-      expect(blocked).toBeInstanceOf(MutationError)
-      expect((blocked as MutationError).code).toBe('constraint')
+      const blocked = database.delete('Article', 'title == \'A\'')
+      await expect(blocked).rejects.toBeInstanceOf(MutationError)
+      await expect(blocked).rejects.toMatchObject({ code: 'constraint' })
       expect(await database.query('Article', { fields: ['title'] })).toEqual([{ title: 'A' }])
       expect(await database.delete('Comment', 'body == \'First\'')).toEqual({ deleted: 1 })
       expect(await database.delete('Article', 'title == \'A\'')).toEqual({ deleted: 1 })
