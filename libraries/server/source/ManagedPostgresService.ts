@@ -456,7 +456,8 @@ export class ManagedPostgresService {
       '-e', `POSTGRES_PASSWORD_FILE=${PASSWORD_MOUNT}`,
       '-e', `POSTGRES_DB=${MANAGED_DATABASE}`,
       '-v', `${volume}:/var/lib/postgresql/data`,
-      '-v', `${passwordFile}:${PASSWORD_MOUNT}:ro`,
+      // Explicit bind syntax rejects a source the daemon cannot see instead of creating a directory.
+      '--mount', `type=bind,source=${passwordFile},target=${PASSWORD_MOUNT},readonly`,
       '-p', `127.0.0.1::${MANAGED_PORT}`,
       image,
     ])

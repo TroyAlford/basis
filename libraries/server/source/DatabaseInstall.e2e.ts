@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { containers, noteDefinition, removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import { EntityDefinitions } from './EntityDefinitions'
+import { ManagedPostgresService } from './ManagedPostgresService'
 import { installBasis } from './Schema'
 import { Server } from './Server'
 
@@ -226,3 +227,24 @@ test('supports independent installs, durable restart, and same-install reconnect
     expect(removed).toEqual([true, true])
   }
 })
+
+test('rejects a credential source missing from the Docker daemon view', async () => {
+  const install = tempDirectory('basis-missing-credentials-')
+  const previous = process.cwd()
+  process.chdir(install)
+  const service = new ManagedPostgresService()
+  try {
+    await service.createVolume()
+    const missing = join(install, '.basis', 'database', 'missing-password')
+    await expect(service.createContainer(
+      service.containerName,
+      service.volumeName,
+      service.image,
+      missing,
+    )).rejects.toThrow(/bind source path does not exist|invalid mount config/i)
+    expect(await service.containerState()).toBe('missing')
+  } finally {
+    process.chdir(previous)
+    expect(removeService(install)).toBe(true)
+  }
+}, 120_000)

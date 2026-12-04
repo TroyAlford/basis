@@ -731,7 +731,7 @@ await server.db.tx(async sql => {
 
 The server owns each process's pool and closes it on shutdown. In managed mode Docker owns the container and durable data volume; stopping or redeploying the web server does not stop PostgreSQL. Different installation directories are isolated, and a second process for the same installation attaches to the same service.
 
-Docker is required for managed mode. An unavailable Docker daemon or failed connection makes startup report `503 error` on `/api/health`.
+Docker is required for managed mode. An unavailable Docker daemon or failed connection makes startup report `503 error` on `/api/health`. Basis bind-mounts the managed credential file by its explicit host path, so the Docker daemon must be able to see the installation directory; a daemon that cannot resolve that path rejects provisioning instead of creating a directory in its place.
 
 ## Managed backup, restore, and major upgrades
 
