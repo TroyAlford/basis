@@ -1,9 +1,9 @@
 import { afterAll } from 'bun:test'
 import { stopApplications } from './application'
 import { closeRuntime, getBrowser } from './browser'
-import { pruneSnapshots } from './cleanup'
 import { cleanupRun } from './lifecycle'
 import { cleanupTempDirectories, isolateTempDirectories } from './tempDirectory'
+import { pruneSnapshots } from './test'
 
 import './happydom'
 import '../react/testing/bun/register'

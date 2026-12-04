@@ -15,7 +15,7 @@ It registers happy-dom, every matcher, and the shared browser lifecycle. A plain
 
 ## Test lanes
 
-A test file's suffix selects its lane. Bun's default discovery runs only `.test` and `.spec`, so cheap model, DOM, and mounted-component tests stay in the fast command; screenshot and end-to-end lanes stay opt-in. Basis recognizes every lane for caller attribution, test registration, and snapshot pruning — it does not make an expensive lane a default test.
+A test file's suffix selects its lane. Bun's default discovery runs only `.test` and `.spec`, so cheap model, DOM, and mounted-component tests stay in the fast command; screenshot and end-to-end lanes stay opt-in. Basis recognizes every lane for declaring-file attribution, test registration, and snapshot pruning — it does not make an expensive lane a default test.
 
 | Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ----------------- |
@@ -108,7 +108,7 @@ Element captures share one deterministically configured page — each capture re
 
 A committed baseline is **never** modified or deleted unless the run explicitly updates (`--update-snapshots` / `UPDATE_SNAPSHOTS=1`). A browser-launch failure, missing Playwright system dependency, timeout, rendering failure, comparison failure, or ordinary test failure leaves every baseline byte-for-byte unchanged; a comparison failure writes nothing at all, and a capture failure writes nothing at all.
 
-Obsolete snapshots are pruned only when updating. After an updating run, any committed snapshot in a test file's `__screenshots__` directory that no test referenced is removed, so a renamed or deleted capture cannot linger. Pruning is scoped to files whose entire suite executed: a file filtered with `-t`, or one containing a skipped test, keeps its snapshots. A passing comparison also clears any legacy `*.actual.png` / `*.diff.png` a pre-memory run left behind.
+Obsolete snapshots are pruned only when updating. After an updating run, any committed snapshot in a test file's `__screenshots__` directory that no test referenced is removed, so a renamed or deleted capture cannot linger. Pruning is scoped to the originating file and happens only when every registered callback in that file completed successfully: a file filtered with `-t`, focused with `.only`, skipped, or failed keeps its snapshots. That contract tracks successful callback completion, not Bun's hook, retry, or scheduling outcome. A passing comparison also clears any legacy `*.actual.png` / `*.diff.png` a pre-memory run left behind.
 
 ### Naming
 
@@ -118,7 +118,7 @@ Snapshots are keyed the same way Bun keys text snapshots — by the test name pl
 __screenshots__/Button.screenshot.tsx/renders-a-button-1.png
 ```
 
-Import `test`, `it`, and `describe` from `basis/testing` so the current test name is tracked (Bun does not expose it to the snapshot helper). Pass a hint (`matchScreenshot(element, 'primary')`) to disambiguate multiple captures in one test, exactly like `toMatchSnapshot('hint')`.
+Import `test`, `it`, and `describe` from `basis/testing` for screenshot-producing files. The declaring file and composed describe name are recorded at registration, and each test execution gets its own counters. `test` and `describe` support their direct `.skip`, `.only`, `.serial`, and `.concurrent` modifiers. Pass a hint (`matchScreenshot(element, 'primary')`) to disambiguate multiple captures in one test, exactly like `toMatchSnapshot('hint')`. Helpers imported from non-test files still attribute captures to the test file that declared the executing test. Ordinary tests that never capture screenshots should use `bun:test` directly.
 
 ## Application tests
 

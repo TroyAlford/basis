@@ -8,12 +8,11 @@ import { tempDirectory } from './tempDirectory'
  * The custom-suffix lanes are opt-in, so their behavior cannot be exercised by
  * the repository's default `bun test` discovery. These cases generate real
  * fixture files, run them in real child processes, and assert the public
- * matcher, test registration, and pruning scope from the outside.
+ * matcher, registration, and pruning contract from the outside.
  */
 
 const repoRoot = join(import.meta.dir, '..', '..')
 const preload = join(repoRoot, 'libraries', 'testing', 'bun.ts')
-const caller = join(repoRoot, 'libraries', 'testing', 'caller.ts')
 const matcher = join(repoRoot, 'libraries', 'testing', 'matchScreenshot.ts')
 const snapshots = join(repoRoot, 'libraries', 'testing', 'snapshots.ts')
 const testModule = join(repoRoot, 'libraries', 'testing', 'test.ts')
@@ -71,14 +70,13 @@ const BLUE_PNG = Buffer.from(
  */
 function preamble(lane: Lane, bytes = "Buffer.from('basis-lane-capture')"): string {
   return `
-import { afterAll, expect } from 'bun:test'
+import { expect } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator } from 'playwright'
-import { callerFile } from ${JSON.stringify(caller)}
 import { matchScreenshot } from ${JSON.stringify(matcher)}
 import { snapshotDirectory } from ${JSON.stringify(snapshots)}
-import { currentTestName, fullyRunFiles, test } from ${JSON.stringify(testModule)}
+import { describe, test } from ${JSON.stringify(testModule)}
 
 const HERE = import.meta.path
 const BYTES = ${bytes}
@@ -91,27 +89,81 @@ const baseline = (stem: string): string => join(snapshotDirectory(HERE), \`\${st
 }
 
 /**
- * A fixture that proves caller attribution, public matcher, and registration.
+ * A helper in a non-test file that captures through the public matcher.
+ * @returns The helper source.
+ */
+function helperFixture(): string {
+  return `
+import type { Locator } from 'playwright'
+import { matchScreenshot } from ${JSON.stringify(matcher)}
+
+export async function captureFromHelper(target: Locator): Promise<void> {
+  await matchScreenshot(target)
+}
+  `.trim()
+}
+
+/**
+ * A fixture proving composed names, numbering, hints, and imported helpers.
  * @param lane - The lane being generated.
  * @returns The fixture source.
  */
-function attributionFixture(lane: Lane): string {
+function identityFixture(lane: Lane): string {
+  return `
+${preamble(lane)}
+import { captureFromHelper } from './helpers'
+
+describe('Editor', () => {
+  test('renders the selected state', async () => {
+    await matchScreenshot(TARGET)
+  })
+})
+
+test('repeats captures', async () => {
+  await matchScreenshot(TARGET)
+  await matchScreenshot(TARGET)
+  await matchScreenshot(TARGET, 'hover')
+  await matchScreenshot(TARGET, 'hover')
+})
+
+test('uses an imported helper', async () => {
+  await captureFromHelper(TARGET)
+})
+  `.trim()
+}
+
+/**
+ * A fixture whose concurrent tests must not share execution context.
+ * @param lane - The lane being generated.
+ * @returns The fixture source.
+ */
+function overlapFixture(lane: Lane): string {
   return `
 ${preamble(lane)}
 
-test('captures a locator natively', async () => {
-  expect(callerFile()).toBe(HERE)
-  expect(currentTestName()).toBe('captures a locator natively')
-  await matchScreenshot(TARGET)
-  expect(existsSync(baseline('captures-a-locator-natively-1'))).toBe(true)
+let release!: () => void
+const gate = new Promise<void>(resolve => { release = resolve })
+const WAITING = {
+  evaluate: async () => undefined,
+  screenshot: async () => {
+    await gate
+    return BYTES
+  },
+} as unknown as Locator
+const RELEASING = {
+  evaluate: async () => undefined,
+  screenshot: async () => {
+    release()
+    return BYTES
+  },
+} as unknown as Locator
+
+test.concurrent('first overlap', async () => {
+  await matchScreenshot(WAITING)
 })
 
-test('rejects an unsupported subject', async () => {
-  await expect(matchScreenshot(undefined as never)).rejects.toThrow('expected a React element')
-})
-
-afterAll(() => {
-  expect(fullyRunFiles()).toContain(HERE)
+test.concurrent('second overlap', async () => {
+  await matchScreenshot(RELEASING)
 })
   `.trim()
 }
@@ -151,6 +203,25 @@ test('filtered capture', async () => {
 }
 
 /**
+ * A fixture with one focused and one unselected test.
+ * @param lane - The lane being generated.
+ * @returns The fixture source.
+ */
+function onlyFixture(lane: Lane): string {
+  return `
+${preamble(lane)}
+
+test.only('only capture', async () => {
+  await matchScreenshot(TARGET)
+})
+
+test('other capture', async () => {
+  await matchScreenshot(TARGET)
+})
+  `.trim()
+}
+
+/**
  * A fixture with one selected and one skipped test.
  * @param lane - The lane being generated.
  * @returns The fixture source.
@@ -170,7 +241,7 @@ test.skip('skipped capture', async () => {
 }
 
 /**
- * A fixture whose only capture fails after its baseline was tracked.
+ * A fixture whose only capture fails after its identity was recorded.
  * @param lane - The lane being generated.
  * @returns The fixture source.
  */
@@ -203,6 +274,30 @@ ${preamble(lane, `Buffer.from(${encoded}, 'base64')`)}
 
 test(${JSON.stringify(name)}, async () => {
   await matchScreenshot(TARGET, undefined, ${options})
+})
+  `.trim()
+}
+
+/**
+ * A fixture that calls the matcher outside a Basis-registered test.
+ * @returns The fixture source.
+ */
+function contextFailureFixture(): string {
+  return `
+import { expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
+import type { Locator } from 'playwright'
+import { matchScreenshot } from ${JSON.stringify(matcher)}
+import { snapshotDirectory } from ${JSON.stringify(snapshots)}
+
+const TARGET = {
+  evaluate: async () => undefined,
+  screenshot: async () => Buffer.from('should not capture'),
+} as unknown as Locator
+
+test('requires a Basis test context', async () => {
+  await expect(matchScreenshot(TARGET)).rejects.toThrow('matchScreenshot requires a Basis test context')
+  expect(existsSync(snapshotDirectory(import.meta.path))).toBe(false)
 })
   `.trim()
 }
@@ -292,16 +387,45 @@ function readBaselineBytes(directory: string, name: string, stem: string): Buffe
   return readFileSync(join(snapshotDir(directory, name), `${stem}.png`))
 }
 
+/**
+ * Whether a fixture baseline exists.
+ * @param directory - The fixture directory.
+ * @param name - The fixture filename.
+ * @param stem - The baseline filename stem.
+ * @returns Whether the file exists.
+ */
+function hasBaseline(directory: string, name: string, stem: string): boolean {
+  return existsSync(join(snapshotDir(directory, name), `${stem}.png`))
+}
+
 describe('custom test lanes', () => {
   for (const lane of [SCREENSHOT, E2E]) {
     test(`runs and attributes ${lane.name}`, async () => {
-      const directory = fixture({ [lane.name]: attributionFixture(lane) })
+      const directory = fixture({
+        'helpers.ts': helperFixture(),
+        [lane.name]: identityFixture(lane),
+      })
       const result = await run(directory, [`./${lane.name}`])
 
-      expect(result.output).toContain('pass')
       expect(result.code).toBe(0)
+      expect(hasBaseline(directory, lane.name, 'editor-renders-the-selected-state-1')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'repeats-captures-1')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'repeats-captures-2')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'repeats-captures-hover-1')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'repeats-captures-hover-2')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'uses-an-imported-helper-1')).toBe(true)
+      expect(existsSync(snapshotDir(directory, 'helpers.ts'))).toBe(false)
     })
   }
+
+  test('gives overlapping tests separate identities and counters', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: overlapFixture(SCREENSHOT) })
+    const result = await run(directory, [`./${SCREENSHOT.name}`, '--timeout', '5000'])
+
+    expect(result.code).toBe(0)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'first-overlap-1')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'second-overlap-1')).toBe(true)
+  })
 
   test('does not auto-discover the heavy lanes from the default command', async () => {
     const directory = fixture({
@@ -324,15 +448,43 @@ describe('custom test lanes', () => {
       const result = await run(directory, [`./${lane.name}`], { UPDATE_SNAPSHOTS: '1' })
 
       expect(result.code).toBe(0)
-      expect(existsSync(join(snapshotDir(directory, lane.name), 'keeps-the-capture-1.png'))).toBe(true)
-      expect(existsSync(join(snapshotDir(directory, lane.name), 'orphan-1.png'))).toBe(false)
+      expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1')).toBe(true)
+      expect(hasBaseline(directory, lane.name, 'orphan-1')).toBe(false)
     })
   }
 
-  test('preserves untouched baselines when -t filters a custom-suffix file', async () => {
+  test('never prunes outside the originating file directory', async () => {
+    const directory = fixture({
+      'other.screenshot.tsx': pruneFixture(SCREENSHOT),
+      [SCREENSHOT.name]: pruneFixture(SCREENSHOT),
+    })
+    writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1', 'kept')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
+    writeBaseline(directory, 'other.screenshot.tsx', 'orphan-1', 'other-orphan')
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
+
+    expect(result.code).toBe(0)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(false)
+    expect(readBaseline(directory, 'other.screenshot.tsx', 'orphan-1')).toBe('other-orphan')
+  })
+
+  test('never prunes without an explicit update', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: pruneFixture(SCREENSHOT) })
+    writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1', 'basis-lane-capture')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`])
+
+    expect(result.code).toBe(0)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
+  })
+
+  test('preserves baselines when -t filters a custom-suffix file', async () => {
     const directory = fixture({ [SCREENSHOT.name]: selectionFixture(SCREENSHOT) })
     writeBaseline(directory, SCREENSHOT.name, 'kept-capture-1', 'kept')
     writeBaseline(directory, SCREENSHOT.name, 'filtered-capture-1', 'filtered')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
 
     const result = await run(directory, [`./${SCREENSHOT.name}`, '-t', 'kept capture'], {
       UPDATE_SNAPSHOTS: '1',
@@ -340,28 +492,55 @@ describe('custom test lanes', () => {
 
     expect(result.code).toBe(0)
     expect(readBaseline(directory, SCREENSHOT.name, 'filtered-capture-1')).toBe('filtered')
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
   })
 
-  test('preserves untouched baselines when a custom-suffix file skips a test', async () => {
+  test('preserves baselines when test.only focuses execution', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: onlyFixture(SCREENSHOT) })
+    writeBaseline(directory, SCREENSHOT.name, 'only-capture-1', 'only')
+    writeBaseline(directory, SCREENSHOT.name, 'other-capture-1', 'other')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
+
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
+
+    expect(result.code).toBe(0)
+    expect(readBaseline(directory, SCREENSHOT.name, 'other-capture-1')).toBe('other')
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
+  })
+
+  test('preserves baselines when a custom-suffix file skips a test', async () => {
     const directory = fixture({ [E2E.name]: skipFixture(E2E) })
     writeBaseline(directory, E2E.name, 'kept-capture-1', 'kept')
     writeBaseline(directory, E2E.name, 'skipped-capture-1', 'skipped')
+    writeBaseline(directory, E2E.name, 'orphan-1', 'orphan')
 
     const result = await run(directory, [`./${E2E.name}`], { UPDATE_SNAPSHOTS: '1' })
 
     expect(result.code).toBe(0)
     expect(readBaseline(directory, E2E.name, 'skipped-capture-1')).toBe('skipped')
+    expect(hasBaseline(directory, E2E.name, 'orphan-1')).toBe(true)
   })
 
-  test('preserves the tracked baseline when a capture fails during an update', async () => {
+  test('preserves the baseline when a capture fails during an update', async () => {
     const directory = fixture({ [SCREENSHOT.name]: captureFailureFixture(SCREENSHOT) })
     writeBaseline(directory, SCREENSHOT.name, 'failed-capture-1', 'original')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
 
     const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
 
     expect(result.code).not.toBe(0)
     expect(result.output).toContain('capture failed')
     expect(readBaseline(directory, SCREENSHOT.name, 'failed-capture-1')).toBe('original')
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(true)
+  })
+
+  test('rejects without a Basis test context and creates no PNG', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: contextFailureFixture() }, false)
+    const result = await run(directory, [`./${SCREENSHOT.name}`])
+
+    expect(result.code).toBe(0)
+    expect(result.output).toContain('pass')
+    expect(existsSync(snapshotDir(directory, SCREENSHOT.name))).toBe(false)
   })
 })
 

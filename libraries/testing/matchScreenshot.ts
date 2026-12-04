@@ -4,13 +4,11 @@ import type { Locator, Page } from 'playwright'
 import { PNG } from 'pngjs'
 import type * as React from 'react'
 import { withCapturePage } from './browser'
-import { callerFile } from './caller'
-import { trackSnapshot } from './cleanup'
 import { renderHtml } from './document'
-import { formatSnapshotKey, slug } from './naming'
+import { slug } from './naming'
 import type { ScreenshotOptions } from './snapshots'
 import { comparePng, snapshotDirectory, writePngBytes } from './snapshots'
-import { currentTestName, nextSnapshotIndex } from './test'
+import { nextScreenshot } from './test'
 import { updating } from './update'
 
 /** Anything the matcher can capture: a React element or a Playwright target. */
@@ -45,14 +43,6 @@ interface SnapshotPaths {
 }
 
 /**
- * Resolve the test file that invoked the matcher.
- * @returns The caller's file path, or a synthetic path when it cannot be found.
- */
-function resolvedCallerFile(): string {
-  return callerFile() ?? join(process.cwd(), 'snapshot.test.ts')
-}
-
-/**
  * Resolve the snapshot and artifact paths for a snapshot key.
  *
  * Mirrors Bun's snapshot layout: one directory per test file, here
@@ -69,36 +59,6 @@ function snapshotPaths(file: string, key: string): SnapshotPaths {
     baseline: join(dir, `${stem}.png`),
     diff: join(dir, `${stem}.diff.png`),
   }
-}
-
-let warnedMissingTestName = false
-
-/**
- * Warn once when a snapshot is taken outside a test registered through the
- * wrapped `test`/`describe`, since the key then omits the test name.
- */
-function warnMissingTestName(): void {
-  if (warnedMissingTestName) return
-  warnedMissingTestName = true
-  process.stderr.write(
-    '[basis/testing] matchScreenshot was used outside a test registered via ' +
-      "basis/testing's test/describe; the snapshot key will omit the test name\n",
-  )
-}
-
-/**
- * Build the snapshot key from the current test name, an optional hint, and the
- * per-key counter — the same shape as Bun's own snapshot keys.
- * @param file - The calling test file.
- * @param hint - An optional hint disambiguating multiple snapshots.
- * @returns The snapshot key.
- */
-function snapshotKey(file: string, hint?: string): string {
-  const testName = currentTestName()
-  if (!testName) warnMissingTestName()
-  const resolved = testName ?? 'screenshot'
-  const index = nextSnapshotIndex(`${file}#${resolved}#${hint ?? ''}`)
-  return formatSnapshotKey(resolved, hint, index)
 }
 
 /**
@@ -275,14 +235,7 @@ export async function matchScreenshot(
     throw error
   }
 
-  const file = resolvedCallerFile()
-  const key = snapshotKey(file, hint)
-
-  /*
-   * Track the baseline before capturing: if acquisition fails, the baseline
-   * must be treated as in scope (protected from pruning) rather than stale.
-   */
-  trackSnapshot(snapshotPaths(file, key).baseline)
+  const { file, key } = nextScreenshot(hint)
 
   const bytes = await capture(subject, options)
   commitScreenshot(file, key, bytes, options)

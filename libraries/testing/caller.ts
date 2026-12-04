@@ -22,8 +22,8 @@ export function isTestFile(file: string): boolean {
  *
  * Bun exposes no test-path API to custom matchers (there is no
  * `expect.getState()`), so the calling frame is read from the stack; frames from
- * `node_modules` and non-test files are skipped. The harness modules are named
- * `test.ts`/`cleanup.ts`, not `*.test.ts`, so they never match.
+ * `node_modules` and non-test files are skipped. The harness module is named
+ * `test.ts`, not `*.test.ts`, so it never matches.
  * @returns The caller's file path, or null when none can be found.
  */
 export function callerFile(): string | null {
