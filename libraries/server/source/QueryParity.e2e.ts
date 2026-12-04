@@ -1376,33 +1376,6 @@ describe('Query parity gate', () => {
         [`${prefix}${field}`, `${prefix}-${index}-${field}`]
       )))
     )
-    interface ScalarRow {
-      readonly [field: string]: unknown,
-      readonly id: string,
-      readonly label: string,
-    }
-    interface LargeRow {
-      readonly branches: {
-        readonly $matched: number,
-        readonly $total: number,
-        readonly items: readonly (ScalarRow & {
-          readonly leaves: {
-            readonly $matched: number,
-            readonly $total: number,
-            readonly items: readonly (ScalarRow & {
-              readonly marks: {
-                readonly $matched: number,
-                readonly $total: number,
-                readonly items: readonly ScalarRow[],
-              },
-            })[],
-          },
-        })[],
-      },
-      readonly id: string,
-      readonly label: string,
-      readonly revision: number,
-    }
     await withDatabase('large-aggregate', null, async database => {
       await database.create('Root', { id: rootId, label: 'Large Root', name: 'Large Root', revision: 7 })
       await database.create('Branch', branchIds.map((id, index) => ({
@@ -1426,49 +1399,50 @@ describe('Query parity gate', () => {
         name: `Mark ${index}`,
         ...scalarValues('mark', markScalars.length, index),
       })))
-      const rows = await queryEntity<LargeRow>(database.sql, largeDefinitions, 'Root', {
+      const expectedBranches = branchIds.map((branchId, index) => ({
+        entity: 'Branch',
+        id: branchId,
+        label: `Branch ${index}`,
+        name: `Branch ${index}`,
+        ...scalarValues('branch', branchScalars.length, index),
+        leaves: {
+          $matched: 1,
+          $total: 1,
+          items: [{
+            entity: 'Leaf',
+            id: leafIds[index],
+            label: `Leaf ${index}`,
+            name: `Leaf ${index}`,
+            ...scalarValues('leaf', leafScalars.length, index),
+            marks: {
+              $matched: 1,
+              $total: 1,
+              items: [{
+                entity: 'Mark',
+                id: markIds[index],
+                label: `Mark ${index}`,
+                name: `Mark ${index}`,
+                ...scalarValues('mark', markScalars.length, index),
+              }],
+            },
+          }],
+        },
+      })).sort((left, right) => left.id.localeCompare(right.id))
+      const rows = await queryEntity<Record<string, unknown>>(database.sql, largeDefinitions, 'Root', {
         fields,
         limit: null,
         where: { id: rootId },
       })
-      expect(rows).toHaveLength(1)
-      const root = rows[0]
-      expect(root).toMatchObject({ id: rootId, label: 'Large Root', revision: 7 })
-      expect(root?.branches.$matched).toBe(120)
-      expect(root?.branches.$total).toBe(120)
-      expect(root?.branches.items).toHaveLength(120)
-      const branchIndexes = new Map<string, number>(branchIds.map((id, index) => [id, index]))
-      const expectScalars = (
-        row: ScalarRow,
-        prefix: string,
-        count: number,
-        index: number,
-      ): void => {
-        for (let field = 0; field < count; field += 1) {
-          expect(row[`${prefix}${field}`]).toBe(`${prefix}-${index}-${field}`)
-        }
-      }
-      for (const branch of root?.branches.items ?? []) {
-        const index = branchIndexes.get(branch.id)
-        expect(index).toBeDefined()
-        if (index === undefined) throw new Error('Branch is missing its seeded identity')
-        expect(branch.label).toBe(`Branch ${index}`)
-        expectScalars(branch, 'branch', branchScalars.length, index)
-        expect(branch.leaves.$matched).toBe(1)
-        expect(branch.leaves.$total).toBe(1)
-        expect(branch.leaves.items).toHaveLength(1)
-        const leaf = branch.leaves.items[0]
-        expect(leaf?.id).toBe(leafIds[index])
-        expect(leaf?.label).toBe(`Leaf ${index}`)
-        if (leaf) expectScalars(leaf, 'leaf', leafScalars.length, index)
-        expect(leaf?.marks.$matched).toBe(1)
-        expect(leaf?.marks.$total).toBe(1)
-        expect(leaf?.marks.items).toHaveLength(1)
-        const mark = leaf?.marks.items[0]
-        expect(mark?.id).toBe(markIds[index])
-        expect(mark?.label).toBe(`Mark ${index}`)
-        if (mark) expectScalars(mark, 'mark', markScalars.length, index)
-      }
+      expect(rows).toEqual([{
+        branches: {
+          $matched: 120,
+          $total: 120,
+          items: expectedBranches,
+        },
+        id: rootId,
+        label: 'Large Root',
+        revision: 7,
+      }])
     }, { entities: largeDefinitions, owner: true })
   })
 

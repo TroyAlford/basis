@@ -2513,6 +2513,9 @@ class QueryProjection {
     if (rest.length === 1 && rest[0] === '$total') {
       const collection = node.context.collections.get(name)
       if (collection) {
+        if (depth >= MAX_GRAPH_PATH_DEPTH) {
+          throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
+        }
         const key = collectionKey(node.path, collection.name)
         const plan = this.#collectionPlan(collection, node.context.baseAlias, key)
         const count = this.#collectionCountExpression(plan, `${path}\u0000${node.context.baseAlias}`)
@@ -4157,8 +4160,8 @@ class QueryProjection {
 /**
  * Compile the full canonical record projection for one persisted identity.
  *
- * This internal boundary keeps the public query path/work budget unchanged
- * while allowing the mutation result to hydrate every canonical effective field.
+ * This internal boundary allows a mutation result to hydrate every canonical
+ * effective field.
  * @param entities - Canonical entity definitions.
  * @param definition - Concrete entity definition.
  * @param id - Canonical identity.

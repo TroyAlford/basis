@@ -546,6 +546,9 @@ describe('Query contract', () => {
     expect(() => compileEntityQuery(collectionDepthDefinitions, 'Node0', {
       fields: [nineCollections],
     })).toThrow('maximum depth')
+    expect(() => compileEntityQuery(collectionDepthDefinitions, 'Node0', {
+      fields: [`${eightCollections}.next.$total`],
+    })).toThrow('maximum depth')
 
     expect(() => compileEntityQuery(definitions, 'Pet', {
       fields: ['id'],
