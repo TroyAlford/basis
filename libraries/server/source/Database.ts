@@ -522,6 +522,14 @@ interface SavepointResult<T> {
 /** Native savepoint overload that accepts the callback before its optional name. */
 type NamedSavepoint = <T>(work: () => Promise<SavepointResult<T>>, name: string) => Promise<SavepointResult<T>>
 
+/** Package-internal lifecycle that follows the serialized native savepoint. */
+interface SavepointLifecycle {
+  /** Run after the scope acquires the transaction and before native work. */
+  enter?: () => void,
+  /** Run after native savepoint settlement and before the next sibling begins. */
+  exit?: () => void,
+}
+
 /** One active savepoint nesting level on a borrowed native transaction. */
 interface SavepointScope {
   /** Nesting level; sibling savepoints share a depth and run in order. */
@@ -566,16 +574,21 @@ function serializeSavepoint<T>(
  * @param tx - Native transaction client that owns the savepoint.
  * @param work - Work to run inside the savepoint.
  * @param name - Optional caller-provided savepoint name.
+ * @param lifecycle - Optional callbacks that bracket the serialized native scope.
  * @returns The work result after release or rollback.
  */
 export async function runSavepoint<T>(
   tx: TransactionSQL,
   work: () => T | Promise<T>,
   name?: string,
+  lifecycle: SavepointLifecycle = {},
 ): Promise<T> {
   return serializeSavepoint(tx, async () => {
     const restore = snapshotWrittenSubjects(tx)
+    let entered = false
     try {
+      lifecycle.enter?.()
+      entered = true
       const callback = async (): Promise<SavepointResult<T>> => ({ result: await work() })
       const outcome = name === undefined
         ? await tx.savepoint(callback) as SavepointResult<T>
@@ -584,6 +597,8 @@ export async function runSavepoint<T>(
     } catch (error) {
       restore()
       throw error
+    } finally {
+      if (entered) lifecycle.exit?.()
     }
   })
 }

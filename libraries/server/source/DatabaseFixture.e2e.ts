@@ -196,7 +196,11 @@ describe('Public database fixture isolation', () => {
       await expect(database.create('OwnerProof', { id, name: 'ordinary' }))
         .rejects.toThrow(/authoriz|row-level security/i)
 
-      await database.asOwner(async ownerDatabase => {
+      const ordinaryQuery = database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id },
+      })
+      const ownerWrite = database.asOwner(async ownerDatabase => {
         await ownerDatabase.tx(async sql => {
           const [actor] = await sql<{ actor: string }[]>`
             SELECT current_setting('actor.id', TRUE) AS actor
@@ -205,7 +209,8 @@ describe('Public database fixture isolation', () => {
           await sql.create('OwnerProof', { id, name: 'owner' })
         })
       })
-
+      const [ordinaryRows] = await Promise.all([ordinaryQuery, ownerWrite])
+      expect(ordinaryRows).toEqual([])
       expect(await database.query('OwnerProof', {
         fields: ['id', 'name'],
         where: { id },
@@ -494,36 +499,6 @@ describe('Borrowed transaction savepoint coordination', () => {
         where: { label: secondLabel },
       })).toEqual([{ id: records[1]?.id, label: secondLabel }])
     })
-  })
-
-  test('rechecks the owner guard when deferred work begins', async () => {
-    let release!: () => void
-    const gate = new Promise<void>(resolve => {
-      release = resolve
-    })
-    let started!: () => void
-    const entered = new Promise<void>(resolve => {
-      started = resolve
-    })
-    await withDatabase('public-deferred-owner-guard', null, async database => {
-      const blocker = database.tx(async sql => {
-        void sql
-        started()
-        await gate
-      })
-      await entered
-
-      const deferred = database.query('OwnerProof', { fields: ['id'] })
-      const elevation = database.asOwner(async ownerDatabase => {
-        await ownerDatabase.query('OwnerProof', { fields: ['id'] })
-      })
-      release()
-
-      await expect(deferred).rejects.toThrow(/Ordinary database access is unavailable/u)
-      await elevation
-      await blocker
-      expect(await database.query('OwnerProof', { fields: ['id'] })).toEqual([])
-    }, ownerProofOptions)
   })
 
   test('keeps restricted actors restricted during concurrent savepoint work', async () => {

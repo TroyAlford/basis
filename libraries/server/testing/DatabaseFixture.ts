@@ -1150,28 +1150,34 @@ export async function withDatabase<T>(
           ): Promise<Result> => {
             if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
             assertRestricted()
-            ownerActive = true
-            try {
-              return await runSavepoint(transaction, async () => {
-                await transaction.unsafe('reset role').simple()
-                const ownerDatabase = new PostgresDatabase({
-                  entities: database.entities,
-                  transaction,
-                })
-                let ownerResult: Result
-                try {
-                  ownerResult = await work(databaseOperations(ownerDatabase))
-                } finally {
-                  await ownerDatabase.close()
-                }
-                if (appRoleActive) {
-                  await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
-                }
-                return ownerResult
+            return await runSavepoint(transaction, async () => {
+              await transaction.unsafe('reset role').simple()
+              const ownerDatabase = new PostgresDatabase({
+                entities: database.entities,
+                transaction,
               })
-            } finally {
-              ownerActive = false
-            }
+              let ownerResult: Result
+              try {
+                ownerResult = await work(databaseOperations(ownerDatabase))
+              } finally {
+                await ownerDatabase.close()
+              }
+              if (appRoleActive) {
+                await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+              }
+              return ownerResult
+            }, undefined, {
+              enter: () => {
+                if (ownerActive) {
+                  throw new Error('Nested fixture owner elevation is not supported')
+                }
+                assertRestricted()
+                ownerActive = true
+              },
+              exit: () => {
+                ownerActive = false
+              },
+            })
           }
           try {
             await database.connect()
