@@ -164,7 +164,7 @@ BASIS_E2E_FAST=1 \
   ./libraries/server/source/Schema.e2e.ts
 ```
 
-The image already contains the 500,000-row seeded dataset in its own data directory. It is pulled once per checksum and rebuilt only when the committed fixture inputs change. The ordinary fixture runs that image without a mounted data volume and removes the container at run teardown. The seeded proof therefore reads the same database instance as every ordinary test instead of starting a second container.
+The image already contains the 500,000-row seeded dataset in its own data directory. It is pulled once per checksum and rebuilt only when the committed fixture inputs change. The ordinary fixture runs that image without a mounted data volume and removes the container at run teardown. The seeded proof therefore runs in a transaction on the same database instance as every ordinary test, sets the seeded schema transaction-locally for its queries, and never starts a second container.
 
 The concurrency bound is eight tests against a ten-connection pool, leaving headroom for the fixture's own schema and cleanup work. `--concurrent` overlaps async tests inside a file; files share the same process-wide fixture, so the database is never restarted between files. The suite does not use `--parallel`.
 
