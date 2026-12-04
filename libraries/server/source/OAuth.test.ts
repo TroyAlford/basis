@@ -541,6 +541,43 @@ describe('Server.oauth', () => {
     expect(seenHost).toBe('app.example.com')
   })
 
+  test('rejects onEnrolled without canonical Graph enrollment', async () => {
+    let called = false
+    const server = new Server().oauth({
+      authorize: state => `https://provider.test/authorize?state=${state}`,
+      exchange: async () => 'access-token',
+      identity: async () => ({
+        onEnrolled: async () => {
+          called = true
+        },
+        subject: 'user-42',
+      }),
+      session: new Identity(CREDENTIALS),
+    })
+    const loginCapture = captureSetCookie()
+    let stateCookie: string | undefined
+    try {
+      const loginResponse = await server.handle(requestFor(`${ORIGIN}/api/oauth/login`))
+      expect(loginResponse?.status).toBe(302)
+      stateCookie = loginCapture.cookies.find(cookie => cookie.startsWith('basis_oauth_state='))
+    } finally {
+      loginCapture.restore()
+    }
+    if (stateCookie === undefined) throw new Error('OAuth login did not set a state cookie')
+    const callbackCapture = captureSetCookie()
+    try {
+      const callback = await server.handle(requestFor(
+        `${ORIGIN}/api/oauth/callback?code=abc&state=${cookieValue(stateCookie)}`,
+        stateCookie.split(';')[0],
+      ))
+      expect(callback?.status).toBe(401)
+      expect(callbackCapture.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(false)
+      expect(called).toBe(false)
+    } finally {
+      callbackCapture.restore()
+    }
+  })
+
   test('keeps OAuth routes independent of a failing application context loader', async () => {
     const server = new Server()
       .context(async () => {

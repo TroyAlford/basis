@@ -71,4 +71,25 @@ server.oauth({
 
 `identity` may return a bare provider subject or an `OAuthIdentity` object with `subject`, `displayName`, and `email`. The profile is passed to canonical identity enrollment; omitted values remain absent, so required application fields fail closed instead of receiving synthesized values.
 
+When mounted through `server.oauth`, the identity result may also provide `onEnrolled`. Basis runs it only after canonical enrollment returns a live enrolled User. It receives that canonical User id and the server's restricted database capability, and it runs as the enrolled actor, so ordinary Graph authorization still applies:
+
+```ts
+server.oauth({
+  // ...
+  identity: async token => {
+    const profile = await loadProfile(token)
+    return {
+      subject: profile.id,
+      displayName: profile.displayName,
+      email: profile.email,
+      onEnrolled: async ({ db, id }) => {
+        await db.edit('User', { id }, { handle: profile.handle })
+      },
+    }
+  },
+})
+```
+
+Application provisioning should be idempotent: repeated sign-ins invoke `onEnrolled` again for the same canonical User, and a retry after a failed contribution starts from the already-enrolled identity. Basis does not invoke the contribution when enrollment returns no live User, including revoked and deleted identities. A rejected contribution fails the OAuth callback through the normal identity-failure path and does not issue a new session. The callback never receives an administrative connection or implicit owner elevation. Standalone `basis/oauth` remains provider-agnostic and does not expose this server-specific extension.
+
 `OAuthOptions` also supports `logger`, `returnTo`, `returnToDomains`, `stateMaxAgeSeconds`, and `trustForwardedOrigin`. `returnTo` is the fallback destination when the request has no valid `returnTo` query value. `returnToDomains` is the explicit boundary for cross-vhost returns; Basis never infers it from hostname labels, so public suffixes and shared-hosting domains are not accidentally trusted. `trustForwardedOrigin` may be enabled only when the ingress is known to overwrite `X-Forwarded-Host` and `X-Forwarded-Proto`; it supplies the public protocol and port, but never expands the allowed destination hosts beyond `returnToDomains`. Provider-specific endpoints, scopes, and error handling stay in the callback helpers; the flow itself remains provider-agnostic. Configuring OAuth or `server.identity(identity)` embeds the verified user id in the SPA runtime context.
