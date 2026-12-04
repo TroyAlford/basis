@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { containers, noteDefinition, removeService } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import { EntityDefinitions } from './EntityDefinitions'
+import { ManagedPostgresService } from './ManagedPostgresService'
 import { installBasis } from './Schema'
 import { Server } from './Server'
 
@@ -101,7 +102,7 @@ async function credentials(id: string): Promise<CredentialInspection> {
 
 test('supports independent installs, durable restart, and same-install reconnection', async () => {
   const service = `basis-e2e-${randomUUID()}`
-  const installA = tempDirectory('basis-checkout-a-')
+  const installA = tempDirectory('basis-checkout-a,comma-')
   const installB = tempDirectory('basis-checkout-b-')
   const assetsA1 = tempDirectory('basis-assets-a1-')
   const assetsA2 = tempDirectory('basis-assets-a2-')
@@ -226,3 +227,24 @@ test('supports independent installs, durable restart, and same-install reconnect
     expect(removed).toEqual([true, true])
   }
 })
+
+test('rejects a credential source missing from the Docker daemon view', async () => {
+  const install = tempDirectory('basis-missing-credentials-')
+  const previous = process.cwd()
+  process.chdir(install)
+  const service = new ManagedPostgresService()
+  try {
+    await service.createVolume()
+    const missing = join(install, '.basis', 'database', 'missing-password')
+    await expect(service.createContainer(
+      service.containerName,
+      service.volumeName,
+      service.image,
+      missing,
+    )).rejects.toThrow(/bind source path does not exist/u)
+    expect(await service.containerState()).toBe('missing')
+  } finally {
+    process.chdir(previous)
+    expect(removeService(install)).toBe(true)
+  }
+}, 120_000)
