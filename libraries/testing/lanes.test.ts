@@ -2,7 +2,6 @@ import { runAsync } from 'basis/utilities'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PNG } from 'pngjs'
 import { tempDirectory } from './tempDirectory'
 
 /*
@@ -40,16 +39,29 @@ const E2E: Lane = {
   name: 'lane.e2e.ts',
 }
 
-/**
- * Encode a 1x1 PNG of the given RGBA pixel.
- * @param rgba - The pixel channel values.
- * @returns The PNG bytes.
- */
-function pixel(rgba: [number, number, number, number]): Buffer {
-  const image = new PNG({ height: 1, width: 1 })
-  image.data.set(rgba)
-  return PNG.sync.write(image)
-}
+/** A 1x1 PNG fixture used by the public matcher tests. */
+const MATCH_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWPgEpH7DwABpAE8YfuNRQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A red 1x1 PNG fixture. */
+const RED_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A green 1x1 PNG fixture. */
+const GREEN_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWNg+M/wHwAEAQH/g5vEFwAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A blue 1x1 PNG fixture. */
+const BLUE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWNgYPj/HwADAgH/FAeIXAAAAABJRU5ErkJggg==',
+  'base64',
+)
 
 /**
  * Build shared fixture imports and helpers.
@@ -357,7 +369,7 @@ describe('public screenshot assertion', () => {
   test('resolves when the capture matches the committed baseline', async () => {
     const name = 'matches a committed capture'
     const stem = 'matches-a-committed-capture-1'
-    const bytes = pixel([10, 20, 30, 255])
+    const bytes = MATCH_PNG
     const directory = fixture({ [SCREENSHOT.name]: captureFixture(SCREENSHOT, name, bytes) })
     writeBaseline(directory, SCREENSHOT.name, stem, bytes)
 
@@ -371,12 +383,12 @@ describe('public screenshot assertion', () => {
   test('rejects a mismatched capture without mutating the baseline or writing artifacts', async () => {
     const name = 'rejects a mismatched capture'
     const stem = 'rejects-a-mismatched-capture-1'
-    const baselineBytes = pixel([255, 0, 0, 255])
+    const baselineBytes = RED_PNG
     const directory = fixture({
       [SCREENSHOT.name]: captureFixture(
         SCREENSHOT,
         name,
-        pixel([0, 255, 0, 255]),
+        GREEN_PNG,
         '{ maxDiffPixels: 0 }',
       ),
     })
@@ -394,9 +406,9 @@ describe('public screenshot assertion', () => {
   test('rewrites the baseline when the update is explicit', async () => {
     const name = 'rewrites the baseline on update'
     const stem = 'rewrites-the-baseline-on-update-1'
-    const next = pixel([0, 0, 255, 255])
+    const next = BLUE_PNG
     const directory = fixture({ [SCREENSHOT.name]: captureFixture(SCREENSHOT, name, next) })
-    writeBaseline(directory, SCREENSHOT.name, stem, pixel([255, 0, 0, 255]))
+    writeBaseline(directory, SCREENSHOT.name, stem, RED_PNG)
 
     const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
 
