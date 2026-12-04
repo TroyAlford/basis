@@ -288,7 +288,6 @@ const toyTwo = '00000000-0000-4000-8000-000000000032'
  * @param database - Isolated PostgreSQL database.
  */
 async function seed(database: DatabaseContext): Promise<void> {
-  await database.use(definitions)
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
@@ -388,13 +387,8 @@ async function seed(database: DatabaseContext): Promise<void> {
 /**
  * Seed the polymorphic eligibility fixture.
  * @param database - Isolated PostgreSQL database.
- * @param model - Entity definitions to install.
  */
-async function seedEligibility(
-  database: DatabaseContext,
-  model = eligibilityDefinitions,
-): Promise<void> {
-  await database.use(model)
+async function seedEligibility(database: DatabaseContext): Promise<void> {
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
@@ -1092,7 +1086,7 @@ describe('Query parity gate', () => {
         expect(inverseSource.map(row => row.id)).toEqual([...actorCase.expected])
         expect(containsSource.map(row => row.id)).toEqual([...actorCase.expected])
       }
-    }, { owner: true })
+    }, { entities: definitions, owner: true })
   })
 
   test('enforces descendant field and collection eligibility against PostgreSQL', async () => {
@@ -1380,7 +1374,7 @@ describe('Query parity gate', () => {
         fields: ['id'],
         where: 'missing = 1',
       })).rejects.toThrow()
-    }, { owner: true })
+    }, { entities: eligibilityDefinitions, owner: true })
   })
 
   test('preserves relationship member eligibility in filtered counts', async () => {
@@ -1472,28 +1466,28 @@ describe('Query parity gate', () => {
         fields: ['id'],
         where: roleStructured,
       }).sql))
-    }, { owner: true })
+    }, { entities: definitions, owner: true })
   })
 
   test('scopes count caches to physical parent occurrences', async () => {
+    const selfDefinitions = EntityDefinitions.load(JSON.stringify({
+      entities: [{
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'manager', inverse: 'reports', target: 'Employee', type: 'Entity' },
+          {
+            cardinality: 'Many',
+            field: 'reports',
+            inverse: 'manager',
+            target: 'Employee',
+            type: 'Inverse',
+          },
+        ],
+        name: 'Employee',
+      }],
+    }))
+
     await withDatabase('count-parent-scope', null, async database => {
-      const selfDefinitions = EntityDefinitions.load(JSON.stringify({
-        entities: [{
-          fields: [
-            { field: 'id', format: 'UUID' },
-            { field: 'manager', inverse: 'reports', target: 'Employee', type: 'Entity' },
-            {
-              cardinality: 'Many',
-              field: 'reports',
-              inverse: 'manager',
-              target: 'Employee',
-              type: 'Inverse',
-            },
-          ],
-          name: 'Employee',
-        }],
-      }))
-      await database.use(selfDefinitions)
       const root = '00000000-0000-4000-8000-000000000401'
       const report = '00000000-0000-4000-8000-000000000402'
       await database.sql`
@@ -1531,12 +1525,12 @@ describe('Query parity gate', () => {
         ],
         operator: Operator.Logical.And,
       })).toEqual([])
-    }, { owner: true })
+    }, { entities: selfDefinitions, owner: true })
   })
 
   test('preserves eligibility results when sibling declarations are reversed', async () => {
     await withDatabase('polymorphic-eligibility-reversed', null, async database => {
-      await seedEligibility(database, eligibilityDefinitionsReversed)
+      await seedEligibility(database)
       const ids = async (where: string): Promise<string[]> => (
         (await queryEntity<{ id: string }>(database.sql, eligibilityDefinitionsReversed, 'A', {
           fields: ['id'],
@@ -1549,6 +1543,6 @@ describe('Query parity gate', () => {
       expect(await ids("items $contains (title = 'match')"))
         .toEqual([eligibilityB1, eligibilityC1])
       expect(await ids('items.$total = 0')).toEqual([eligibilityB3, eligibilityC3])
-    }, { owner: true })
+    }, { entities: eligibilityDefinitionsReversed, owner: true })
   })
 })

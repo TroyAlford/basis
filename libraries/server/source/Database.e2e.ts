@@ -120,11 +120,11 @@ describe('Server database lifecycle', () => {
   }, 120_000)
 
   test('creates physical tables from canonical entities and reruns safely', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [noteDefinition, accountDefinition],
+    }))
+
     await withDatabase('creates physical tables from canonical entities and reruns safely', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [noteDefinition, accountDefinition],
-      }))
-      await database.use(entities)
       await installSchema(database.sql, entities)
 
       const noteColumns = await database.sql<{
@@ -212,7 +212,7 @@ describe('Server database lifecycle', () => {
       expect(await database.query<{ score: number, title: string }>('Note', {
         fields: ['title', 'score'],
       })).toEqual([{ score: 1.5, title: 'kept' }])
-    })
+    }, { entities })
   }, 120_000)
 
   test('enforces Entity and User reference eligibility', async () => {
@@ -707,9 +707,9 @@ describe('Server database lifecycle', () => {
   }, 120_000)
 
   test('creates and indexes the universal identity root', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({ entities: [noteDefinition] }))
+
     await withDatabase('creates and indexes the universal identity root', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({ entities: [noteDefinition] }))
-      await database.use(entities)
       await installSchema(database.sql, entities)
 
       expect(await database.sql<{ columnName: string, dataType: string, isNullable: string }[]>`
@@ -749,21 +749,21 @@ describe('Server database lifecycle', () => {
           VALUES ('42', 'Abstract', 'User')
         `
       })).toMatchObject({ errno: '23514' })
-    })
+    }, { entities })
   }, 120_000)
 
-  test('uses the entity model selected by use for queries', async () => {
-    await withDatabase('uses the entity model selected by use for queries', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [{
-          fields: [
-            { field: 'id', format: 'UUID' },
-            { field: 'label', type: 'String' },
-          ],
-          name: 'Actor',
-        }],
-      }))
-      await database.use(entities)
+  test('uses the entity model selected for the fixture for queries', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [{
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'label', type: 'String' },
+        ],
+        name: 'Actor',
+      }],
+    }))
+
+    await withDatabase('uses the entity model selected for the fixture for queries', async database => {
       const id = randomUUID()
       await database.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
@@ -780,47 +780,46 @@ describe('Server database lifecycle', () => {
       })).toEqual([{ id, label: 'Selected' }])
       await expect(database.query('Note', { fields: ['id'] }))
         .rejects.toThrow('Unknown entity "Note"')
-    })
+    }, { entities })
   }, 120_000)
 
   test('stores and queries named relationships and inverse references', async () => {
-    await withDatabase('stores and queries named relationships and inverse references', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [{
-              cardinality: 'Many',
-              field: 'articles',
-              inverse: 'author',
-              target: 'Article',
-              type: 'Inverse',
-            }],
-            name: 'User',
-          },
-          { fields: [], name: 'Campaign' },
-          {
-            fields: [
-              { field: 'author', inverse: 'articles', target: 'User', type: 'Entity' },
-              { field: 'tags', items: { type: 'String' }, type: 'Array' },
-              { field: 'payload', type: 'JSON' },
-            ],
-            name: 'Article',
-          },
-        ],
-        relationships: [{
-          between: [
-            { field: 'user', inverse: 'campaigns', target: 'User' },
-            { field: 'campaign', inverse: 'members', target: 'Campaign' },
-          ],
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [{
+            cardinality: 'Many',
+            field: 'articles',
+            inverse: 'author',
+            target: 'Article',
+            type: 'Inverse',
+          }],
+          name: 'User',
+        },
+        { fields: [], name: 'Campaign' },
+        {
           fields: [
-            { field: 'role', type: 'String' },
-            { field: 'favorites', type: 'String' },
+            { field: 'author', inverse: 'articles', target: 'User', type: 'Entity' },
+            { field: 'tags', items: { type: 'String' }, type: 'Array' },
+            { field: 'payload', type: 'JSON' },
           ],
-          name: 'Membership',
-        }],
-      }))
-      await database.use(entities)
+          name: 'Article',
+        },
+      ],
+      relationships: [{
+        between: [
+          { field: 'user', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+        fields: [
+          { field: 'role', type: 'String' },
+          { field: 'favorites', type: 'String' },
+        ],
+        name: 'Membership',
+      }],
+    }))
 
+    await withDatabase('stores and queries named relationships and inverse references', async database => {
       expect(await database.sql<{
         columnName: string,
         dataType: string,
@@ -1039,50 +1038,50 @@ describe('Server database lifecycle', () => {
       })
       expect(multipleRoots.map(row => row.id)).toEqual([ada, grace, linus])
       expect(multipleRoots).toHaveLength(3)
-    })
+    }, { entities })
   }, 120_000)
 
   test('inherits relationship and inverse navigations on MTI descendants', async () => {
-    await withDatabase('inherits relationship and inverse navigations on MTI descendants', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              {
-                cardinality: 'Many',
-                field: 'articles',
-                inverse: 'author',
-                target: 'Article',
-                type: 'Inverse',
-              },
-            ],
-            name: 'User',
-          },
-          {
-            extends: 'User',
-            fields: [{ field: 'permissions', type: 'String' }],
-            name: 'SystemUser',
-          },
-          { fields: [], name: 'Campaign' },
-          {
-            fields: [{ field: 'author', inverse: 'articles', target: 'User', type: 'Entity' }],
-            name: 'Article',
-          },
-        ],
-        relationships: [{
-          between: [
-            { field: 'user', inverse: 'campaigns', target: 'User' },
-            { field: 'campaign', inverse: 'members', target: 'Campaign' },
-          ],
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
           fields: [
-            { field: 'role', type: 'String' },
-            { field: 'favorites', type: 'String' },
+            { field: 'id', format: 'UUID' },
+            {
+              cardinality: 'Many',
+              field: 'articles',
+              inverse: 'author',
+              target: 'Article',
+              type: 'Inverse',
+            },
           ],
-          name: 'Membership',
-        }],
-      }))
-      await database.use(entities)
+          name: 'User',
+        },
+        {
+          extends: 'User',
+          fields: [{ field: 'permissions', type: 'String' }],
+          name: 'SystemUser',
+        },
+        { fields: [], name: 'Campaign' },
+        {
+          fields: [{ field: 'author', inverse: 'articles', target: 'User', type: 'Entity' }],
+          name: 'Article',
+        },
+      ],
+      relationships: [{
+        between: [
+          { field: 'user', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+        fields: [
+          { field: 'role', type: 'String' },
+          { field: 'favorites', type: 'String' },
+        ],
+        name: 'Membership',
+      }],
+    }))
+
+    await withDatabase('inherits relationship and inverse navigations on MTI descendants', async database => {
       const userId = '00000000-0000-4000-8000-000000000001'
       const campaignId = '00000000-0000-4000-8000-000000000002'
       const articleId = '00000000-0000-4000-8000-000000000003'
@@ -1134,52 +1133,52 @@ describe('Server database lifecycle', () => {
         },
         id: userId,
       }])
-    })
+    }, { entities })
   }, 120_000)
 
   test('projects nested collection paths and relationship properties', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            {
+              cardinality: 'Many',
+              field: 'pets',
+              inverse: 'owner',
+              target: 'Pet',
+              type: 'Inverse',
+            },
+          ],
+          name: 'User',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'label', type: 'String' },
+            { field: 'owner', inverse: 'pets', target: 'User', type: 'Entity' },
+            {
+              cardinality: 'Many',
+              field: 'toys',
+              inverse: 'pet',
+              target: 'Toy',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Pet',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'label', type: 'String' },
+            { field: 'pet', inverse: 'toys', target: 'Pet', type: 'Entity' },
+          ],
+          name: 'Toy',
+        },
+      ],
+    }))
+
     await withDatabase('projects nested collection paths and relationship properties', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              {
-                cardinality: 'Many',
-                field: 'pets',
-                inverse: 'owner',
-                target: 'Pet',
-                type: 'Inverse',
-              },
-            ],
-            name: 'User',
-          },
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'label', type: 'String' },
-              { field: 'owner', inverse: 'pets', target: 'User', type: 'Entity' },
-              {
-                cardinality: 'Many',
-                field: 'toys',
-                inverse: 'pet',
-                target: 'Toy',
-                type: 'Inverse',
-              },
-            ],
-            name: 'Pet',
-          },
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'label', type: 'String' },
-              { field: 'pet', inverse: 'toys', target: 'Pet', type: 'Entity' },
-            ],
-            name: 'Toy',
-          },
-        ],
-      }))
-      await database.use(entities)
       const user = '00000000-0000-4000-8000-000000000101'
       const pet = '00000000-0000-4000-8000-000000000102'
       const toy = '00000000-0000-4000-8000-000000000103'
@@ -1228,26 +1227,26 @@ describe('Server database lifecycle', () => {
           }],
         },
       }])
-    })
+    }, { entities })
   }, 120_000)
 
   test('caps projected collections, reports totals and applies collection filters', async () => {
-    await withDatabase('caps projected collections, reports totals and applies collection filters', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          { fields: [{ field: 'id', format: 'UUID' }], name: 'User' },
-          { fields: [], name: 'Campaign' },
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        { fields: [{ field: 'id', format: 'UUID' }], name: 'User' },
+        { fields: [], name: 'Campaign' },
+      ],
+      relationships: [{
+        between: [
+          { field: 'user', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
         ],
-        relationships: [{
-          between: [
-            { field: 'user', inverse: 'campaigns', target: 'User' },
-            { field: 'campaign', inverse: 'members', target: 'Campaign' },
-          ],
-          fields: [{ field: 'role', type: 'String' }],
-          name: 'Membership',
-        }],
-      }))
-      await database.use(entities)
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'Membership',
+      }],
+    }))
+
+    await withDatabase('caps projected collections, reports totals and applies collection filters', async database => {
       const campaign = '00000000-0000-4000-8000-000000000201'
       const users = [
         ['00000000-0000-4000-8000-000000000202', 'Ada'],
@@ -1322,34 +1321,33 @@ describe('Server database lifecycle', () => {
       ])
       expect(paged[0]?.members.items.map(member => member.name)).toEqual(['Dan', 'Cara'])
       expect(paged[0]?.members.$total).toBe(5)
-    })
+    }, { entities })
   }, 120_000)
 
   test('enforces the complete collection projection contract', async () => {
-    await withDatabase('enforces the complete collection projection contract', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'active', type: 'Boolean' },
-              { field: 'partner', target: 'User', type: 'Entity' },
-            ],
-            name: 'User',
-          },
-          { fields: [], name: 'Campaign' },
-        ],
-        relationships: [{
-          between: [
-            { field: 'user', inverse: 'campaigns', target: 'User' },
-            { field: 'campaign', inverse: 'members', target: 'Campaign' },
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'active', type: 'Boolean' },
+            { field: 'partner', target: 'User', type: 'Entity' },
           ],
-          fields: [{ field: 'role', type: 'String' }],
-          name: 'Membership',
-        }],
-      }))
-      await database.use(entities)
+          name: 'User',
+        },
+        { fields: [], name: 'Campaign' },
+      ],
+      relationships: [{
+        between: [
+          { field: 'user', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'Membership',
+      }],
+    }))
 
+    await withDatabase('enforces the complete collection projection contract', async database => {
       expect(() => compileEntityQuery(entities, 'Campaign', {
         fields: ['id', 'members{$limit:1,$limit:2}'],
       })).toThrow('repeated')
@@ -1512,32 +1510,32 @@ describe('Server database lifecycle', () => {
         { id: tiedCampaign },
         { id: emptyCampaign },
       ])
-    })
+    }, { entities })
   }, 120_000)
 
   test('does not project collection ordering fields unless requested', async () => {
-    await withDatabase('does not project collection ordering fields unless requested', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'email', type: 'String' },
-            ],
-            name: 'User',
-          },
-          { fields: [], name: 'Campaign' },
-        ],
-        relationships: [{
-          between: [
-            { field: 'user', inverse: 'campaigns', target: 'User' },
-            { field: 'campaign', inverse: 'members', target: 'Campaign' },
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'email', type: 'String' },
           ],
-          fields: [{ field: 'role', type: 'String' }],
-          name: 'Membership',
-        }],
-      }))
-      await database.use(entities)
+          name: 'User',
+        },
+        { fields: [], name: 'Campaign' },
+      ],
+      relationships: [{
+        between: [
+          { field: 'user', inverse: 'campaigns', target: 'User' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'Membership',
+      }],
+    }))
+
+    await withDatabase('does not project collection ordering fields unless requested', async database => {
       const campaign = '00000000-0000-4000-8000-000000000a01'
       const members = [
         ['00000000-0000-4000-8000-000000000a11', 'c@example.com'],
@@ -1609,44 +1607,44 @@ describe('Server database lifecycle', () => {
         expect(new Set(paged.map(item => item.id)).size).toBe(members.length)
         expect(paged.every(item => 'email' in item === includeEmail)).toBe(true)
       }
-    })
+    }, { entities })
   }, 120_000)
 
   test('supports reciprocal One and Many navigation with unique ownership', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            {
+              cardinality: 'Many',
+              field: 'pets',
+              inverse: 'owner',
+              target: 'Pet',
+              type: 'Inverse',
+            },
+            {
+              cardinality: 'One',
+              field: 'pet',
+              inverse: 'guardian',
+              target: 'Pet',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Person',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
+            { field: 'guardian', inverse: 'pet', target: 'Person', type: 'Entity' },
+          ],
+          name: 'Pet',
+        },
+      ],
+    }))
+
     await withDatabase('supports reciprocal One and Many navigation with unique ownership', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              {
-                cardinality: 'Many',
-                field: 'pets',
-                inverse: 'owner',
-                target: 'Pet',
-                type: 'Inverse',
-              },
-              {
-                cardinality: 'One',
-                field: 'pet',
-                inverse: 'guardian',
-                target: 'Pet',
-                type: 'Inverse',
-              },
-            ],
-            name: 'Person',
-          },
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
-              { field: 'guardian', inverse: 'pet', target: 'Person', type: 'Entity' },
-            ],
-            name: 'Pet',
-          },
-        ],
-      }))
-      await database.use(entities)
       await installSchema(database.sql, entities)
       await installSchema(database.sql, entities)
 
@@ -1775,51 +1773,51 @@ describe('Server database lifecycle', () => {
           },
         },
       }])
-    }, { fresh: true })
+    }, { entities, fresh: true })
   }, 120_000)
 
   test('evaluates collection contains, universal, and empty semantics on real edges', async () => {
-    await withDatabase('collection-contains-semantics', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'title', type: 'String' },
-              {
-                cardinality: 'Many',
-                field: 'pets',
-                inverse: 'owner',
-                target: 'Pet',
-                type: 'Inverse',
-              },
-            ],
-            name: 'Person',
-          },
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'age', type: 'Number' },
-              { field: 'title', type: 'String' },
-              { field: 'nickname', type: 'String' },
-              { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
-              { field: 'vaccinated', type: 'Boolean' },
-              { field: 'vet', target: 'Person', type: 'Entity' },
-            ],
-            name: 'Pet',
-          },
-          { fields: [{ field: 'id', format: 'UUID' }], name: 'Campaign' },
-        ],
-        relationships: [{
-          between: [
-            { field: 'person', inverse: 'campaigns', target: 'Person' },
-            { field: 'campaign', inverse: 'members', target: 'Campaign' },
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'title', type: 'String' },
+            {
+              cardinality: 'Many',
+              field: 'pets',
+              inverse: 'owner',
+              target: 'Pet',
+              type: 'Inverse',
+            },
           ],
-          fields: [{ field: 'role', type: 'String' }],
-          name: 'Membership',
-        }],
-      }))
-      await database.use(entities)
+          name: 'Person',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'age', type: 'Number' },
+            { field: 'title', type: 'String' },
+            { field: 'nickname', type: 'String' },
+            { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
+            { field: 'vaccinated', type: 'Boolean' },
+            { field: 'vet', target: 'Person', type: 'Entity' },
+          ],
+          name: 'Pet',
+        },
+        { fields: [{ field: 'id', format: 'UUID' }], name: 'Campaign' },
+      ],
+      relationships: [{
+        between: [
+          { field: 'person', inverse: 'campaigns', target: 'Person' },
+          { field: 'campaign', inverse: 'members', target: 'Campaign' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'Membership',
+      }],
+    }))
+
+    await withDatabase('collection-contains-semantics', async database => {
       const ada = '00000000-0000-4000-8000-000000000001'
       const grace = '00000000-0000-4000-8000-000000000002'
       const linus = '00000000-0000-4000-8000-000000000003'
@@ -1954,51 +1952,51 @@ describe('Server database lifecycle', () => {
       )
       expect(projected.map(row => row.id)).toEqual([ada, grace])
       expect(projected[0]?.pets.$total).toBe(2)
-    })
+    }, { entities })
   }, 120_000)
 
   test('evaluates descendant fields and references inside collection predicates', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'title', type: 'String' },
+            { field: 'manager', target: 'Person', type: 'Entity' },
+            {
+              cardinality: 'Many',
+              field: 'pets',
+              inverse: 'owner',
+              target: 'Base',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Person',
+        },
+        {
+          fields: [
+            { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
+            { field: 'label', type: 'String' },
+          ],
+          name: 'Base',
+        },
+        {
+          extends: 'Base',
+          fields: [
+            { field: 'trait', type: 'String' },
+            { field: 'mentor', target: 'Person', type: 'Entity' },
+          ],
+          name: 'Dog',
+        },
+        {
+          extends: 'Base',
+          fields: [{ field: 'lives', type: 'Number' }],
+          name: 'Cat',
+        },
+      ],
+    }))
+
     await withDatabase('evaluates descendant fields and references inside collection predicates', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'title', type: 'String' },
-              { field: 'manager', target: 'Person', type: 'Entity' },
-              {
-                cardinality: 'Many',
-                field: 'pets',
-                inverse: 'owner',
-                target: 'Base',
-                type: 'Inverse',
-              },
-            ],
-            name: 'Person',
-          },
-          {
-            fields: [
-              { field: 'owner', inverse: 'pets', target: 'Person', type: 'Entity' },
-              { field: 'label', type: 'String' },
-            ],
-            name: 'Base',
-          },
-          {
-            extends: 'Base',
-            fields: [
-              { field: 'trait', type: 'String' },
-              { field: 'mentor', target: 'Person', type: 'Entity' },
-            ],
-            name: 'Dog',
-          },
-          {
-            extends: 'Base',
-            fields: [{ field: 'lives', type: 'Number' }],
-            name: 'Cat',
-          },
-        ],
-      }))
-      await database.use(entities)
       const ada = '00000000-0000-4000-8000-000000000001'
       const grace = '00000000-0000-4000-8000-000000000002'
       const linus = '00000000-0000-4000-8000-000000000003'
@@ -2111,23 +2109,23 @@ describe('Server database lifecycle', () => {
         fields: ['id'],
         where: `pets $contains (mentor.${nineHops}.title = 'x')`,
       })).toThrow('maximum depth')
-    })
+    }, { entities })
   }, 120_000)
 
   test('evaluates native Array and opaque JSON predicates', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [{
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'tags', items: { type: 'String' }, type: 'Array' },
+          { field: 'scores', items: { type: 'Number' }, type: 'Array' },
+          { field: 'payload', type: 'JSON' },
+        ],
+        name: 'Note',
+      }],
+    }))
+
     await withDatabase('evaluates native Array and opaque JSON predicates', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [{
-          fields: [
-            { field: 'id', format: 'UUID' },
-            { field: 'tags', items: { type: 'String' }, type: 'Array' },
-            { field: 'scores', items: { type: 'Number' }, type: 'Array' },
-            { field: 'payload', type: 'JSON' },
-          ],
-          name: 'Note',
-        }],
-      }))
-      await database.use(entities)
       const one = '00000000-0000-4000-8000-000000000001'
       const two = '00000000-0000-4000-8000-000000000002'
       const three = '00000000-0000-4000-8000-000000000003'
@@ -2210,21 +2208,21 @@ describe('Server database lifecycle', () => {
         fields: ['id'],
         where: 'payload $eq {}',
       })).toThrow('not valid')
-    })
+    }, { entities })
   }, 120_000)
 
   test('rejects unsafe JSON numeric literals without matching neighbors', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [{
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'payload', type: 'JSON' },
+        ],
+        name: 'Note',
+      }],
+    }))
+
     await withDatabase('rejects unsafe JSON numeric literals without matching neighbors', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [{
-          fields: [
-            { field: 'id', format: 'UUID' },
-            { field: 'payload', type: 'JSON' },
-          ],
-          name: 'Note',
-        }],
-      }))
-      await database.use(entities)
       const exact = '00000000-0000-4000-8000-000000000001'
       const unsafe = '00000000-0000-4000-8000-000000000002'
       const decimal = '00000000-0000-4000-8000-000000000003'
@@ -2269,7 +2267,7 @@ describe('Server database lifecycle', () => {
           value: { account: 9007199254740992 },
         },
       })).toThrow('safe integer range')
-    })
+    }, { entities })
   }, 120_000)
 
   test('rejects index name collisions on fresh tables', async () => {
@@ -2342,37 +2340,37 @@ describe('Server database lifecycle', () => {
   }, 120_000)
 
   test('projects inverse navigations for inherited and multiple roots', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            {
+              cardinality: 'Many',
+              field: 'visits',
+              inverse: 'pet',
+              target: 'Visit',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Pet',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'Snowflake' },
+            { field: 'pet', inverse: 'visits', target: 'Pet', type: 'Entity' },
+          ],
+          name: 'Visit',
+        },
+        {
+          extends: 'Visit',
+          fields: [{ field: 'notes', type: 'String' }],
+          name: 'SpecialVisit',
+        },
+      ],
+    }))
+
     await withDatabase('projects inverse navigations for inherited and multiple roots', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              {
-                cardinality: 'Many',
-                field: 'visits',
-                inverse: 'pet',
-                target: 'Visit',
-                type: 'Inverse',
-              },
-            ],
-            name: 'Pet',
-          },
-          {
-            fields: [
-              { field: 'id', format: 'Snowflake' },
-              { field: 'pet', inverse: 'visits', target: 'Pet', type: 'Entity' },
-            ],
-            name: 'Visit',
-          },
-          {
-            extends: 'Visit',
-            fields: [{ field: 'notes', type: 'String' }],
-            name: 'SpecialVisit',
-          },
-        ],
-      }))
-      await database.use(entities)
       const petOne = '00000000-0000-4000-8000-000000000001'
       const petTwo = '00000000-0000-4000-8000-000000000002'
       await database.sql`
@@ -2415,7 +2413,7 @@ describe('Server database lifecycle', () => {
           visits: { $matched: 0, $total: 0, items: [] },
         },
       ])
-    })
+    }, { entities })
   }, 120_000)
 
   test('enforces MTI final-state integrity for direct SQL', async () => {
@@ -2481,11 +2479,11 @@ describe('Server database lifecycle', () => {
   }, 120_000)
 
   test('filters numeric values with each comparison operator', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [numberRowDefinition],
+    }))
+
     await withDatabase('filters numeric values with each comparison operator', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [numberRowDefinition],
-      }))
-      await database.use(entities)
       await database.sql`
         WITH rows AS (
           SELECT gen_random_uuid()::TEXT AS id, value
@@ -2526,33 +2524,31 @@ describe('Server database lifecycle', () => {
         ],
         operator: Operator.Logical.And,
       })).toEqual([{ value: 3 }, { value: 4 }, { value: 5 }, { value: 6 }])
-    })
+    }, { entities })
   }, 120_000)
 
   test('creates and enforces many-to-one foreign keys', async () => {
+    const entities = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'author', target: 'MtiUser', type: 'Entity' },
+            { field: 'title', type: 'String' },
+          ],
+          name: 'Post',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'Snowflake' },
+            { field: 'label', type: 'String' },
+          ],
+          name: 'MtiUser',
+        },
+      ],
+    }))
+
     await withDatabase('creates and enforces many-to-one foreign keys', async database => {
-      const entities = EntityDefinitions.load(JSON.stringify({
-        entities: [
-          {
-            fields: [
-              { field: 'id', format: 'UUID' },
-              { field: 'author', target: 'MtiUser', type: 'Entity' },
-              { field: 'title', type: 'String' },
-            ],
-            name: 'Post',
-          },
-          {
-            fields: [
-              { field: 'id', format: 'Snowflake' },
-              { field: 'label', type: 'String' },
-            ],
-            name: 'MtiUser',
-          },
-        ],
-      }))
-
-      await database.use(entities)
-
       const constraints = await database.sql<{ definition: string }[]>`
         SELECT pg_get_constraintdef(oid) AS definition
         FROM pg_constraint
@@ -2609,7 +2605,7 @@ describe('Server database lifecycle', () => {
         SELECT COUNT(*)::INT AS count
         FROM "Post"
       `).toEqual([{ count: 1 }])
-    })
+    }, { entities })
   }, 120_000)
 
   test('creates cyclic foreign keys and validates deferred references', async () => {
