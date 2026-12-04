@@ -196,7 +196,11 @@ describe('Public database fixture isolation', () => {
       await expect(database.create('OwnerProof', { id, name: 'ordinary' }))
         .rejects.toThrow(/authoriz|row-level security/i)
 
-      await database.asOwner(async ownerDatabase => {
+      const ordinaryQuery = database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id },
+      })
+      const ownerWrite = database.asOwner(async ownerDatabase => {
         await ownerDatabase.tx(async sql => {
           const [actor] = await sql<{ actor: string }[]>`
             SELECT current_setting('actor.id', TRUE) AS actor
@@ -205,7 +209,8 @@ describe('Public database fixture isolation', () => {
           await sql.create('OwnerProof', { id, name: 'owner' })
         })
       })
-
+      const [ordinaryRows] = await Promise.all([ordinaryQuery, ownerWrite])
+      expect(ordinaryRows).toEqual([])
       expect(await database.query('OwnerProof', {
         fields: ['id', 'name'],
         where: { id },
@@ -350,6 +355,201 @@ describe('Public database fixture isolation', () => {
     await withDatabase('public-rollback-forced-read', null, async database => {
       expect(await database.query('Owner', { fields: ['id'], where: { label: forcedTitle } }))
         .toHaveLength(0)
+    })
+  })
+})
+
+describe('Borrowed transaction savepoint coordination', () => {
+  test('returns results from concurrent public queries', async () => {
+    await withDatabase('public-concurrent-queries', null, async database => {
+      const [first, second] = await Promise.all([
+        database.query<{ label: string }>('Owner', {
+          fields: ['label'],
+          where: { id: fixtureRows.ownerA },
+        }),
+        database.query<{ label: string }>('Owner', {
+          fields: ['label'],
+          where: { id: fixtureRows.ownerB },
+        }),
+      ])
+      expect(first).toEqual([{ label: 'A' }])
+      expect(second).toEqual([{ label: 'B' }])
+    })
+  })
+
+  test('runs independent concurrent mutations without corrupting sibling savepoints', async () => {
+    const firstLabel = `concurrent-create-a-${randomUUID()}`
+    const secondLabel = `concurrent-create-b-${randomUUID()}`
+    await withDatabase('public-concurrent-mutations', null, async database => {
+      const [first, second] = await Promise.all([
+        database.create('Owner', { label: firstLabel, name: firstLabel }),
+        database.create('Owner', { label: secondLabel, name: secondLabel }),
+      ])
+      expect(first).toMatchObject({ label: firstLabel })
+      expect(second).toMatchObject({ label: secondLabel })
+      expect(await database.query('Owner', {
+        fields: ['id', 'label'],
+        where: { label: firstLabel },
+      })).toEqual([{ id: first.id, label: firstLabel }])
+      expect(await database.query('Owner', {
+        fields: ['id', 'label'],
+        where: { label: secondLabel },
+      })).toEqual([{ id: second.id, label: secondLabel }])
+    })
+  })
+
+  test('does not let a rejected concurrent operation poison later work', async () => {
+    const rejectedTitle = `rejected-record-${randomUUID()}`
+    const acceptedLabel = `accepted-owner-${randomUUID()}`
+    const laterLabel = `later-owner-${randomUUID()}`
+    await withDatabase('public-concurrent-rejection', null, async database => {
+      const [rejected, accepted] = await Promise.allSettled([
+        database.create('Record', { status: 'invalid', title: rejectedTitle }),
+        database.create('Owner', { label: acceptedLabel, name: acceptedLabel }),
+      ])
+      expect(rejected.status).toBe('rejected')
+      expect(accepted.status).toBe('fulfilled')
+      if (accepted.status !== 'fulfilled') throw new Error('Expected the sibling mutation to succeed')
+      expect(accepted.value).toMatchObject({ label: acceptedLabel })
+
+      const later = await database.create('Owner', { label: laterLabel, name: laterLabel })
+      expect(later).toMatchObject({ label: laterLabel })
+      expect(await database.query('Record', {
+        fields: ['id'],
+        where: { title: rejectedTitle },
+      })).toEqual([])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: laterLabel },
+      })).toEqual([{ id: later.id }])
+    })
+  })
+
+  test('preserves completed sibling work when another operation rolls back', async () => {
+    const keptLabel = `kept-owner-${randomUUID()}`
+    const rolledBackLabel = `rolled-back-owner-${randomUUID()}`
+    await withDatabase('public-rollback-preserves-sibling', null, async database => {
+      const kept = await database.create('Owner', { label: keptLabel, name: keptLabel })
+      await expect(database.tx(async sql => {
+        await sql.create('Owner', { label: rolledBackLabel, name: rolledBackLabel })
+        throw new Error('rollback sibling')
+      })).rejects.toThrow('rollback sibling')
+
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: keptLabel },
+      })).toEqual([{ id: kept.id }])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: rolledBackLabel },
+      })).toEqual([])
+    })
+  })
+
+  test('keeps nested explicit savepoints usable', async () => {
+    const outerLabel = `outer-owner-${randomUUID()}`
+    const failedLabel = `failed-inner-owner-${randomUUID()}`
+    const keptLabel = `kept-inner-owner-${randomUUID()}`
+    await withDatabase('public-nested-savepoints', null, async database => {
+      await database.tx(async sql => {
+        await sql.savepoint(async outer => {
+          await outer.create('Owner', { label: outerLabel, name: outerLabel })
+          await expect(outer.savepoint(async inner => {
+            await inner.create('Owner', { label: failedLabel, name: failedLabel })
+            throw new Error('inner rollback')
+          })).rejects.toThrow('inner rollback')
+          await outer.savepoint(async inner => {
+            await inner.create('Owner', { label: keptLabel, name: keptLabel })
+          })
+        })
+      })
+
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: outerLabel },
+      })).toHaveLength(1)
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: failedLabel },
+      })).toEqual([])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: keptLabel },
+      })).toHaveLength(1)
+    })
+  })
+
+  test('serializes concurrent nested explicit savepoints', async () => {
+    const firstLabel = `concurrent-nested-a-${randomUUID()}`
+    const secondLabel = `concurrent-nested-b-${randomUUID()}`
+    const labels = [firstLabel, secondLabel]
+    await withDatabase('public-concurrent-nested-savepoints', null, async database => {
+      const records = await database.tx(async sql => (
+        Promise.all(labels.map(label => (
+          sql.savepoint(async inner => inner.create('Owner', { label, name: label }))
+        )))
+      ))
+      expect(records.map(record => record.label)).toEqual(labels)
+      expect(await database.query('Owner', {
+        fields: ['id', 'label'],
+        where: { label: firstLabel },
+      })).toEqual([{ id: records[0]?.id, label: firstLabel }])
+      expect(await database.query('Owner', {
+        fields: ['id', 'label'],
+        where: { label: secondLabel },
+      })).toEqual([{ id: records[1]?.id, label: secondLabel }])
+    })
+  })
+
+  test('keeps restricted actors restricted during concurrent savepoint work', async () => {
+    const id = randomUUID()
+    await withDatabase('public-concurrent-authorization', publicActor, async database => {
+      const [rows, denied] = await Promise.all([
+        database.query<{ id: string }>('OwnerProof', {
+          fields: ['id'],
+          where: { id },
+        }),
+        database.create('OwnerProof', { id, name: 'forbidden' }).then(
+          () => false,
+          error => /authorization|row-level security/i.test(String(error)),
+        ),
+      ])
+      expect(rows).toEqual([])
+      expect(denied).toBe(true)
+      expect(await database.query('OwnerProof', {
+        fields: ['id'],
+        where: { id },
+      })).toEqual([])
+    }, ownerProofOptions)
+  })
+
+  test('rolls back concurrent mutations with the outer fixture transaction', async () => {
+    const firstLabel = `concurrent-rollback-a-${randomUUID()}`
+    const secondLabel = `concurrent-rollback-b-${randomUUID()}`
+    await withDatabase('public-concurrent-rollback-write', null, async database => {
+      await Promise.all([
+        database.create('Owner', { label: firstLabel, name: firstLabel }),
+        database.create('Owner', { label: secondLabel, name: secondLabel }),
+      ])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: firstLabel },
+      })).toHaveLength(1)
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: secondLabel },
+      })).toHaveLength(1)
+    })
+
+    await withDatabase('public-concurrent-rollback-read', null, async database => {
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: firstLabel },
+      })).toEqual([])
+      expect(await database.query('Owner', {
+        fields: ['id'],
+        where: { label: secondLabel },
+      })).toEqual([])
     })
   })
 })

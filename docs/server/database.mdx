@@ -691,7 +691,7 @@ The callback owns its asynchronous work: await it before returning. Basis resolv
 
 ### Savepoints
 
-`sql.savepoint(callback)` provides partial rollback inside the outer transaction. Catching the savepoint failure leaves the outer transaction usable:
+`sql.savepoint(callback)` provides partial rollback inside the outer transaction. Concurrent savepoint scopes on one native transaction are serialized: sibling scopes wait for the active sibling, while nested savepoints still run inside their parent. Independent transactions are not serialized. Catching the savepoint failure leaves the outer transaction usable:
 
 ```ts
 await server.db.tx(async sql => {

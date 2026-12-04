@@ -1,6 +1,7 @@
 import { runAsync } from 'basis/utilities'
 import type { TransactionSQL } from 'bun'
 import { SQL } from 'bun'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { currentActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
 import { ManagedPostgresService } from './ManagedPostgresService'
@@ -450,7 +451,10 @@ export class PostgresDatabase implements OwnerDatabase {
     let operation: Promise<T>
     if (active && native) {
       const savepoint = active.savepoint as DatabaseTransactionExtensions['savepoint']
-      operation = savepoint(child => execute(child, native))
+      operation = savepoint(child => {
+        this.#assertUsable()
+        return execute(child, native)
+      })
     } else {
       operation = (this.#sql as SQL).begin(async transaction => {
         const lifecycle = new MutationLifecycle(this.#guard)
@@ -518,29 +522,85 @@ interface SavepointResult<T> {
 /** Native savepoint overload that accepts the callback before its optional name. */
 type NamedSavepoint = <T>(work: () => Promise<SavepointResult<T>>, name: string) => Promise<SavepointResult<T>>
 
+/** Package-internal lifecycle that follows the serialized native savepoint. */
+interface SavepointLifecycle {
+  /** Run after the scope acquires the transaction and before native work. */
+  enter?: () => void,
+  /** Run after native savepoint settlement and before the next sibling begins. */
+  exit?: () => void,
+}
+
+/** One active savepoint nesting level on a borrowed native transaction. */
+interface SavepointScope {
+  /** Nesting level; sibling savepoints share a depth and run in order. */
+  readonly depth: number,
+  /** Native transaction that owns the savepoints. */
+  readonly transaction: TransactionSQL,
+}
+
+const savepointScope = new AsyncLocalStorage<SavepointScope>()
+const savepointQueues = new WeakMap<object, Promise<void>[]>()
+
+/**
+ * Run work after earlier savepoints at the same transaction depth settle.
+ *
+ * PostgreSQL releases later savepoints when an earlier sibling is released, so
+ * overlapping siblings on one connection are invalid. Separate native
+ * transactions never share a queue, and a nested savepoint uses the next depth
+ * rather than waiting on its own parent.
+ * @param transaction - Native transaction that owns the savepoint.
+ * @param work - Complete savepoint scope to run.
+ * @returns The work result.
+ */
+function serializeSavepoint<T>(
+  transaction: TransactionSQL,
+  work: () => Promise<T>,
+): Promise<T> {
+  const active = savepointScope.getStore()
+  const depth = active?.transaction === transaction ? active.depth + 1 : 0
+  const queues = savepointQueues.get(transaction) ?? []
+  savepointQueues.set(transaction, queues)
+  const previous = queues[depth] ?? Promise.resolve()
+  const operation = previous.then(() => savepointScope.run(
+    { depth, transaction },
+    work,
+  ))
+  queues[depth] = operation.then(() => undefined, () => undefined)
+  return operation
+}
+
 /**
  * Run work inside one native savepoint while preserving the caller result.
  * @param tx - Native transaction client that owns the savepoint.
  * @param work - Work to run inside the savepoint.
  * @param name - Optional caller-provided savepoint name.
+ * @param lifecycle - Optional callbacks that bracket the serialized native scope.
  * @returns The work result after release or rollback.
  */
 export async function runSavepoint<T>(
   tx: TransactionSQL,
   work: () => T | Promise<T>,
   name?: string,
+  lifecycle: SavepointLifecycle = {},
 ): Promise<T> {
-  const restore = snapshotWrittenSubjects(tx)
-  try {
-    const callback = async (): Promise<SavepointResult<T>> => ({ result: await work() })
-    const outcome = name === undefined
-      ? await tx.savepoint(callback) as SavepointResult<T>
-      : await (tx.savepoint as unknown as NamedSavepoint)(callback, name)
-    return outcome.result
-  } catch (error) {
-    restore()
-    throw error
-  }
+  return serializeSavepoint(tx, async () => {
+    const restore = snapshotWrittenSubjects(tx)
+    let entered = false
+    try {
+      lifecycle.enter?.()
+      entered = true
+      const callback = async (): Promise<SavepointResult<T>> => ({ result: await work() })
+      const outcome = name === undefined
+        ? await tx.savepoint(callback) as SavepointResult<T>
+        : await (tx.savepoint as unknown as NamedSavepoint)(callback, name)
+      return outcome.result
+    } catch (error) {
+      restore()
+      throw error
+    } finally {
+      if (entered) lifecycle.exit?.()
+    }
+  })
 }
 
 /**
