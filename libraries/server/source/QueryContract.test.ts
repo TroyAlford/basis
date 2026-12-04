@@ -491,42 +491,6 @@ describe('Query contract', () => {
     expect(source.sql.match(/LEFT JOIN "authorized_Person"/g)).toHaveLength(2)
   })
 
-  test('supports projections beyond the former path and work capacities', () => {
-    const largeDefinitions = EntityDefinitions.load(JSON.stringify({
-      entities: [
-        {
-          fields: [
-            { field: 'id', format: 'UUID' },
-            { field: 'node', target: 'Node', type: 'Entity' },
-          ],
-          name: 'Root',
-        },
-        {
-          fields: [
-            { field: 'id', format: 'UUID' },
-            ...Array.from({ length: 82 }, (_, index) => ({
-              field: `value${index}`,
-              type: 'String',
-            })),
-          ],
-          name: 'Node',
-        },
-      ],
-    }))
-    const fields = [
-      'id',
-      'node',
-      ...Array.from({ length: 82 }, (_, index) => `node.value${index}`),
-    ]
-    expect(fields).toHaveLength(84)
-    const compiled = compileEntityQuery(largeDefinitions, 'Root', { fields })
-    expect(compiled.sql).toContain('"value81"')
-    expect(() => compileEntityQuery(largeDefinitions, 'Root', {
-      fields,
-      where: 'missing = true',
-    })).toThrow('Unknown field')
-  })
-
   test('enforces reference depth and target identity format in filters', () => {
     const treeDefinitions = EntityDefinitions.load(JSON.stringify({
       entities: [{
@@ -551,6 +515,36 @@ describe('Query contract', () => {
     expect(() => compileEntityQuery(treeDefinitions, 'TreeNode', {
       fields: ['id'],
       where: { [nine]: 'x' },
+    })).toThrow('maximum depth')
+
+    const collectionDepthDefinitions = EntityDefinitions.load(JSON.stringify({
+      entities: Array.from({ length: 10 }, (_, index) => ({
+        fields: [
+          { field: 'id', format: 'UUID' },
+          ...(index === 0 ? [] : [{
+            field: 'previous',
+            inverse: 'next',
+            target: `Node${index - 1}`,
+            type: 'Entity',
+          }]),
+          ...(index === 9 ? [] : [{
+            cardinality: 'Many',
+            field: 'next',
+            inverse: 'previous',
+            target: `Node${index + 1}`,
+            type: 'Inverse',
+          }]),
+        ],
+        name: `Node${index}`,
+      })),
+    }))
+    const eightCollections = Array.from({ length: 8 }, () => 'next').join('.')
+    const nineCollections = Array.from({ length: 9 }, () => 'next').join('.')
+    expect(() => compileEntityQuery(collectionDepthDefinitions, 'Node0', {
+      fields: [eightCollections],
+    })).not.toThrow()
+    expect(() => compileEntityQuery(collectionDepthDefinitions, 'Node0', {
+      fields: [nineCollections],
     })).toThrow('maximum depth')
 
     expect(() => compileEntityQuery(definitions, 'Pet', {

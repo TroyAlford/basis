@@ -285,7 +285,7 @@ const referencePaths = [
 - The path must be unambiguous across abstract/descendant targets. A field with incompatible target declarations is rejected rather than guessed per row.
 - A missing or null reference behaves as `NULL` for the terminal scalar. Non-null comparisons are false; `$eq null` matches absent/null, and `$ne null` matches present non-null values.
 - For a scalar-ending reference path, `$empty` remains String-only and treats a null/missing reference as empty; collection `$empty` is defined separately in stage 18.
-- The path uses the existing single-statement reference joins and the same eight-reference-hop limit as projection. Runtime row identity is never inspected to detect cycles.
+- The path uses the existing single-statement reference joins and the same eight-navigational-hop limit as projection. Runtime row identity is never inspected to detect cycles.
 - Sorting by a dotted reference path remains excluded in stages 16–20; `orderBy` continues to accept only root/effective scalar fields.
 
 ## Stage 18 — collection comparisons (implemented)
@@ -378,7 +378,7 @@ const collectionComparisons = [
 - `$empty` tests zero related items. On a relationship navigation, `$eq null` is invalid; `pets !$empty` means at least one related item, independent of any inner predicate.
 - `pets $contains [(P), (Q)]` means `Contains(P) AND Contains(Q)`. P and Q may be satisfied by different items. `pets $contains (P $and Q)` means one item satisfies both. `pets $contains (P $or Q)` means one item satisfies either. Empty bracketed requirement lists are rejected.
 - A structured `filters` array contains independent requirements. A one-item `filters` array containing an `$and`, `$or`, or `$not` tree applies that whole tree to one member. `$all` accepts exactly one member predicate.
-- Inner predicates are relative to the collection item and may use the item’s scalar or singular-reference paths, including terminal identity equality and `null`; reference paths retain the same eight-hop limit as projection. Named N:M relationship properties use the established lowercase prefix, such as `membership.role`. The prefix is not available on inverse collections, and Array or JSON relationship properties are rejected as predicate targets.
+- Inner predicates are relative to the collection item and may use the item’s scalar or singular-reference paths, including terminal identity equality and `null`; reference paths retain the same eight-navigational-hop limit as projection. Named N:M relationship properties use the established lowercase prefix, such as `membership.role`. The prefix is not available on inverse collections, and Array or JSON relationship properties are rejected as predicate targets.
 - Collection comparisons preserve two-valued null behavior. A null inner scalar makes a non-null comparison false; its negation is true, and a null field is a counterexample to `$all`. `$all` uses a total counterexample: a member that cannot satisfy the member predicate, including one that does not declare the member path, is a counterexample. Ordinary negated member predicates remain guarded and do not match an inapplicable member.
 - Each independent requirement compiles to its own correlated `EXISTS`; negation uses the shared logical operator with null-safe two-valued semantics. The query remains one parameterized SQL statement. Nested collection comparisons are supported within the existing reference-depth limit. Unbounded traversal, N+1 lookups, and application-side child hydration are rejected.
 

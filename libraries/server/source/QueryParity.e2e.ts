@@ -1287,6 +1287,7 @@ describe('Query parity gate', () => {
     const markScalars = Array.from({ length: 12 }, (_, index) => `mark${index}`)
     const largeDefinitions = EntityDefinitions.load(JSON.stringify({
       entities: [
+        { fields: [], name: 'User' },
         {
           fields: [
             { field: 'id', format: 'UUID' },
@@ -1367,80 +1368,107 @@ describe('Query parity gate', () => {
       .toBeGreaterThan(128)
 
     const rootId = randomUUID()
-    const branches = Array.from({ length: 120 }, () => randomUUID())
-    const leaves = branches.map(() => randomUUID())
-    const marks = leaves.map(() => randomUUID())
+    const branchIds = Array.from({ length: 120 }, () => randomUUID())
+    const leafIds = branchIds.map(() => randomUUID())
+    const markIds = leafIds.map(() => randomUUID())
+    const scalarValues = (prefix: string, count: number, index: number): Record<string, string> => (
+      Object.fromEntries(Array.from({ length: count }, (_, field) => (
+        [`${prefix}${field}`, `${prefix}-${index}-${field}`]
+      )))
+    )
+    interface ScalarRow {
+      readonly [field: string]: unknown,
+      readonly id: string,
+      readonly label: string,
+    }
     interface LargeRow {
       readonly branches: {
         readonly $matched: number,
         readonly $total: number,
-        readonly items: readonly {
-          readonly id: string,
-          readonly label: string,
+        readonly items: readonly (ScalarRow & {
           readonly leaves: {
-            readonly items: readonly {
-              readonly id: string,
-              readonly label: string,
+            readonly $matched: number,
+            readonly $total: number,
+            readonly items: readonly (ScalarRow & {
               readonly marks: {
-                readonly items: readonly { readonly id: string, readonly label: string }[],
+                readonly $matched: number,
+                readonly $total: number,
+                readonly items: readonly ScalarRow[],
               },
-            }[],
+            })[],
           },
-        }[],
+        })[],
       },
       readonly id: string,
+      readonly label: string,
+      readonly revision: number,
     }
     await withDatabase('large-aggregate', null, async database => {
-      await database.sql`
-        INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${rootId}, 'Large Root', 'Root')
-      `
-      await database.sql`
-        INSERT INTO "Root" ("id", "label", "revision")
-        VALUES (${rootId}, 'Large Root', 1)
-      `
-      for (const [index, branchId] of branches.entries()) {
-        const leafId = leaves[index] as string
-        const markId = marks[index] as string
-        await database.sql`
-          INSERT INTO "Entity" ("id", "name", "entity")
-          VALUES
-            (${branchId}, ${`Branch ${index}`}, 'Branch'),
-            (${leafId}, ${`Leaf ${index}`}, 'Leaf'),
-            (${markId}, ${`Mark ${index}`}, 'Mark')
-        `
-        await database.sql`
-          INSERT INTO "Branch" ("id", "label", "root.id")
-          VALUES (${branchId}, ${`Branch ${index}`}, ${rootId})
-        `
-        await database.sql`
-          INSERT INTO "Leaf" ("id", "label", "branch.id")
-          VALUES (${leafId}, ${`Leaf ${index}`}, ${branchId})
-        `
-        await database.sql`
-          INSERT INTO "Mark" ("id", "label", "leaf.id")
-          VALUES (${markId}, ${`Mark ${index}`}, ${leafId})
-        `
-      }
-      const compiled = compileEntityQuery(largeDefinitions, 'Root', {
-        fields,
-        limit: null,
-        where: { id: rootId },
-      })
+      await database.create('Root', { id: rootId, label: 'Large Root', name: 'Large Root', revision: 7 })
+      await database.create('Branch', branchIds.map((id, index) => ({
+        id,
+        label: `Branch ${index}`,
+        name: `Branch ${index}`,
+        root: rootId,
+        ...scalarValues('branch', branchScalars.length, index),
+      })))
+      await database.create('Leaf', leafIds.map((id, index) => ({
+        branch: branchIds[index] as string,
+        id,
+        label: `Leaf ${index}`,
+        name: `Leaf ${index}`,
+        ...scalarValues('leaf', leafScalars.length, index),
+      })))
+      await database.create('Mark', markIds.map((id, index) => ({
+        id,
+        label: `Mark ${index}`,
+        leaf: leafIds[index] as string,
+        name: `Mark ${index}`,
+        ...scalarValues('mark', markScalars.length, index),
+      })))
       const rows = await queryEntity<LargeRow>(database.sql, largeDefinitions, 'Root', {
         fields,
         limit: null,
         where: { id: rootId },
       })
-      expect(compiled.sql).not.toContain(';')
       expect(rows).toHaveLength(1)
-      expect(rows[0]?.branches.$matched).toBe(120)
-      expect(rows[0]?.branches.$total).toBe(120)
-      expect(rows[0]?.branches.items).toHaveLength(120)
-      expect(rows[0]?.branches.items.every(branch => (
-        branch.leaves.items.length === 1
-        && branch.leaves.items[0]?.marks.items.length === 1
-      ))).toBe(true)
+      const root = rows[0]
+      expect(root).toMatchObject({ id: rootId, label: 'Large Root', revision: 7 })
+      expect(root?.branches.$matched).toBe(120)
+      expect(root?.branches.$total).toBe(120)
+      expect(root?.branches.items).toHaveLength(120)
+      const branchIndexes = new Map<string, number>(branchIds.map((id, index) => [id, index]))
+      const expectScalars = (
+        row: ScalarRow,
+        prefix: string,
+        count: number,
+        index: number,
+      ): void => {
+        for (let field = 0; field < count; field += 1) {
+          expect(row[`${prefix}${field}`]).toBe(`${prefix}-${index}-${field}`)
+        }
+      }
+      for (const branch of root?.branches.items ?? []) {
+        const index = branchIndexes.get(branch.id)
+        expect(index).toBeDefined()
+        if (index === undefined) throw new Error('Branch is missing its seeded identity')
+        expect(branch.label).toBe(`Branch ${index}`)
+        expectScalars(branch, 'branch', branchScalars.length, index)
+        expect(branch.leaves.$matched).toBe(1)
+        expect(branch.leaves.$total).toBe(1)
+        expect(branch.leaves.items).toHaveLength(1)
+        const leaf = branch.leaves.items[0]
+        expect(leaf?.id).toBe(leafIds[index])
+        expect(leaf?.label).toBe(`Leaf ${index}`)
+        if (leaf) expectScalars(leaf, 'leaf', leafScalars.length, index)
+        expect(leaf?.marks.$matched).toBe(1)
+        expect(leaf?.marks.$total).toBe(1)
+        expect(leaf?.marks.items).toHaveLength(1)
+        const mark = leaf?.marks.items[0]
+        expect(mark?.id).toBe(markIds[index])
+        expect(mark?.label).toBe(`Mark ${index}`)
+        if (mark) expectScalars(mark, 'mark', markScalars.length, index)
+      }
     }, { entities: largeDefinitions, owner: true })
   })
 
