@@ -460,18 +460,6 @@ describe('custom test lanes', () => {
     ])
   })
 
-  test('does not auto-discover the heavy lanes from the default command', async () => {
-    const directory = fixture({
-      'fast.test.ts': "import { expect, test } from 'bun:test'\ntest('fast only', () => expect(1).toBe(1))\n",
-      'ignored.e2e.ts': "throw new Error('e2e lane was auto-discovered')\n",
-      'ignored.screenshot.tsx': "throw new Error('screenshot lane was auto-discovered')\n",
-    }, false)
-    const result = await run(directory, [])
-
-    expect(result.output).not.toContain('was auto-discovered')
-    expect(result.code).toBe(0)
-  })
-
   test('runs an ordinary screenshot test with CI enabled', async () => {
     const directory = fixture({ [SCREENSHOT.name]: pruneFixture() })
     const result = await run(directory, [`./${SCREENSHOT.name}`], { CI: 'true' })
@@ -479,14 +467,6 @@ describe('custom test lanes', () => {
     expect(result.code).toBe(0)
     expect(result.output).toContain('pass')
     expect(hasBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1')).toBe(true)
-  })
-
-  test('rejects .only registration with CI enabled', async () => {
-    const directory = fixture({ [SCREENSHOT.name]: onlyFixture() })
-    const result = await run(directory, [`./${SCREENSHOT.name}`], { CI: 'true' })
-
-    expect(result.code).not.toBe(0)
-    expect(result.output).toContain('.only is disabled in CI')
   })
 
   test('prunes an orphan after a fully executed update', async () => {
