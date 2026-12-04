@@ -9,7 +9,7 @@ import { reapDeadTestContainers, testContainerLabels } from '../../testing/conta
 import { registerRunCleanup } from '../../testing/lifecycle'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
-import { PostgresDatabase, RollbackSignal, runSavepoint } from '../source/Database'
+import { databaseOperations as canonicalDatabaseOperations, PostgresDatabase, RollbackSignal, runSavepoint } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Constraint } from '../source/EntityDefinitions'
 import { Action, Graph, Security } from '../source/Graph'
@@ -533,16 +533,17 @@ type DatabaseOperations = Omit<OwnerDatabase, 'sql'> & {
  * @returns Already-bound canonical operations.
  */
 function databaseOperations(database: PostgresDatabase): DatabaseOperations {
+  const operations = canonicalDatabaseOperations(database)
   return {
-    create: database.create.bind(database) as OwnerDatabase['create'],
-    delete: database.delete.bind(database),
-    edit: database.edit.bind(database),
-    query: database.query.bind(database),
-    get sql() {
+    create: operations.create,
+    delete: operations.delete,
+    edit: operations.edit,
+    query: operations.query,
+    get sql(): DatabaseTransaction {
       return database.sql as DatabaseTransaction
     },
-    tx: database.tx.bind(database),
-    upsert: database.upsert.bind(database),
+    tx: operations.tx,
+    upsert: operations.upsert,
   }
 }
 

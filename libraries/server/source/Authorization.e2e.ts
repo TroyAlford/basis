@@ -148,6 +148,70 @@ async function start(install: string, applicationGraph: Graph = graph): Promise<
   return server
 }
 
+/**
+ * Build one OAuth callback request from its login state cookie.
+ * @param stateCookie - Raw state cookie pair.
+ * @returns The callback request carrying that state.
+ */
+function oauthCallbackRequest(stateCookie: string): Request {
+  const state = stateCookie.slice(stateCookie.indexOf('=') + 1)
+  const request = new Request(`http://localhost/api/oauth/callback?code=code&state=${state}`)
+  request.headers.set('cookie', stateCookie)
+  return request
+}
+
+/**
+ * Start one OAuth login flow and return its state cookie pair.
+ * @param server - Started authorization server.
+ * @returns The login state cookie pair.
+ */
+async function oauthLoginState(server: Server): Promise<string> {
+  const capture = captureSetCookie()
+  try {
+    const login = await server.handle(new Request('http://localhost/api/oauth/login'))
+    if (login?.status !== 302) throw new Error('OAuth login did not redirect')
+    const cookie = capture.cookies.find(value => value.startsWith('basis_oauth_state='))
+      ?.split(';')[0]
+    if (cookie === undefined) throw new Error('OAuth login did not set a state cookie')
+    return cookie
+  } finally {
+    capture.restore()
+  }
+}
+
+/**
+ * Complete one OAuth login round trip through the mounted server routes.
+ * @param server - Started authorization server.
+ * @returns The callback response and its captured cookies.
+ */
+async function oauthCallback(
+  server: Server,
+): Promise<{ readonly cookies: string[], readonly response: Response | null }> {
+  const request = oauthCallbackRequest(await oauthLoginState(server))
+  const capture = captureSetCookie()
+  try {
+    const response = await server.handle(request)
+    return { cookies: [...capture.cookies], response }
+  } finally {
+    capture.restore()
+  }
+}
+
+const oauthUserGraph = new Graph({
+  entities: [{
+    fields: [
+      { field: 'email', type: 'String' },
+      { field: 'handle', nullable: true, type: 'String' },
+      { field: 'avatarUrl', nullable: true, type: 'String' },
+    ],
+    name: 'User',
+    security: {
+      [Action.Read]: Security.Public,
+      [Action.Update]: { where: 'id = $me' },
+    },
+  }],
+})
+
 describe('Authorization RLS', () => {
   test('compiles graph permissions into PostgreSQL policies', async () => {
     const install = tempDirectory('basis-authorization-')
@@ -776,22 +840,8 @@ describe('Authorization RLS', () => {
         session,
       })
 
-      const capture = captureSetCookie()
-      let stateCookie = ''
-      try {
-        const login = await server.handle(new Request('http://localhost/api/oauth/login'))
-        expect(login?.status).toBe(302)
-        stateCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_state=')) ?? ''
-      } finally {
-        capture.restore()
-      }
-      const state = stateCookie.split(';')[0]?.split('=')[1] ?? ''
-      const callbackRequest = new Request(
-        `http://localhost/api/oauth/callback?code=code&state=${state}`,
-      )
-      callbackRequest.headers.set('cookie', stateCookie.split(';')[0] ?? '')
-      const callback = await server.handle(callbackRequest)
-      expect(callback?.status).toBe(302)
+      const callback = await oauthCallback(server)
+      expect(callback.response?.status).toBe(302)
       expect(await authorization.enrollIdentity('test', 'oauth-subject', { email: 'oauth@example.com' }))
         .not.toBeNull()
     } finally {
@@ -799,6 +849,223 @@ describe('Authorization RLS', () => {
       removeService(install)
     }
   })
+  test('runs application work after OAuth enrollment and repeats for the same User', async () => {
+    const install = tempDirectory('basis-authorization-oauth-enrolled-')
+    const server = await start(install, oauthUserGraph)
+    try {
+      const other = await server.db.asOwner(owner => owner.create('User', {
+        email: 'other@example.com',
+        handle: 'other',
+        name: 'Other User',
+      }))
+      const contributions: string[] = []
+      let authorizationBlocked = false
+      let handle = 'first'
+      const session = new Identity({ provider: 'test', public: 'client-id', secret: 'client-secret' })
+      server.oauth({
+        authorize: state => `/api/oauth/callback?state=${state}`,
+        exchange: async () => 'access-token',
+        identity: async () => ({
+          displayName: 'OAuth User',
+          email: 'oauth@example.com',
+          onEnrolled: async ({ db, id }) => {
+            contributions.push(id)
+            expect(db).not.toHaveProperty('asOwner')
+            try {
+              const blocked = await db.edit('User', { id: other.id }, { handle: 'hacked' })
+              authorizationBlocked = blocked.edited === 0
+            } catch {
+              authorizationBlocked = true
+            }
+            await db.edit('User', { id }, { avatarUrl: `avatar:${handle}`, handle })
+          },
+          subject: 'oauth-enrolled',
+        }),
+        session,
+      })
+
+      const first = await oauthCallback(server)
+      expect(first.response?.status).toBe(302)
+      expect(first.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(true)
+      expect(contributions).toHaveLength(1)
+      const userId = contributions[0] as string
+      const readUser = async (id: string): Promise<Record<string, unknown> | undefined> => (
+        await server.db.asOwner(owner => owner.query<Record<string, unknown>>('User', {
+          fields: ['id', 'email', 'handle', 'avatarUrl'],
+          where: { id },
+        }))
+      )[0]
+      expect(await readUser(userId)).toEqual({
+        avatarUrl: 'avatar:first',
+        email: 'oauth@example.com',
+        handle: 'first',
+        id: userId,
+      })
+      expect(authorizationBlocked).toBe(true)
+      expect(await readUser(other.id)).toMatchObject({ handle: 'other' })
+
+      handle = 'second'
+      const repeated = await oauthCallback(server)
+      expect(repeated.response?.status).toBe(302)
+      expect(repeated.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(true)
+      expect(contributions).toEqual([userId, userId])
+      expect(await readUser(userId)).toEqual({
+        avatarUrl: 'avatar:second',
+        email: 'oauth@example.com',
+        handle: 'second',
+        id: userId,
+      })
+      expect(await server.db.asOwner(owner => owner.sql<{ count: number }[]>`
+        SELECT COUNT(*)::int AS count
+        FROM "ExternalIdentity"
+        WHERE "provider" = 'test' AND "subject" = 'oauth-enrolled'
+      `)).toEqual([{ count: 1 }])
+    } finally {
+      await server.shutdown()
+      removeService(install)
+    }
+  })
+
+  test('does not issue a session when OAuth application work fails and can retry it', async () => {
+    const install = tempDirectory('basis-authorization-oauth-failure-')
+    const server = await start(install, oauthUserGraph)
+    try {
+      let fail = true
+      const contributions: string[] = []
+      const session = new Identity({ provider: 'test', public: 'client-id', secret: 'client-secret' })
+      server.oauth({
+        authorize: state => `/api/oauth/callback?state=${state}`,
+        exchange: async () => 'access-token',
+        identity: async () => ({
+          displayName: 'Retry User',
+          email: 'retry@example.com',
+          onEnrolled: async ({ id }) => {
+            contributions.push(id)
+            if (fail) throw new Error('application provisioning failed')
+          },
+          subject: 'oauth-retry',
+        }),
+        session,
+      })
+
+      const failed = await oauthCallback(server)
+      expect(failed.response?.status).toBe(401)
+      expect(failed.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(false)
+      expect(contributions).toHaveLength(1)
+
+      fail = false
+      const retried = await oauthCallback(server)
+      expect(retried.response?.status).toBe(302)
+      expect(retried.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(true)
+      expect(contributions).toEqual([contributions[0], contributions[0]])
+      expect(await server.db.asOwner(owner => owner.sql<{ count: number }[]>`
+        SELECT COUNT(*)::int AS count
+        FROM "ExternalIdentity"
+        WHERE "provider" = 'test' AND "subject" = 'oauth-retry'
+      `)).toEqual([{ count: 1 }])
+    } finally {
+      await server.shutdown()
+      removeService(install)
+    }
+  })
+
+  test('does not invoke OAuth application work for revoked or deleted identities', async () => {
+    const install = tempDirectory('basis-authorization-oauth-revoked-')
+    const server = await start(install, oauthUserGraph)
+    try {
+      let subject = 'oauth-revoked'
+      const contributions: string[] = []
+      const session = new Identity({ provider: 'test', public: 'client-id', secret: 'client-secret' })
+      server.oauth({
+        authorize: state => `/api/oauth/callback?state=${state}`,
+        exchange: async () => 'access-token',
+        identity: async () => ({
+          displayName: subject,
+          email: `${subject}@example.com`,
+          onEnrolled: async ({ id }) => {
+            contributions.push(id)
+          },
+          subject,
+        }),
+        session,
+      })
+
+      expect((await oauthCallback(server)).response?.status).toBe(302)
+      const revokedId = contributions[0] as string
+      await server.db.asOwner(owner => owner.sql`
+        UPDATE "ExternalIdentity"
+        SET "revoked" = true
+        WHERE "provider" = 'test' AND "subject" = 'oauth-revoked'
+      `)
+      const revoked = await oauthCallback(server)
+      expect(revoked.response?.status).toBe(401)
+      expect(revoked.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(false)
+      expect(contributions).toEqual([revokedId])
+
+      subject = 'oauth-deleted'
+      expect((await oauthCallback(server)).response?.status).toBe(302)
+      const deletedId = contributions[1] as string
+      await server.db.asOwner(owner => owner.sql`
+        UPDATE "User"
+        SET "deletedAt" = NOW()
+        WHERE "id" = ${deletedId}
+      `)
+      const deleted = await oauthCallback(server)
+      expect(deleted.response?.status).toBe(401)
+      expect(deleted.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(false)
+      expect(contributions).toEqual([revokedId, deletedId])
+    } finally {
+      await server.shutdown()
+      removeService(install)
+    }
+  })
+
+  test('enrolls one canonical User across concurrent first OAuth completions', async () => {
+    const install = tempDirectory('basis-authorization-oauth-concurrent-')
+    const server = await start(install, oauthUserGraph)
+    try {
+      const contributions: string[] = []
+      const session = new Identity({ provider: 'test', public: 'client-id', secret: 'client-secret' })
+      server.oauth({
+        authorize: state => `/api/oauth/callback?state=${state}`,
+        exchange: async () => 'access-token',
+        identity: async () => ({
+          displayName: 'Concurrent User',
+          email: 'concurrent@example.com',
+          onEnrolled: async ({ id }) => {
+            contributions.push(id)
+          },
+          subject: 'oauth-concurrent',
+        }),
+        session,
+      })
+      const stateCookies: string[] = []
+      for (let index = 0; index < 2; index += 1) {
+        stateCookies.push(await oauthLoginState(server))
+      }
+      const capture = captureSetCookie()
+      try {
+        const responses = await Promise.all(
+          stateCookies.map(cookie => server.handle(oauthCallbackRequest(cookie))),
+        )
+        expect(responses.map(response => response?.status)).toEqual([302, 302])
+        expect(capture.cookies.filter(cookie => cookie.startsWith('auth.test='))).toHaveLength(2)
+      } finally {
+        capture.restore()
+      }
+      expect(contributions).toHaveLength(2)
+      expect(new Set(contributions).size).toBe(1)
+      expect(await server.db.asOwner(owner => owner.sql<{ count: number, id: string | null }[]>`
+        SELECT COUNT(*)::int AS count, MIN("user.id") AS id
+        FROM "ExternalIdentity"
+        WHERE "provider" = 'test' AND "subject" = 'oauth-concurrent'
+      `)).toEqual([{ count: 1, id: contributions[0] }])
+    } finally {
+      await server.shutdown()
+      removeService(install)
+    }
+  })
+
   test('enforces relationship membership grants through PostgreSQL RLS', async () => {
     const membershipGraph = new Graph({
       entities: [

@@ -145,7 +145,13 @@ export type { ControllerClass } from './source/Controller'
 export { Cookies, serializeCookie } from './source/Cookies'
 export type { CookieChange, CookieOptions } from './source/Cookies'
 export { Server } from './source/Server'
-export type { ContextInput, ContextResult, ServerOptions } from './source/Server'
+export type {
+  ContextInput,
+  ContextResult,
+  ServerOAuthIdentity,
+  ServerOAuthOptions,
+  ServerOptions,
+} from './source/Server'
 export { buildVendor, buildVendorBundle, discoverVendorSpecifiers } from './source/Vendor'
 export type {
   DiscoverVendorOptions,

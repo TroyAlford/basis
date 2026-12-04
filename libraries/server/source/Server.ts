@@ -31,13 +31,13 @@ import type { ComposedRoute } from './ControllerRoutes'
 import { mountController, sortComposedRoutes } from './ControllerRoutes'
 import type { CookieChange } from './Cookies'
 import { Cookies, serializeCookie } from './Cookies'
-import type { Database, DatabaseOptions, ManagedDatabaseOptions } from './Database'
-import { createDatabase, NullDatabase, openAdmin } from './Database'
+import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
+import { createDatabase, databaseOperations, NullDatabase, openAdmin } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
 import type { Graph } from './Graph'
-import type { OAuthOptions } from './OAuth'
+import type { OAuthIdentity, OAuthOptions } from './OAuth'
 import { OAuth } from './OAuth'
 import type { MigrationArtifact } from './Schema'
 import { DDL, physicalHash } from './Schema'
@@ -98,6 +98,25 @@ function matchesETag(header: string | null, etag: string): boolean {
     const candidate = value.trim()
     return candidate === '*' || candidate === etag || candidate === `W/${etag}`
   })
+}
+
+/** Verified provider identity with optional work after canonical enrollment. */
+export interface ServerOAuthIdentity extends OAuthIdentity {
+  /**
+   * Run application-specific work after the provider subject maps to a live
+   * canonical User. The callback receives the restricted server database and
+   * the canonical enrolled identity.
+   */
+  readonly onEnrolled?: (context: {
+    readonly db: OwnerDatabase,
+    readonly id: string,
+  }) => Promise<void> | void,
+}
+
+/** Options accepted by {@link Server.oauth}. */
+export interface ServerOAuthOptions extends Omit<OAuthOptions, 'identity'> {
+  /** Resolve the provider subject and optional post-enrollment contribution. */
+  readonly identity: (accessToken: string) => Promise<string | ServerOAuthIdentity | null>,
 }
 
 /** Options for {@link Server.start}. */
@@ -1172,21 +1191,33 @@ export class Server<
    * @param options - Provider seams, the session capability, and policy.
    * @returns The server.
    */
-  oauth(options: OAuthOptions): this {
+  oauth(options: ServerOAuthOptions): this {
     const provider = options.session.provider
     const resolve = options.identity
     const flow = new OAuth({
       ...options,
       identity: async accessToken => {
         const resolved = await resolve(accessToken)
-        if (resolved === null || !this.#authorization) return resolved
+        if (resolved === null) return resolved
+        const onEnrolled = typeof resolved === 'string' ? undefined : resolved.onEnrolled
+        if (!this.#authorization) {
+          if (onEnrolled !== undefined) {
+            throw new Error('Server OAuth onEnrolled requires canonical Graph authorization')
+          }
+          return resolved
+        }
         const subject = typeof resolved === 'string' ? resolved : resolved.subject
         const profile: { displayName?: string, email?: string } = {}
         if (typeof resolved !== 'string') {
           if (resolved.displayName !== undefined) profile.displayName = resolved.displayName
           if (resolved.email !== undefined) profile.email = resolved.email
         }
-        return this.#authorization.enrollIdentity(provider, subject, profile)
+        const enrolled = await this.#authorization.enrollIdentity(provider, subject, profile)
+        if (enrolled === null || onEnrolled === undefined) return enrolled
+        await runAsActor({ id: enrolled }, async () => {
+          await onEnrolled({ db: databaseOperations(this.#database), id: enrolled })
+        })
+        return enrolled
       },
     })
     this.identity(options.session)
