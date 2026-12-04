@@ -1,13 +1,15 @@
 import { expect, test } from 'bun:test'
-import { withSeedDatabase } from '../testing/DatabaseSeed'
+import { SEED_SCHEMA } from '../../../testing/database/seed/image'
+import { useDatabaseFixture } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Operator } from './Operator'
 
 /*
  * The 500,000-row dataset is baked into the one seeded PostgreSQL image used by
- * the ordinary database lane. This proof reserves a connection to that same
- * instance and selects the seeded schema; it never starts a second container.
+ * the ordinary database lane. This proof runs in a transaction on that same
+ * instance and selects the seeded schema locally; it never starts a second
+ * container.
  */
 
 test('queries prebuilt polymorphic descendants with indexed names', async () => {
@@ -32,7 +34,11 @@ test('queries prebuilt polymorphic descendants with indexed names', async () => 
       },
     ],
   }))
-  await withSeedDatabase(async ({ sql }) => {
+  const { database } = await useDatabaseFixture('database-seed')
+
+  await database.tx(async sql => {
+    await sql.unsafe(`SET LOCAL search_path TO "${SEED_SCHEMA}"`).simple()
+
     const options = {
       fields: ['id', 'name', 'entity', 'nickname'],
       limit: 10,
