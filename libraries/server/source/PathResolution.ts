@@ -5,7 +5,7 @@ import { FieldType, identityDefinition } from './EntityDefinitions'
 import { logicalFieldContract } from './EntityDefinitions'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
 
-/** Maximum singular-reference hops in one Graph path. */
+/** Maximum navigational hops in one Graph path. */
 export const MAX_GRAPH_PATH_DEPTH = 8
 
 /** One canonical path-resolution failure. */

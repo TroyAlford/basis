@@ -58,8 +58,6 @@ export interface CollectionScope {
   readonly collection?: (name: string, parent?: QueryScope) => CollectionScope | undefined,
   /** Correlated join condition against the root occurrence. */
   readonly condition: string,
-  /** Consume finite compiler work for one emitted correlated predicate. */
-  readonly consume?: (units?: number) => void,
   /** Related item entity definition. */
   readonly definition: EntityDefinition,
   /** Render one inner field expression. */
@@ -86,8 +84,6 @@ export interface CollectionScope {
   ) => SqlFragment,
   /** Concrete physical variants for descendant-only sibling collections. */
   readonly variants?: readonly CollectionScopeVariant[],
-  /** Expanded relation join work emitted by this scope. */
-  readonly work?: number,
 }
 
 /** One concrete physical variant of a descendant-only collection. */
@@ -255,8 +251,6 @@ export interface CountScope {
 
 /** Scoped native-array relation used to evaluate one member predicate. */
 export interface ArrayScope {
-  /** Consume finite compiler work for one emitted member predicate. */
-  readonly consume?: (units?: number) => void,
   /** SQL array expression to unnest. */
   readonly expression: SqlFragment | string,
   /** Native array field metadata. */
@@ -560,12 +554,10 @@ function whereFilter(
             throw new Error('Query $all requires exactly one member predicate')
           }
           const inner = compile(collectionFilter.filters[0] as Filter, memberScope)
-          arrayScope.consume?.(1)
           return sqlFragment`NOT EXISTS (SELECT 1 FROM ${sqlText(source)} WHERE NOT COALESCE((${inner}), FALSE))`
         }
         const requirements = collectionFilter.filters.map(requirement => {
           const inner = compile(requirement, memberScope)
-          arrayScope.consume?.(1)
           return sqlFragment`EXISTS (SELECT 1 FROM ${sqlText(source)} WHERE ${inner})`
         })
         return sqlConcat(requirements, ' AND ')
@@ -666,7 +658,6 @@ function whereFilter(
       const authored = collection.predicate === undefined
         ? sqlText('')
         : sqlFragment` AND (${literalFragment(asFragment(collection.predicate))})`
-      collection.consume?.(collection.work ?? 1)
       const relation = sqlText(collection.relation)
       const condition = sqlText(collection.condition)
       return sqlFragment`NOT EXISTS (SELECT 1 FROM ${relation} WHERE ${condition}${authored})`
@@ -676,7 +667,6 @@ function whereFilter(
         throw new Error('Query $all requires exactly one member predicate')
       }
       const inner = compile(collectionFilter.filters[0] as Filter, collection)
-      collection.consume?.(collection.work ?? 1)
       const predicate = collection.predicate === undefined
         ? sqlText('')
         : sqlFragment` AND (${literalFragment(asFragment(collection.predicate))})`
@@ -693,7 +683,6 @@ function whereFilter(
     }
     const requirements = collectionFilter.filters.map(requirement => {
       const inner = compile(requirement, collection)
-      collection.consume?.(collection.work ?? 1)
       const predicate = collection.predicate === undefined
         ? sqlText('')
         : sqlFragment` AND (${literalFragment(asFragment(collection.predicate))})`

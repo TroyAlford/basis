@@ -1281,6 +1281,171 @@ describe('Query parity gate', () => {
     })
   })
 
+  test.serial('supports a complete large aggregate in one statement', async () => {
+    const branchScalars = Array.from({ length: 21 }, (_, index) => `branch${index}`)
+    const leafScalars = Array.from({ length: 20 }, (_, index) => `leaf${index}`)
+    const markScalars = Array.from({ length: 12 }, (_, index) => `mark${index}`)
+    const largeDefinitions = EntityDefinitions.load(JSON.stringify({
+      entities: [
+        { fields: [], name: 'User' },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'label', type: 'String' },
+            { field: 'revision', type: 'Number' },
+            {
+              cardinality: 'Many',
+              field: 'branches',
+              inverse: 'root',
+              target: 'Branch',
+              type: 'Inverse',
+            },
+          ],
+          name: 'Root',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'label', type: 'String' },
+            { field: 'root', inverse: 'branches', target: 'Root', type: 'Entity' },
+            {
+              cardinality: 'Many',
+              field: 'leaves',
+              inverse: 'branch',
+              target: 'Leaf',
+              type: 'Inverse',
+            },
+            ...branchScalars.map(field => ({ field, nullable: true, type: 'String' })),
+          ],
+          name: 'Branch',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'label', type: 'String' },
+            { field: 'branch', inverse: 'leaves', target: 'Branch', type: 'Entity' },
+            {
+              cardinality: 'Many',
+              field: 'marks',
+              inverse: 'leaf',
+              target: 'Mark',
+              type: 'Inverse',
+            },
+            ...leafScalars.map(field => ({ field, nullable: true, type: 'String' })),
+          ],
+          name: 'Leaf',
+        },
+        {
+          fields: [
+            { field: 'id', format: 'UUID' },
+            { field: 'label', type: 'String' },
+            { field: 'leaf', inverse: 'marks', target: 'Leaf', type: 'Entity' },
+            ...markScalars.map(field => ({ field, nullable: true, type: 'String' })),
+          ],
+          name: 'Mark',
+        },
+      ],
+    }))
+    const fields = [
+      'id',
+      'label',
+      'revision',
+      'branches{$limit:null}',
+      'branches.id',
+      'branches.label',
+      ...branchScalars.map(field => `branches.${field}`),
+      'branches.leaves{$limit:null}',
+      'branches.leaves.id',
+      'branches.leaves.label',
+      ...leafScalars.map(field => `branches.leaves.${field}`),
+      'branches.leaves.marks{$limit:null}',
+      'branches.leaves.marks.id',
+      'branches.leaves.marks.label',
+      ...markScalars.map(field => `branches.leaves.marks.${field}`),
+    ]
+    expect(fields.length).toBeGreaterThan(64)
+    expect(fields.reduce((total, field) => total + field.split('.').length, 0))
+      .toBeGreaterThan(128)
+
+    const rootId = randomUUID()
+    const branchIds = Array.from({ length: 120 }, () => randomUUID())
+    const leafIds = branchIds.map(() => randomUUID())
+    const markIds = leafIds.map(() => randomUUID())
+    const scalarValues = (prefix: string, count: number, index: number): Record<string, string> => (
+      Object.fromEntries(Array.from({ length: count }, (_, field) => (
+        [`${prefix}${field}`, `${prefix}-${index}-${field}`]
+      )))
+    )
+    await withDatabase('large-aggregate', null, async database => {
+      await database.create('Root', { id: rootId, label: 'Large Root', name: 'Large Root', revision: 7 })
+      await database.create('Branch', branchIds.map((id, index) => ({
+        id,
+        label: `Branch ${index}`,
+        name: `Branch ${index}`,
+        root: rootId,
+        ...scalarValues('branch', branchScalars.length, index),
+      })))
+      await database.create('Leaf', leafIds.map((id, index) => ({
+        branch: branchIds[index] as string,
+        id,
+        label: `Leaf ${index}`,
+        name: `Leaf ${index}`,
+        ...scalarValues('leaf', leafScalars.length, index),
+      })))
+      await database.create('Mark', markIds.map((id, index) => ({
+        id,
+        label: `Mark ${index}`,
+        leaf: leafIds[index] as string,
+        name: `Mark ${index}`,
+        ...scalarValues('mark', markScalars.length, index),
+      })))
+      const expectedBranches = branchIds.map((branchId, index) => ({
+        entity: 'Branch',
+        id: branchId,
+        label: `Branch ${index}`,
+        name: `Branch ${index}`,
+        ...scalarValues('branch', branchScalars.length, index),
+        leaves: {
+          $matched: 1,
+          $total: 1,
+          items: [{
+            entity: 'Leaf',
+            id: leafIds[index],
+            label: `Leaf ${index}`,
+            name: `Leaf ${index}`,
+            ...scalarValues('leaf', leafScalars.length, index),
+            marks: {
+              $matched: 1,
+              $total: 1,
+              items: [{
+                entity: 'Mark',
+                id: markIds[index],
+                label: `Mark ${index}`,
+                name: `Mark ${index}`,
+                ...scalarValues('mark', markScalars.length, index),
+              }],
+            },
+          }],
+        },
+      })).sort((left, right) => left.id.localeCompare(right.id))
+      const rows = await queryEntity<Record<string, unknown>>(database.sql, largeDefinitions, 'Root', {
+        fields,
+        limit: null,
+        where: { id: rootId },
+      })
+      expect(rows).toEqual([{
+        branches: {
+          $matched: 120,
+          $total: 120,
+          items: expectedBranches,
+        },
+        id: rootId,
+        label: 'Large Root',
+        revision: 7,
+      }])
+    }, { entities: largeDefinitions, owner: true })
+  })
+
   test('enforces descendant field and collection eligibility against PostgreSQL', async () => {
     await withDatabase('polymorphic-eligibility', null, async database => {
       await seedEligibility(database)

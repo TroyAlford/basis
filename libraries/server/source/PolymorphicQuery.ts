@@ -4,7 +4,7 @@ import type { AssociationDefinition, DerivedCollectionDefinition, DerivedSingula
 import { Constraint, FieldType, identityDefinition, logicalFieldContract, relationshipRecordFields, relationshipView } from './EntityDefinitions'
 import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant, ResolvedPredicatePath } from './PathResolution'
-import { resolvePredicatePath } from './PathResolution'
+import { MAX_GRAPH_PATH_DEPTH, resolvePredicatePath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
 import type { Filter } from './Predicate'
 import { arrayItemField, Predicate } from './Predicate'
@@ -12,27 +12,6 @@ import { PredicateEligibility } from './PredicateEligibility'
 import { QueryNormalizer } from './QueryNormalizer'
 import type { ArrayScope, BoundScalar, CollectionScope, CountScope, OrderBy, QueryScope, SqlFragment, SQLPredicate } from './SQL'
 import { SQL, sqlConcat, sqlFragment, sqlParameter, sqlText, sqlValue } from './SQL'
-
-/** Maximum number of singular reference hops in one requested path. */
-const MAX_REFERENCE_DEPTH = 8
-/** Maximum number of requested projection paths in one query. */
-const MAX_PROJECTION_PATHS = 64
-/** Maximum total path segments and selected collections in one query. */
-const MAX_PROJECTION_WORK = 128
-
-/** Internal projection work limits for one query compilation. */
-export interface ProjectionBudget {
-  /** Maximum requested projection paths. */
-  readonly paths: number,
-  /** Maximum expanded graph work. */
-  readonly work: number,
-}
-
-/** The public query projection budget. */
-const PUBLIC_PROJECTION_BUDGET: ProjectionBudget = {
-  paths: MAX_PROJECTION_PATHS,
-  work: MAX_PROJECTION_WORK,
-}
 
 /** Options accepted by a polymorphic entity query. */
 export interface PolymorphicQueryOptions {
@@ -46,8 +25,6 @@ export interface PolymorphicQueryOptions {
   readonly offset?: number,
   /** Explicit effective-field ordering, single or multi-level. */
   readonly orderBy?: OrderBy,
-  /** Internal full-record projection budget; public queries use the standard budget. */
-  readonly projectionBudget?: ProjectionBudget,
   /** Internal raw root condition used to correlate a projected collection. */
   readonly rawWhere?: SqlFragment,
   /** Internal CTE namespace for nested compiler scopes. */
@@ -108,6 +85,8 @@ interface ProjectedCollectionProjection {
 interface ProjectedCollectionSpec {
   /** Collection navigation metadata. */
   readonly collection: DerivedCollectionDefinition,
+  /** Navigational depth of the collection occurrence from the query root. */
+  readonly depth: number,
   /** Whether this collection already received a directive path. */
   directivesSeen: boolean,
   /** Relationship-owned scalar fields requested on the item. */
@@ -179,8 +158,6 @@ interface FilterJoinScope {
   alias(prefix: string): string,
   /** Reference-target contexts shared within this sink. */
   readonly cache: Map<string, EntityContext>,
-  /** Consume finite compiler work. */
-  consume(units?: number): void,
   /** Append one SQL join to the active relation. */
   join(sql: SqlFragment | string): void,
 }
@@ -347,8 +324,6 @@ interface CollectionRelationPlan {
   readonly targetAlias?: string,
   /** Relationship endpoint identifying the projected target. */
   readonly targetEndpoint?: RelationshipEndpointDefinition,
-  /** Initial relation work emitted by this plan. */
-  readonly work: number,
 }
 
 /** One physical member query for a collection projection. */
@@ -1032,39 +1007,37 @@ class QueryProjection {
   readonly #filterContexts = new Map<string, EntityContext>()
   /** Filter paths that resolve to reference identities. */
   readonly #filterIdentities = new Set<string>()
-  /** Graph work consumed while expanding the projection. */
-  #work = 0
-  /** Projection limits for this compilation. */
-  readonly #budget: ProjectionBudget
   /** Values bound by collection subqueries. */
   readonly values: unknown[] = []
   /** Prefix that keeps nested compiler aliases unique. */
   readonly #aliasPrefix: string
   /** Namespace for CTE definitions in this compiler scope. */
   readonly #relationPrefix: string
+  /** Navigational depth of this compiler's root occurrence. */
+  readonly #baseDepth: number
 
   /**
    * Create the root occurrence for one query.
    * @param entities - Canonical definitions.
    * @param definition - Root entity being queried.
-   * @param budget - Projection limits; defaults to the public query budget.
    * @param rootAlias - Root table alias for this query.
    * @param aliasPrefix - Prefix for nested compiler aliases.
    * @param relationPrefix - Prefix for nested relation CTE names.
    * @param shared - Statement-wide scope shared with nested flat projections.
    * @param rootBase - Materialized identity rows for a nested item projection.
    * @param context - Root occurrence for a nested item projection.
+   * @param baseDepth - Navigational depth of the root occurrence.
    */
   constructor(
     entities: EntityDefinitions,
     definition: EntityDefinition,
-    budget: ProjectionBudget = PUBLIC_PROJECTION_BUDGET,
     rootAlias = 't',
     aliasPrefix = '',
     relationPrefix = '',
     shared?: ProjectionShared,
     rootBase?: string,
     context?: EntityContext,
+    baseDepth = 0,
   ) {
     this.#entities = entities
     this.#shared = shared ?? {
@@ -1079,9 +1052,9 @@ class QueryProjection {
     this.#relations = this.#shared.relations
     this.#batchDefinitions = this.#shared.definitions
     this.#rootBase = rootBase
-    this.#budget = budget
     this.#aliasPrefix = aliasPrefix
     this.#relationPrefix = relationPrefix
+    this.#baseDepth = baseDepth
     this.root = context ?? {
       baseAlias: rootAlias,
       collections: contextCollections(entities, definition),
@@ -1183,9 +1156,10 @@ class QueryProjection {
     void _valueStart
     this.#rootPredicate = rootPredicate
     if (fields.length === 0) throw new Error('Query fields must be a non-empty array')
-    this.#validateBudget(fields)
     const root = this.#node(this.root, [])
-    for (const field of fields) this.#addPath(root, splitFieldPath(field), undefined, 0)
+    for (const field of fields) {
+      this.#addPath(root, splitFieldPath(field), undefined, this.#baseDepth)
+    }
     const nodes: ProjectionNode[] = [root]
     for (const node of nodes) {
       for (const reference of node.references) nodes.push(...reference.nodes)
@@ -1213,24 +1187,6 @@ class QueryProjection {
   }
 
   /**
-   * Validate path count and total graph work before compiling SQL.
-   * @param fields - Requested field paths.
-   */
-  #validateBudget(fields: readonly string[]): void {
-    if (fields.length > this.#budget.paths) {
-      throw new Error(
-        `Query projection exceeds the maximum path count of ${this.#budget.paths}`,
-      )
-    }
-    const work = fields.reduce((total, field) => total + splitFieldPath(field).length, 0)
-    if (work > this.#budget.work) {
-      throw new Error(
-        `Query projection exceeds the maximum graph work budget of ${this.#budget.work}`,
-      )
-    }
-  }
-
-  /**
    * Build the root filter join sink.
    * @returns A sink backed by the outer projection joins.
    */
@@ -1238,7 +1194,6 @@ class QueryProjection {
     return {
       alias: prefix => this.#nextAlias(prefix),
       cache: this.#filterContexts,
-      consume: units => this.#consume(units),
       join: sql => this.joins.push(typeof sql === 'string' ? sqlText(sql) : sql),
     }
   }
@@ -1575,7 +1530,7 @@ class QueryProjection {
    */
   #pathError(context: EntityContext, name: string, failure: PathFailure): Error {
     if (failure.kind === 'depth') {
-      return new Error(`Reference path "${name}" exceeds the maximum depth of ${MAX_REFERENCE_DEPTH}`)
+      return new Error(`Reference path "${name}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
     }
     if (failure.kind === 'non-reference') {
       return new Error(`Filter path "${name}" traverses non-reference field "${failure.segment}"`)
@@ -1824,7 +1779,6 @@ class QueryProjection {
       if ('kind' in terminal) {
         const key = `${name}\u0000${index}`
         const plan = this.#collectionPlan(terminal, branch.context.baseAlias, key)
-        this.#consume(plan.work)
         if (filter !== undefined) {
           return {
             count: undefined,
@@ -1843,7 +1797,6 @@ class QueryProjection {
       if (terminal.type !== FieldType.Array) {
         throw new Error(`Query count path "${name}" requires a collection or native array field`)
       }
-      this.#consume()
       const expression = `COALESCE(cardinality(${this.#expression(branch.context, terminal, true, false, sink)}), 0)`
       return {
         count: {
@@ -1967,11 +1920,6 @@ class QueryProjection {
       relation: sql.relation,
       resultType: sql.resultType,
       target,
-      work: resolved.resultType === 'record'
-        ? 1
-        : resolved.source.kind === 'inverse'
-          ? targetAlias === undefined ? 1 : 2
-          : targetAlias === undefined ? 2 : 3,
       ...(sql.predicate === undefined ? {} : { predicate: sql.predicate }),
       ...(relationship === undefined ? {} : { relationship }),
       ...(relationshipAlias === undefined ? {} : { relationshipAlias }),
@@ -2114,6 +2062,7 @@ class QueryProjection {
   ): (bind: (value: BoundScalar) => SqlFragment) => SqlFragment {
     const spec: ProjectedCollectionSpec = {
       collection: plan.collection,
+      depth: 0,
       directivesSeen: true,
       edgeFields: new Set(),
       fields: new Set(),
@@ -2248,7 +2197,6 @@ class QueryProjection {
     name: string,
   ): CollectionScope {
     const plan = this.#collectionPlan(resolved.collection, resolved.parentAlias, name)
-    this.#consume(plan.work)
     const relationship = plan.relationship
     const relationshipAlias = plan.relationshipAlias
     const condition = plan.condition
@@ -2267,14 +2215,12 @@ class QueryProjection {
         },
         collection: () => undefined,
         condition,
-        consume: units => this.#consume(units),
         definition: plan.target,
         expression: field => recordScope.expression(field),
         field: fieldName => recordScope.field(fieldName),
         filterKind: path => (endpoints.has(path) ? 'identity' : undefined),
         predicate: plan.predicate as SqlFragment,
         relation: plan.relation,
-        work: plan.work,
       }
     }
     const rootAlias = plan.rootAlias
@@ -2293,7 +2239,6 @@ class QueryProjection {
     const sink: FilterJoinScope = {
       alias: prefix => this.#nextAlias(prefix),
       cache: new Map(),
-      consume: units => this.#consume(units),
       join: sql => joins.push(typeof sql === 'string' ? sqlText(sql) : sql),
     }
     const resolve = (path: string): QueryFieldDefinition => {
@@ -2359,7 +2304,6 @@ class QueryProjection {
       array: nested => this.#arrayScopeFor(context, nested, sink),
       collection: nested => this.#canonicalCollectionScope(context, nested, sink),
       condition,
-      consume: units => this.#consume(units),
       definition: plan.target,
       expression: (field, bind) => {
         const render = renders.get(field.name)
@@ -2395,7 +2339,6 @@ class QueryProjection {
       }),
       predicate: plan.predicate as SqlFragment,
       get relation() { return sqlConcat([plan.relation, ...joins]).sql },
-      get work() { return plan.work + joins.length },
     }
     return scope
   }
@@ -2412,6 +2355,7 @@ class QueryProjection {
     if (cached) return cached
     const spec: ProjectedCollectionSpec = {
       collection: plan.collection,
+      depth: 0,
       directivesSeen: true,
       edgeFields: new Set(),
       fields: new Set(),
@@ -2472,7 +2416,6 @@ class QueryProjection {
       const result = this.#resolveFilterPath(context, name, sink)
       if (result.field.type !== FieldType.Array) return undefined
       return {
-        consume: units => this.#consume(units),
         expression: result.expression,
         field: result.field,
         member: arrayItemField(result.field),
@@ -2570,9 +2513,11 @@ class QueryProjection {
     if (rest.length === 1 && rest[0] === '$total') {
       const collection = node.context.collections.get(name)
       if (collection) {
+        if (depth >= MAX_GRAPH_PATH_DEPTH) {
+          throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
+        }
         const key = collectionKey(node.path, collection.name)
         const plan = this.#collectionPlan(collection, node.context.baseAlias, key)
-        this.#consume(plan.work)
         const count = this.#collectionCountExpression(plan, `${path}\u0000${node.context.baseAlias}`)
         if (count.fragment === undefined) {
           this.#addComputedScalar(node, `${name}.$total`, count.expression)
@@ -2583,7 +2528,6 @@ class QueryProjection {
       }
       const field = node.context.effective.get(name)
       if (field?.type === FieldType.Array) {
-        this.#consume()
         const expression = this.#expression(node.context, field, false)
         this.#addComputedScalar(node, `${name}.$total`, `COALESCE(cardinality(${expression}), 0)`)
         return
@@ -2595,8 +2539,8 @@ class QueryProjection {
       if (traversal?.direction === 'forward' && traversal.association === singular.association) {
         throw new Error(`Reciprocal reference backtracking "${path}"`)
       }
-      if (depth >= MAX_REFERENCE_DEPTH) {
-        throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_REFERENCE_DEPTH}`)
+      if (depth >= MAX_GRAPH_PATH_DEPTH) {
+        throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
       }
       let reference = node.referenceNames.get(name)
       if (!reference) {
@@ -2620,6 +2564,9 @@ class QueryProjection {
     }
     const collection = node.context.collections.get(name)
     if (collection) {
+      if (depth >= MAX_GRAPH_PATH_DEPTH) {
+        throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
+      }
       if (rest.length > 0
         && collection.kind === 'inverse'
         && rest[0] === collection.association.forward.name) {
@@ -2630,6 +2577,7 @@ class QueryProjection {
       if (spec === undefined) {
         spec = {
           collection,
+          depth: depth + 1,
           directivesSeen: false,
           edgeFields: new Set(),
           fields: new Set(),
@@ -2676,8 +2624,8 @@ class QueryProjection {
         if (traversal?.direction === 'inverse' && traversal.association === association) {
           throw new Error(`Reciprocal reference backtracking "${path}"`)
         }
-        if (depth >= MAX_REFERENCE_DEPTH) {
-          throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_REFERENCE_DEPTH}`)
+        if (depth >= MAX_GRAPH_PATH_DEPTH) {
+          throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
         }
         let reference = node.referenceNames.get(name)
         if (!reference) {
@@ -2715,8 +2663,8 @@ class QueryProjection {
         )
       }
       if (descendant.type === FieldType.Entity) {
-        if (depth >= MAX_REFERENCE_DEPTH) {
-          throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_REFERENCE_DEPTH}`)
+        if (depth >= MAX_GRAPH_PATH_DEPTH) {
+          throw new Error(`Reference path "${path}" exceeds the maximum depth of ${MAX_GRAPH_PATH_DEPTH}`)
         }
         let reference = node.referenceNames.get(name)
         if (!reference) {
@@ -2797,7 +2745,6 @@ class QueryProjection {
     navigation: DerivedSingularDefinition,
     path: readonly string[],
   ): ProjectionNode {
-    this.#consume()
     this.#relations.registerIdentity(source.context.definition)
     if (navigation.target === 'Entity') {
       const alias = this.#nextAlias('r')
@@ -2872,7 +2819,6 @@ class QueryProjection {
     reachable = false,
   ): EntityContext {
     if (field.type !== FieldType.Entity) throw new Error(`Field "${field.name}" is not a reference`)
-    scope.consume()
     if (field.target === 'Entity') {
       const alias = scope.alias('r')
       this.#relations.registerAlias('Entity', 'id')
@@ -3134,7 +3080,6 @@ class QueryProjection {
       return false
     }
     this.#relations.materialize([this.root.definition.name, plan.target.name])
-    this.#consume(plan.work)
     const roots = this.#ensureBatchRootSelection()
     this.#flushReachable()
     const parentSource = node.path.length === 0
@@ -3272,13 +3217,13 @@ class QueryProjection {
     const child = new QueryProjection(
       this.#entities,
       plan.target,
-      this.#budget,
       childRoot,
       `${childRoot}_`,
       `${this.#relationPrefix}flat_`,
       this.#shared,
       selectedBase,
       targetContext(this.#entities, plan.target, childRoot, childRoot),
+      spec.depth,
     )
     const hydrateItem = child.build(fields, 0, undefined)
     this.#flushReachable()
@@ -3349,7 +3294,6 @@ class QueryProjection {
       return false
     }
     this.#relations.materialize([this.root.definition.name, plan.target.name])
-    this.#consume(plan.work)
     const selectedNames = [...new Set([...fields, ...identity])]
     const selected = selectedNames
       .map(name => `${recordColumn(plan, name)} AS ${quote(name)}`)
@@ -3719,7 +3663,6 @@ class QueryProjection {
   #addProjectedCollection(node: ProjectionNode, spec: ProjectedCollectionSpec): void {
     const key = collectionKey(node.path, spec.collection.name)
     const plan = this.#collectionPlan(spec.collection, node.context.baseAlias, key)
-    this.#consume(plan.work)
     const semantics = this.#collectionSemantics(spec, plan)
     const { filter, limit, offset, orderBy } = semantics
     if (limit !== null && (!Number.isInteger(limit) || limit < 0)) {
@@ -3844,7 +3787,7 @@ class QueryProjection {
         relationPrefix: `${this.#relationPrefix}nested_`,
         rootAlias: childAlias,
         ...(filter === undefined || filtered ? {} : { where: filter }),
-      })
+      }, spec.depth)
       let query: SqlFragment = child as unknown as SqlFragment
       if (projectedEdgeFields.length > 0) {
         query = sqlConcat([
@@ -4031,7 +3974,6 @@ class QueryProjection {
     if (!field || field.type === FieldType.Entity) {
       throw new Error(`Unknown scalar field "${name}"`)
     }
-    this.#consume()
     const alias = columnAlias(node.path, name)
     const expression = this.#expression(node.context, field, false)
     this.columns.push(sqlText(`${expression} AS ${quote(alias)}`))
@@ -4046,7 +3988,6 @@ class QueryProjection {
    */
   #addDescendantScalar(node: ProjectionNode, field: DescendantField): void {
     if (node.fieldNames.has(field.name)) return
-    this.#consume()
     this.#ensureRoot(node.context)
     const branches = field.variants.map(variant => {
       this.#registerField(node.context.definition, variant.field)
@@ -4073,7 +4014,6 @@ class QueryProjection {
    */
   #identity(node: ProjectionNode): void {
     if (node.identity) return
-    this.#consume(3)
     const prefix = node.path.join('__')
     const entity = `${prefix}__entity`
     const id = `${prefix}__id`
@@ -4207,17 +4147,6 @@ class QueryProjection {
   }
 
   /**
-   * Consume graph work and reject an over-budget projection.
-   * @param units - Conservative physical work units.
-   */
-  #consume(units = 1): void {
-    this.#work += units
-    if (this.#work > this.#budget.work) {
-      throw new Error(`Query projection exceeds the maximum graph work budget of ${this.#budget.work}`)
-    }
-  }
-
-  /**
    * Allocate a unique table alias.
    * @param prefix - Alias prefix.
    * @returns Unique alias.
@@ -4231,8 +4160,8 @@ class QueryProjection {
 /**
  * Compile the full canonical record projection for one persisted identity.
  *
- * This internal boundary keeps the public query path/work budget unchanged
- * while allowing the mutation result to hydrate every canonical effective field.
+ * This internal boundary allows a mutation result to hydrate every canonical
+ * effective field.
  * @param entities - Canonical entity definitions.
  * @param definition - Concrete entity definition.
  * @param id - Canonical identity.
@@ -4247,10 +4176,6 @@ export function compileEntityRecordQuery(
   return compilePolymorphicQuery(entities, definition, {
     fields,
     limit: 1,
-    projectionBudget: {
-      paths: fields.length,
-      work: Number.MAX_SAFE_INTEGER,
-    },
     where: { id },
   })
 }
@@ -4290,10 +4215,6 @@ export function compileRelationshipMutationQuery(
   const projection = new QueryProjection(
     entities,
     definition,
-    {
-      paths: Number.MAX_SAFE_INTEGER,
-      work: Number.MAX_SAFE_INTEGER,
-    },
     alias,
   )
   projection.registerRawRoot(definition, quote(relationship.name))
@@ -4381,23 +4302,25 @@ export function compileRelationshipMutationQuery(
  * @param entities - Canonical entity definitions.
  * @param definition - Concrete entity or abstract ancestor being queried.
  * @param options - Query options.
+ * @param baseDepth - Navigational depth of this compiler's root occurrence.
  * @returns The complete SQL, ordered bindings, and row hydrator.
  */
 export function compilePolymorphicQuery(
   entities: EntityDefinitions,
   definition: EntityDefinition,
   options: PolymorphicQueryOptions,
+  baseDepth = 0,
 ): CompiledPolymorphicQuery {
   const projection = new QueryProjection(
     entities,
     definition,
-    options.projectionBudget,
     options.rootAlias,
     options.aliasPrefix,
     options.relationPrefix,
     undefined,
     undefined,
     undefined,
+    baseDepth,
   )
   if (definition.abstract) projection.ensureRoot()
   const synthetic: EntityDefinition = { ...definition, fields: definition.effectiveFields }
