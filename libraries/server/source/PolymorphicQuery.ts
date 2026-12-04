@@ -1489,11 +1489,11 @@ class QueryProjection {
 
   /**
    * Report the shared root rows, when the flat planner materialized them.
-   * @returns The row relation and the number of predicate joins it absorbed.
+   * @returns The selected-root relation, or undefined when it was not materialized.
    */
-  rootBasePlan(): { readonly joins: number, readonly relation: string } | undefined {
+  rootBasePlan(): string | undefined {
     if (this.#rootRows === undefined || this.#rootConfig === undefined) return undefined
-    return { joins: this.#rootConfig.joins.length, relation: this.#rootRows }
+    return this.#rootRows
   }
 
   /**
@@ -4476,7 +4476,7 @@ export function compilePolymorphicQuery(
   )
   const rootBase = projection.rootBasePlan()
   const finalJoins = projection.joins
-  const finalRoot = rootBase?.relation ?? rootRelation
+  const finalRoot = rootBase ?? rootRelation
   const finalWhere = rootBase === undefined ? whereSql : sqlText('')
   const finalPagination = rootBase === undefined ? pagination : undefined
   const relationDefinitions = [
