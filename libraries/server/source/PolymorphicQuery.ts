@@ -1032,10 +1032,6 @@ class QueryProjection {
   readonly #filterContexts = new Map<string, EntityContext>()
   /** Filter paths that resolve to reference identities. */
   readonly #filterIdentities = new Set<string>()
-  /** Outer reference joins keyed by the alias they establish. */
-  readonly #outerJoins = new Map<string, { readonly index: number, readonly sql: SqlFragment }>()
-  /** Reference contexts reused by the projection. */
-  readonly #projectionContexts = new Set<EntityContext>()
   /** Graph work consumed while expanding the projection. */
   #work = 0
   /** Projection limits for this compilation. */
@@ -1244,21 +1240,6 @@ class QueryProjection {
       cache: this.#filterContexts,
       consume: units => this.#consume(units),
       join: sql => this.joins.push(typeof sql === 'string' ? sqlText(sql) : sql),
-    }
-  }
-
-  /**
-   * Append one reference join and remember its alias when it belongs to the
-   * outer predicate scope.
-   * @param scope - Active join sink.
-   * @param alias - Alias established by the join.
-   * @param sql - Join SQL.
-   */
-  #appendJoin(scope: FilterJoinScope, alias: string, sql: string): void {
-    const fragment = sqlText(sql)
-    scope.join(fragment)
-    if (scope.cache === this.#filterContexts) {
-      this.#outerJoins.set(alias, { index: this.joins.length - 1, sql: fragment })
     }
   }
 
@@ -1508,29 +1489,11 @@ class QueryProjection {
 
   /**
    * Report the shared root rows, when the flat planner materialized them.
-   * @returns The row relation, absorbed predicate join count, and outer joins the projection still needs.
+   * @returns The row relation and the number of predicate joins it absorbed.
    */
-  rootBasePlan(): {
-    readonly joins: number,
-    readonly relation: string,
-    readonly retainedJoins: readonly SqlFragment[],
-  } | undefined {
+  rootBasePlan(): { readonly joins: number, readonly relation: string } | undefined {
     if (this.#rootRows === undefined || this.#rootConfig === undefined) return undefined
-    const joins = this.#rootConfig.joins.length
-    const retained = new Map<number, SqlFragment>()
-    for (const context of this.#projectionContexts) {
-      for (const alias of [context.baseAlias, ...context.ownerAliases.values()]) {
-        const join = this.#outerJoins.get(alias)
-        if (join !== undefined && join.index < joins) retained.set(join.index, join.sql)
-      }
-    }
-    return {
-      joins,
-      relation: this.#rootRows,
-      retainedJoins: [...retained.entries()]
-        .sort(([left], [right]) => left - right)
-        .map(([, join]) => join),
-    }
+    return { joins: this.#rootConfig.joins.length, relation: this.#rootRows }
   }
 
   /**
@@ -2885,7 +2848,6 @@ class QueryProjection {
       context = this.#joinTarget(field, sourceAlias, undefined, true)
       this.#filterContexts.set(key, context)
     }
-    this.#projectionContexts.add(context)
     const child = this.#node(context, path)
     child.parentIdentity = {
       alias: sourceAlias,
@@ -2915,9 +2877,7 @@ class QueryProjection {
       const alias = scope.alias('r')
       this.#relations.registerAlias('Entity', 'id')
       const relation = this.#referenceRelation('Entity', sourceAlias, field.column, reachable)
-      this.#appendJoin(
-        scope,
-        alias,
+      scope.join(
         `LEFT JOIN ${relation} ${quote(alias)} ON ` +
         `${quote(alias)}.${quote('id')} = ${sourceAlias}.${quote(field.column)}`,
       )
@@ -2929,9 +2889,7 @@ class QueryProjection {
     const alias = scope.alias('b')
     this.#relations.registerAlias(target.name, 'id')
     const relation = this.#referenceRelation(target.name, sourceAlias, field.column, reachable)
-    this.#appendJoin(
-      scope,
-      alias,
+    scope.join(
       `LEFT JOIN ${relation} ${quote(alias)} ON ` +
       `${quote(alias)}.${quote('id')} = ${sourceAlias}.${quote(field.column)}`,
     )
@@ -4218,9 +4176,7 @@ class QueryProjection {
       const existing = context.ownerAliases.get(owner)
       if (existing) return existing
       const alias = scope.alias('o')
-      this.#appendJoin(
-        scope,
-        alias,
+      scope.join(
         `LEFT JOIN ${this.#relations.relation(owner)} ${quote(alias)} ` +
         `ON ${quote(alias)}.${quote('id')} = ${quote(context.baseAlias)}.${quote('id')}`,
       )
@@ -4519,9 +4475,7 @@ export function compilePolymorphicQuery(
     predicate.sql === '' ? undefined : predicate as SqlFragment,
   )
   const rootBase = projection.rootBasePlan()
-  const finalJoins = rootBase === undefined
-    ? projection.joins
-    : [...rootBase.retainedJoins, ...projection.joins.slice(rootBase.joins)]
+  const finalJoins = projection.joins
   const finalRoot = rootBase?.relation ?? rootRelation
   const finalWhere = rootBase === undefined ? whereSql : sqlText('')
   const finalPagination = rootBase === undefined ? pagination : undefined
