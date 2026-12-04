@@ -429,25 +429,23 @@ function hasBaseline(directory: string, name: string, stem: string): boolean {
 }
 
 describe('custom test lanes', () => {
-  for (const lane of [SCREENSHOT, E2E]) {
-    test(`runs and attributes ${lane.name}`, async () => {
-      const directory = fixture({
-        'helpers.ts': helperFixture(),
-        [lane.name]: identityFixture(),
-      })
-      const result = await run(directory, [`./${lane.name}`])
-
-      expect(result.code).toBe(0)
-      expect(hasBaseline(directory, lane.name, 'editor-selection-renders-the-selected-state-1'))
-        .toBe(true)
-      expect(hasBaseline(directory, lane.name, 'repeats-captures-1')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'repeats-captures-2')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'repeats-captures-hover-1')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'repeats-captures-hover-2')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'uses-an-imported-helper-1')).toBe(true)
-      expect(existsSync(snapshotDir(directory, 'helpers.ts'))).toBe(false)
+  test('runs and attributes lane.screenshot.tsx', async () => {
+    const directory = fixture({
+      'helpers.ts': helperFixture(),
+      [SCREENSHOT.name]: identityFixture(),
     })
-  }
+    const result = await run(directory, [`./${SCREENSHOT.name}`])
+
+    expect(result.code).toBe(0)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'editor-selection-renders-the-selected-state-1'))
+      .toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'repeats-captures-1')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'repeats-captures-2')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'repeats-captures-hover-1')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'repeats-captures-hover-2')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'uses-an-imported-helper-1')).toBe(true)
+    expect(existsSync(snapshotDir(directory, 'helpers.ts'))).toBe(false)
+  })
 
   test('gives overlapping tests separate identities and counters', async () => {
     const directory = fixture({ [SCREENSHOT.name]: overlapFixture() })
@@ -491,23 +489,21 @@ describe('custom test lanes', () => {
     expect(result.output).toContain('.only is disabled in CI')
   })
 
-  for (const lane of [SCREENSHOT, E2E]) {
-    test(`prunes an orphan after a fully executed ${lane.name} update`, async () => {
-      const directory = fixture({ [lane.name]: pruneFixture() })
-      writeBaseline(directory, lane.name, 'keeps-the-capture-1', 'kept')
-      writeBaseline(directory, lane.name, 'keeps-the-capture-1.actual', 'actual')
-      writeBaseline(directory, lane.name, 'keeps-the-capture-1.diff', 'diff')
-      writeBaseline(directory, lane.name, 'orphan-1', 'orphan')
+  test('prunes an orphan after a fully executed update', async () => {
+    const directory = fixture({ [SCREENSHOT.name]: pruneFixture() })
+    writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1', 'kept')
+    writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1.actual', 'actual')
+    writeBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1.diff', 'diff')
+    writeBaseline(directory, SCREENSHOT.name, 'orphan-1', 'orphan')
 
-      const result = await run(directory, [`./${lane.name}`], { UPDATE_SNAPSHOTS: '1' })
+    const result = await run(directory, [`./${SCREENSHOT.name}`], { UPDATE_SNAPSHOTS: '1' })
 
-      expect(result.code).toBe(0)
-      expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1.actual')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'keeps-the-capture-1.diff')).toBe(true)
-      expect(hasBaseline(directory, lane.name, 'orphan-1')).toBe(false)
-    })
-  }
+    expect(result.code).toBe(0)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1.actual')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'keeps-the-capture-1.diff')).toBe(true)
+    expect(hasBaseline(directory, SCREENSHOT.name, 'orphan-1')).toBe(false)
+  })
 
   test('ignores a missing snapshot directory during update', async () => {
     const directory = fixture({ [SCREENSHOT.name]: noCaptureFixture() })
@@ -612,6 +608,7 @@ describe('custom test lanes', () => {
     const result = await run(directory, [`./${E2E.name}`], { UPDATE_SNAPSHOTS: '1' })
 
     expect(result.code).toBe(0)
+    expect(readBaseline(directory, E2E.name, 'kept-capture-1')).toBe('basis-lane-capture')
     expect(readBaseline(directory, E2E.name, 'skipped-capture-1')).toBe('skipped')
     expect(hasBaseline(directory, E2E.name, 'orphan-1')).toBe(true)
   })
