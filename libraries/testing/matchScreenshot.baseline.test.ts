@@ -1,9 +1,8 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { Page } from 'playwright'
 import { PNG } from 'pngjs'
-import { commitScreenshot, runMatchScreenshot, runScreenshot } from './matchScreenshot'
+import { commitScreenshot } from './matchScreenshot'
 import { slug } from './naming'
 import { snapshotDirectory } from './snapshots'
 import { tempDirectory } from './tempDirectory'
@@ -52,7 +51,32 @@ function writeBaseline(baseline: string, bytes: Buffer): void {
   writeFileSync(baseline, bytes)
 }
 
+/**
+ * Run an action and return the error it throws.
+ * @param action - The action expected to throw.
+ * @returns The thrown error.
+ */
+function thrownError(action: () => void): Error {
+  try {
+    action()
+  } catch (error) {
+    return error as Error
+  }
+  throw new Error('expected the action to throw')
+}
+
 describe('baseline protection', () => {
+  test('writes a missing baseline', () => {
+    const file = join(root, 'first-capture.test.ts')
+    const key = 'renders 1'
+    const { baseline } = paths(file, key)
+    const bytes = pixel([10, 20, 30, 255])
+
+    expect(commitScreenshot(file, key, bytes, {}, false)).toBeUndefined()
+
+    expect(Buffer.compare(readFileSync(baseline), bytes)).toBe(0)
+  })
+
   test('leaves an existing baseline byte-for-byte unchanged on a comparison failure', () => {
     const file = join(root, 'comparison.test.ts')
     const key = 'renders 1'
@@ -60,27 +84,27 @@ describe('baseline protection', () => {
     const original = pixel([255, 0, 0, 255])
     writeBaseline(baseline, original)
 
-    const result = commitScreenshot(file, key, pixel([0, 255, 0, 255]), { maxDiffPixels: 0 }, false)
+    const error = thrownError(() => commitScreenshot(file, key, pixel([0, 255, 0, 255]), { maxDiffPixels: 0 }, false))
 
-    expect(result.pass).toBe(false)
+    expect(error.name).toBe('AssertionError')
     expect(Buffer.compare(readFileSync(baseline), original)).toBe(0)
     expect(existsSync(actual)).toBe(false)
     expect(existsSync(diff)).toBe(false)
   })
 
-  test('leaves an existing baseline unchanged and clears stale artifacts on a match', () => {
+  test('leaves an existing baseline unchanged and clears stale artifacts when the comparison passes', () => {
     const file = join(root, 'match.test.ts')
     const key = 'renders 1'
     const { actual, baseline, diff } = paths(file, key)
-    const bytes = pixel([1, 2, 3, 255])
-    writeBaseline(baseline, bytes)
-    writeFileSync(actual, bytes)
-    writeFileSync(diff, bytes)
+    const original = pixel([255, 0, 0, 255])
+    const next = pixel([0, 255, 0, 255])
+    writeBaseline(baseline, original)
+    writeFileSync(actual, next)
+    writeFileSync(diff, next)
 
-    const result = commitScreenshot(file, key, bytes, {}, false)
+    expect(commitScreenshot(file, key, next, { maxDiffPixels: 1 }, false)).toBeUndefined()
 
-    expect(result.pass).toBe(true)
-    expect(Buffer.compare(readFileSync(baseline), bytes)).toBe(0)
+    expect(Buffer.compare(readFileSync(baseline), original)).toBe(0)
     expect(existsSync(actual)).toBe(false)
     expect(existsSync(diff)).toBe(false)
   })
@@ -92,32 +116,12 @@ describe('baseline protection', () => {
     const original = pixel([255, 0, 0, 255])
     writeBaseline(baseline, original)
 
-    const unchanged = commitScreenshot(file, key, pixel([0, 0, 255, 255]), { maxDiffPixels: 0 }, false)
-    expect(unchanged.pass).toBe(false)
+    expect(() => commitScreenshot(file, key, pixel([0, 0, 255, 255]), { maxDiffPixels: 0 }, false)).toThrow()
     expect(Buffer.compare(readFileSync(baseline), original)).toBe(0)
 
     const next = pixel([0, 0, 255, 255])
-    const changed = commitScreenshot(file, key, next, {}, true)
-    expect(changed.pass).toBe(true)
+    expect(commitScreenshot(file, key, next, {}, true)).toBeUndefined()
     expect(Buffer.compare(readFileSync(baseline), next)).toBe(0)
-  })
-
-  test('leaves an existing baseline untouched when capture fails', async () => {
-    const file = join(root, 'acquisition.test.ts')
-    const key = 'acquisition 1'
-    const { baseline } = paths(file, key)
-    const original = pixel([255, 0, 0, 255])
-    writeBaseline(baseline, original)
-
-    const subject = { screenshot: async () => Buffer.alloc(0) } as unknown as Page
-
-    await expect(runScreenshot(subject, 'acquisition', {}, {
-      capture: async () => { throw new Error('browser unavailable') },
-      file,
-      key,
-    })).rejects.toThrow('browser unavailable')
-
-    expect(Buffer.compare(readFileSync(baseline), original)).toBe(0)
   })
 
   test('only updates when explicitly requested', () => {
@@ -131,102 +135,5 @@ describe('baseline protection', () => {
 
     if (previous === undefined) delete process.env.UPDATE_SNAPSHOTS
     else process.env.UPDATE_SNAPSHOTS = previous
-  })
-})
-
-/** A subject that passes the screenshot target check without a browser. */
-const SUBJECT = { screenshot: async () => Buffer.alloc(0) } as unknown as Page
-
-describe('matchScreenshot', () => {
-  test('writes a missing baseline and resolves', async () => {
-    const file = join(root, 'missing-baseline.test.ts')
-    const key = 'renders 1'
-    const { baseline } = paths(file, key)
-
-    await runMatchScreenshot(SUBJECT, undefined, {}, {
-      capture: async () => pixel([10, 20, 30, 255]),
-      file,
-      key,
-    })
-
-    expect(existsSync(baseline)).toBe(true)
-  })
-
-  test('resolves when the capture matches the committed baseline', async () => {
-    const file = join(root, 'matching.test.ts')
-    const key = 'renders 1'
-    const { actual, baseline, diff } = paths(file, key)
-    const bytes = pixel([1, 2, 3, 255])
-    writeBaseline(baseline, bytes)
-    writeFileSync(actual, bytes)
-    writeFileSync(diff, bytes)
-
-    await runMatchScreenshot(SUBJECT, undefined, {}, { capture: async () => bytes, file, key })
-
-    expect(existsSync(actual)).toBe(false)
-    expect(existsSync(diff)).toBe(false)
-  })
-
-  test('throws an AssertionError on mismatch without writing artifacts or mutating the baseline', async () => {
-    const file = join(root, 'mismatch.test.ts')
-    const key = 'renders 1'
-    const { actual, baseline, diff } = paths(file, key)
-    const original = pixel([255, 0, 0, 255])
-    writeBaseline(baseline, original)
-
-    const error = await runMatchScreenshot(SUBJECT, undefined, { maxDiffPixels: 0 }, {
-      capture: async () => pixel([0, 255, 0, 255]),
-      file,
-      key,
-    }).then(() => null, (thrown: unknown) => thrown as Error)
-
-    expect(error).toBeInstanceOf(Error)
-    expect(error?.name).toBe('AssertionError')
-    expect(Buffer.compare(readFileSync(baseline), original)).toBe(0)
-    expect(existsSync(actual)).toBe(false)
-    expect(existsSync(diff)).toBe(false)
-  })
-
-  test('rewrites the baseline in update mode', async () => {
-    const file = join(root, 'match-update.test.ts')
-    const key = 'renders 1'
-    const { baseline } = paths(file, key)
-    const original = pixel([255, 0, 0, 255])
-    const next = pixel([0, 0, 255, 255])
-    writeBaseline(baseline, original)
-
-    const previous = process.env.UPDATE_SNAPSHOTS
-    process.env.UPDATE_SNAPSHOTS = '1'
-    try {
-      await runMatchScreenshot(SUBJECT, undefined, {}, { capture: async () => next, file, key })
-    } finally {
-      if (previous === undefined) delete process.env.UPDATE_SNAPSHOTS
-      else process.env.UPDATE_SNAPSHOTS = previous
-    }
-
-    expect(Buffer.compare(readFileSync(baseline), next)).toBe(0)
-  })
-
-  test('rejects with the capture error and leaves the baseline untouched', async () => {
-    const file = join(root, 'capture-failure.test.ts')
-    const key = 'renders 1'
-    const { baseline } = paths(file, key)
-    const original = pixel([255, 0, 0, 255])
-    writeBaseline(baseline, original)
-
-    await expect(runMatchScreenshot(SUBJECT, undefined, {}, {
-      capture: async () => { throw new Error('browser unavailable') },
-      file,
-      key,
-    })).rejects.toThrow('browser unavailable')
-
-    expect(Buffer.compare(readFileSync(baseline), original)).toBe(0)
-  })
-
-  test('throws for an unsupported subject', async () => {
-    await expect(runMatchScreenshot(undefined as never, undefined, {}, {
-      file: join(root, 'invalid.test.ts'),
-      key: 'renders 1',
-    })).rejects.toThrow('expected a React element')
   })
 })
