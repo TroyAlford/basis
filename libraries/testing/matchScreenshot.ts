@@ -210,8 +210,10 @@ the diff is kept in memory and not written to disk
  * memory and never written to disk. A capture failure (for example a missing
  * browser) leaves every baseline untouched.
  *
- * This is an ordinary async function so callers await the real capture and
- * comparison directly.
+ * This is an ordinary async function rather than an `expect.extend` matcher on
+ * purpose: Bun drives async matchers synchronously on its event loop, which
+ * makes the Playwright calls inside them dramatically slower than the identical
+ * calls awaited normally.
  * @param subject - The subject to capture: a React element, Playwright page, or locator.
  * @param hint - Optional hint; the snapshot is keyed by test name and hint.
  * @param options - Comparison options.

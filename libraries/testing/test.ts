@@ -1,8 +1,9 @@
 import type { TestOptions } from 'bun:test'
-import { describe as bunDescribe, expect as bunExpect, test as bunTest } from 'bun:test'
+import { describe as bunDescribe, test as bunTest } from 'bun:test'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { callerFile } from './caller'
 import { formatSnapshotKey, slug } from './naming'
 import { snapshotDirectory } from './snapshots'
 import { updating } from './update'
@@ -24,12 +25,6 @@ interface FileState {
   readonly pending: Set<symbol>,
   /** Screenshot keys referenced by completed or in-flight captures. */
   readonly referenced: Set<string>,
-}
-
-/** The subset of Bun's matcher state that identifies the declaring test file. */
-interface MatcherState {
-  /** The current test file, when registration is running inside one. */
-  readonly testPath?: string,
 }
 
 /** One test execution's immutable identity and per-test screenshot counters. */
@@ -88,7 +83,7 @@ function register(
   excludePruning = false,
 ): TestRegistration {
   return (label, body, options): void => {
-    const file = (bunExpect as unknown as { getState: () => MatcherState }).getState().testPath
+    const file = callerFile()
     if (!file) throw new Error('Basis test registration requires a test file')
 
     const registration = native()
@@ -127,7 +122,7 @@ function registerDescribe(
   return (label, body): void => {
     const registration = native()
     if (excludePruning) {
-      const file = (bunExpect as unknown as { getState: () => MatcherState }).getState().testPath
+      const file = callerFile()
       if (!file) throw new Error('Basis describe registration requires a test file')
       stateFor(file).pending.add(Symbol())
     }
