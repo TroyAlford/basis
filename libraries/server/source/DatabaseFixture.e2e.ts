@@ -474,6 +474,58 @@ describe('Borrowed transaction savepoint coordination', () => {
     })
   })
 
+  test('serializes concurrent nested explicit savepoints', async () => {
+    const firstLabel = `concurrent-nested-a-${randomUUID()}`
+    const secondLabel = `concurrent-nested-b-${randomUUID()}`
+    const labels = [firstLabel, secondLabel]
+    await withDatabase('public-concurrent-nested-savepoints', null, async database => {
+      const records = await database.tx(async sql => (
+        Promise.all(labels.map(label => (
+          sql.savepoint(async inner => inner.create('Owner', { label, name: label }))
+        )))
+      ))
+      expect(records.map(record => record.label)).toEqual(labels)
+      expect(await database.query('Owner', {
+        fields: ['id', 'label'],
+        where: { label: firstLabel },
+      })).toEqual([{ id: records[0]?.id, label: firstLabel }])
+      expect(await database.query('Owner', {
+        fields: ['id', 'label'],
+        where: { label: secondLabel },
+      })).toEqual([{ id: records[1]?.id, label: secondLabel }])
+    })
+  })
+
+  test('rechecks the owner guard when deferred work begins', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    let started!: () => void
+    const entered = new Promise<void>(resolve => {
+      started = resolve
+    })
+    await withDatabase('public-deferred-owner-guard', null, async database => {
+      const blocker = database.tx(async sql => {
+        void sql
+        started()
+        await gate
+      })
+      await entered
+
+      const deferred = database.query('OwnerProof', { fields: ['id'] })
+      const elevation = database.asOwner(async ownerDatabase => {
+        await ownerDatabase.query('OwnerProof', { fields: ['id'] })
+      })
+      release()
+
+      await expect(deferred).rejects.toThrow(/Ordinary database access is unavailable/u)
+      await elevation
+      await blocker
+      expect(await database.query('OwnerProof', { fields: ['id'] })).toEqual([])
+    }, ownerProofOptions)
+  })
+
   test('keeps restricted actors restricted during concurrent savepoint work', async () => {
     const id = randomUUID()
     await withDatabase('public-concurrent-authorization', publicActor, async database => {

@@ -551,7 +551,7 @@ function serializeSavepoint<T>(
   const active = savepointScope.getStore()
   const depth = active?.transaction === transaction ? active.depth + 1 : 0
   const queues = savepointQueues.get(transaction) ?? []
-  if (queues.length === 0) savepointQueues.set(transaction, queues)
+  savepointQueues.set(transaction, queues)
   const previous = queues[depth] ?? Promise.resolve()
   const operation = previous.then(() => savepointScope.run(
     { depth, transaction },
