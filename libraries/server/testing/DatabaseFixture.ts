@@ -509,22 +509,18 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Run one expected-failure savepoint unit. */
   captureError: (work: (database: DatabaseContext) => Promise<unknown>) => Promise<unknown>,
-  /** Entity definitions attached to the active context. */
+  /** Entity definitions fixed for this fixture scope. */
   readonly entities: EntityDefinitions,
-  /** Schema selected for the active context. */
+  /** Schema fixed for this fixture scope. */
   readonly schema: string,
   /** Reserved transaction connection already scoped to the app role. */
   readonly sql: DatabaseTransaction,
-  /** Select a cached schema for one exact entity definition set. */
-  use(entities: EntityDefinitions): Promise<void>,
 }
 
 /** Fixture orchestration around one canonical database capability. */
 interface FixtureContextOptions {
   /** Explicit owner elevation implementation owned by the fixture scope. */
   readonly asOwner?: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
-  /** Resolve the cached schema for a definition switch. */
-  readonly schemaFor?: (entities: EntityDefinitions) => Promise<string>,
 }
 
 /** The canonical operations exposed by one fixture database scope. */
@@ -555,8 +551,8 @@ function databaseOperations(database: PostgresDatabase): DatabaseOperations {
 /**
  * Expose canonical database operations plus fixture-only orchestration.
  * @param database - Canonical database capability.
- * @param schema - Initial schema selected for this fixture scope.
- * @param options - Fixture-only elevation and schema selection.
+ * @param schema - Schema fixed for this fixture scope.
+ * @param options - Fixture-only owner elevation.
  * @returns The consumer-facing fixture context.
  */
 function fixtureContext(
@@ -565,7 +561,6 @@ function fixtureContext(
   options: FixtureContextOptions = {},
 ): DatabaseContext {
   const operations = databaseOperations(database)
-  let currentSchema = schema
   const context: DatabaseContext = {
     get asOwner() {
       return options.asOwner ?? (<T>(work: (owner: OwnerDatabase) => Promise<T>) => (
@@ -601,27 +596,13 @@ function fixtureContext(
     },
     query: operations.query,
     get schema() {
-      return currentSchema
+      return schema
     },
     get sql() {
       return operations.sql
     },
     tx: operations.tx,
     upsert: operations.upsert,
-    get use() {
-      return async (entities: EntityDefinitions): Promise<void> => {
-        if (!options.schemaFor) throw new Error('Schema selection is not available')
-        const sql = database.sql as DatabaseTransaction
-        const nextSchema = await options.schemaFor(entities)
-        if (nextSchema !== currentSchema) {
-          await sql.unsafe(
-            `set local search_path to ${quoteIdentifier(nextSchema)}, public, basis, pg_temp`,
-          ).simple()
-          currentSchema = nextSchema
-        }
-        database.use(entities)
-      }
-    },
   }
   return context
 }
@@ -1219,10 +1200,7 @@ export async function withDatabase<T>(
               `set local search_path to ${quoteIdentifier(schema)}${owner ? '' : ', public, basis, pg_temp'}`,
             ).simple()
             if (owner) await transaction.unsafe('reset role').simple()
-            const context = fixtureContext(database, schema, {
-              asOwner,
-              schemaFor: nextEntities => fixture.schemaFor(nextEntities),
-            })
+            const context = fixtureContext(database, schema, { asOwner })
             if (!owner) {
               await options.setup?.(context)
               await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()

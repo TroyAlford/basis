@@ -290,7 +290,7 @@ export type PostgresDatabaseSource = PostgresDatabaseTransactionSource | string 
 export class PostgresDatabase implements OwnerDatabase {
   #closed = false
   #closing: Promise<void> | null = null
-  #entities: EntityDefinitions | undefined
+  readonly #entities: EntityDefinitions | undefined
   #guard: (() => void) | undefined
   #nativeTransaction: TransactionSQL | null = null
   #ownsPool: boolean
@@ -316,7 +316,12 @@ export class PostgresDatabase implements OwnerDatabase {
     this.#guard = source.guard
     this.#nativeTransaction = source.transaction
     this.#sql = source.transaction
-    this.#startActiveTransaction()
+    this.#activeLifecycle = new MutationLifecycle(this.#guard)
+    this.#activeTransaction = transactionWithMutations(
+      this.#entities,
+      source.transaction,
+      this.#activeLifecycle,
+    )
   }
 
   /**
@@ -328,8 +333,8 @@ export class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
-   * Canonical definitions currently bound to this capability.
-   * @returns The selected definitions, or `undefined` when unconfigured.
+   * Canonical definitions bound to this capability at construction.
+   * @returns The fixed definitions, or `undefined` when unconfigured.
    */
   get entities(): EntityDefinitions | undefined {
     return this.#entities
@@ -369,16 +374,6 @@ export class PostgresDatabase implements OwnerDatabase {
       this.#closing = this.#ownsPool ? this.#sql.close() : Promise.resolve()
     }
     return this.#closing
-  }
-
-  /**
-   * Select one canonical definition set for subsequent operations.
-   * @param entities - Canonical definitions used by this database capability.
-   */
-  use(entities: EntityDefinitions): void {
-    this.#assertUsable()
-    this.#entities = entities
-    if (this.#nativeTransaction) this.#startActiveTransaction()
   }
 
   /**
@@ -487,19 +482,6 @@ export class PostgresDatabase implements OwnerDatabase {
    */
   upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
     return this.tx(transaction => transaction.upsert(entity, filter, values))
-  }
-
-  /** Start the one callable facade over the borrowed native transaction. */
-  #startActiveTransaction(): void {
-    const transaction = this.#nativeTransaction
-    if (!transaction) return
-    this.#activeLifecycle?.close()
-    this.#activeLifecycle = new MutationLifecycle(this.#guard)
-    this.#activeTransaction = transactionWithMutations(
-      this.#entities,
-      transaction,
-      this.#activeLifecycle,
-    )
   }
 
   /** Fail unless this capability is open and its borrowed scope is live. */
@@ -813,7 +795,7 @@ class ManagedDatabase implements Database {
   #connecting: Promise<void> | null = null
   #authorization: boolean
   #database: PostgresDatabase | null = null
-  #entities: EntityDefinitions | undefined
+  readonly #entities: EntityDefinitions | undefined
   #ownerUrl: string | null = null
   #service: ManagedPostgresService
 
