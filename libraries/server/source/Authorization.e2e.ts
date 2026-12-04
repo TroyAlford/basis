@@ -161,29 +161,33 @@ function oauthCallbackRequest(stateCookie: string): Request {
 }
 
 /**
+ * Start one OAuth login flow and return its state cookie pair.
+ * @param server - Started authorization server.
+ * @returns The login state cookie pair.
+ */
+async function oauthLoginState(server: Server): Promise<string> {
+  const capture = captureSetCookie()
+  try {
+    const login = await server.handle(new Request('http://localhost/api/oauth/login'))
+    if (login?.status !== 302) throw new Error('OAuth login did not redirect')
+    const cookie = capture.cookies.find(value => value.startsWith('basis_oauth_state='))
+      ?.split(';')[0]
+    if (cookie === undefined) throw new Error('OAuth login did not set a state cookie')
+    return cookie
+  } finally {
+    capture.restore()
+  }
+}
+
+/**
  * Complete one OAuth login round trip through the mounted server routes.
  * @param server - Started authorization server.
- * @param stateCookie - Optional pre-captured state cookie.
  * @returns The callback response and its captured cookies.
  */
 async function oauthCallback(
   server: Server,
-  stateCookie?: string,
 ): Promise<{ readonly cookies: string[], readonly response: Response | null }> {
-  let cookie = stateCookie
-  if (cookie === undefined) {
-    const capture = captureSetCookie()
-    try {
-      const login = await server.handle(new Request('http://localhost/api/oauth/login'))
-      if (login?.status !== 302) throw new Error('OAuth login did not redirect')
-      cookie = capture.cookies.find(value => value.startsWith('basis_oauth_state='))
-        ?.split(';')[0]
-    } finally {
-      capture.restore()
-    }
-  }
-  if (cookie === undefined) throw new Error('OAuth login did not set a state cookie')
-  const request = oauthCallbackRequest(cookie)
+  const request = oauthCallbackRequest(await oauthLoginState(server))
   const capture = captureSetCookie()
   try {
     const response = await server.handle(request)
@@ -836,22 +840,8 @@ describe('Authorization RLS', () => {
         session,
       })
 
-      const capture = captureSetCookie()
-      let stateCookie = ''
-      try {
-        const login = await server.handle(new Request('http://localhost/api/oauth/login'))
-        expect(login?.status).toBe(302)
-        stateCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_state=')) ?? ''
-      } finally {
-        capture.restore()
-      }
-      const state = stateCookie.split(';')[0]?.split('=')[1] ?? ''
-      const callbackRequest = new Request(
-        `http://localhost/api/oauth/callback?code=code&state=${state}`,
-      )
-      callbackRequest.headers.set('cookie', stateCookie.split(';')[0] ?? '')
-      const callback = await server.handle(callbackRequest)
-      expect(callback?.status).toBe(302)
+      const callback = await oauthCallback(server)
+      expect(callback.response?.status).toBe(302)
       expect(await authorization.enrollIdentity('test', 'oauth-subject', { email: 'oauth@example.com' }))
         .not.toBeNull()
     } finally {
@@ -1051,17 +1041,7 @@ describe('Authorization RLS', () => {
       })
       const stateCookies: string[] = []
       for (let index = 0; index < 2; index += 1) {
-        const capture = captureSetCookie()
-        try {
-          const login = await server.handle(new Request('http://localhost/api/oauth/login'))
-          expect(login?.status).toBe(302)
-          const state = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_state='))
-            ?.split(';')[0]
-          if (state === undefined) throw new Error('OAuth login did not set a state cookie')
-          stateCookies.push(state)
-        } finally {
-          capture.restore()
-        }
+        stateCookies.push(await oauthLoginState(server))
       }
       const capture = captureSetCookie()
       try {
