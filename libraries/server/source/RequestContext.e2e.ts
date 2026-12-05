@@ -2,9 +2,7 @@ import { Logger } from 'basis/logger'
 import type { Identity } from 'basis/oauth'
 import { HttpVerb } from 'basis/server'
 import { tempDirectory } from 'basis/testing'
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
-
-setDefaultTimeout(60_000)
+import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -201,7 +199,7 @@ describe('request context and RLS', () => {
       await fixture.stop()
       await rm(install, { force: true, recursive: true })
     }
-  }, 30_000)
+  })
 
   test('does not leak context between concurrent actors', async () => {
     const install = tempDirectory('basis-context-concurrent-')
@@ -224,7 +222,7 @@ describe('request context and RLS', () => {
       await fixture.stop()
       await rm(install, { force: true, recursive: true })
     }
-  }, 30_000)
+  })
 
   test('asOwner elevates intentionally without changing ordinary database access', async () => {
     const install = tempDirectory('basis-context-owner-')
@@ -280,5 +278,5 @@ describe('request context and RLS', () => {
       await fixture.stop()
       await rm(install, { force: true, recursive: true })
     }
-  }, 30_000)
+  })
 })

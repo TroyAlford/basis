@@ -140,6 +140,35 @@ function docker(args: string[]): DockerResult {
 const RUN_SERVER_PORT = 3000
 
 /**
+ * Remove one exact Docker container and require success.
+ * @param id - Container id or name.
+ * @throws {Error} When Docker reports a non-zero exit.
+ */
+function removeContainer(id: string): void {
+  const result = docker(['rm', '-f', id])
+  if (result.code !== 0) {
+    throw new Error(result.stderr.trim() || `docker rm exited with ${result.code}`)
+  }
+}
+
+/**
+ * Remove a container after a startup failure while preserving both errors.
+ * Throws the original initialization failure with cleanup context appended.
+ * @param id - Container id or name.
+ * @param error - The original initialization failure.
+ */
+function cleanupStartupFailure(id: string, error: unknown): never {
+  const original = error instanceof Error ? error : new Error(String(error))
+  try {
+    removeContainer(id)
+  } catch (cleanupError) {
+    const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+    original.message = `${original.message}\n\nBasis: container cleanup also failed: ${detail}`
+  }
+  throw original
+}
+
+/**
  * Resolve the stable container name for one mounted Playwright runtime.
  * @param mount - Mounted Playwright package identity.
  * @returns The Docker container name.
@@ -209,7 +238,12 @@ async function attachContainer(name: string, state: string): Promise<{ endpoint:
       throw dockerUnavailableError(started.stderr.trim() || `docker start exited with ${started.code}`)
     }
   }
-  const endpoint = await endpointFor(name)
+  let endpoint: string
+  try {
+    endpoint = await endpointFor(name)
+  } catch (error) {
+    cleanupStartupFailure(name, error)
+  }
   record(`container-attach ${name}`)
   return { endpoint, id: name }
 }
@@ -266,7 +300,12 @@ async function startContainer(): Promise<{ endpoint: string, id: string }> {
 
   const id = run.stdout.trim() || name
   record(`container-start ${id}`)
-  const endpoint = await endpointFor(id)
+  let endpoint: string
+  try {
+    endpoint = await endpointFor(id)
+  } catch (error) {
+    cleanupStartupFailure(id, error)
+  }
   return { endpoint, id }
 }
 /** The process-wide snapshot runtime, created on first capture. */
@@ -333,16 +372,15 @@ function record(event: string): void {
 async function startRuntime(): Promise<SnapshotRuntime> {
   const { endpoint, id } = await startContainer()
 
-  const { chromium } = await import('playwright')
   let browser: Browser
   try {
+    const { chromium } = await import('playwright')
     browser = await chromium.connect(endpoint, {
       exposeNetwork: '<loopback>',
       timeout: CONNECT_TIMEOUT_MS,
     })
   } catch (error) {
-    docker(['rm', '-f', id])
-    throw dockerUnavailableError(error)
+    cleanupStartupFailure(id, dockerUnavailableError(error))
   }
 
   record('browser-connect')
@@ -356,34 +394,48 @@ async function startRuntime(): Promise<SnapshotRuntime> {
 }
 
 /**
- * Resolve the run-scoped runtime, starting it on first use.
- *
- * Every caller in the process awaits the same promise, so the first capture
- * starts one container and one browser and every later capture reuses them.
+ * Resolve the already-prepared runtime without starting anything.
  * @returns The shared runtime.
- * @throws {Error} When called after the runtime has been stopped.
+ * @throws {Error} When the preload did not prepare the browser lane.
  */
-async function ensureRuntime(): Promise<SnapshotRuntime> {
+function readyRuntime(): Promise<SnapshotRuntime> {
   const scope = registry()
   if (scope.stopped) {
-    throw new Error('the snapshot runtime cannot start after it was stopped')
+    throw new Error('Basis: the shared browser was already stopped for this run.')
   }
+  if (!scope.runtime) {
+    throw new Error(
+      'Basis: the shared browser is not prepared. Run screenshot or E2E files through the Basis preload.',
+    )
+  }
+  return scope.runtime
+}
 
+/**
+ * Start the shared browser runtime and await readiness.
+ *
+ * This is the only path that starts the runtime; every accessor is ready-only.
+ */
+export async function prepareBrowser(): Promise<void> {
+  const scope = registry()
+  if (scope.stopped) {
+    throw new Error('Basis: the shared browser cannot start after it was stopped.')
+  }
   if (!scope.runtime) {
     scope.runtime = startRuntime()
-    // Avoid an unhandled rejection when a caller never awaits the runtime.
+    // Avoid an unhandled rejection when preparation fails and teardown also runs.
     void scope.runtime.catch(() => undefined)
   }
-
-  return await scope.runtime
+  await scope.runtime
 }
 
 /**
  * The one browser every capture in the run shares.
  * @returns The connected browser.
+ * @throws {Error} When the preload did not prepare the browser lane.
  */
-export async function getBrowser(): Promise<Browser> {
-  return (await ensureRuntime()).browser
+export async function withBrowser(): Promise<Browser> {
+  return (await readyRuntime()).browser
 }
 
 /**
@@ -405,10 +457,30 @@ export async function closeRuntime(): Promise<void> {
   const runtime = await pending.catch(() => null)
   if (!runtime) return
 
-  await runtime.captureContext?.close().catch(() => undefined)
-  await runtime.browser.close().catch(() => undefined)
-  docker(['rm', '-f', runtime.containerId])
+  const errors: Error[] = []
+  const attempt = async (label: string, operation: () => Promise<void>): Promise<void> => {
+    try {
+      await operation()
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      errors.push(new Error(`Basis: ${label} failed during browser cleanup: ${detail}`, { cause: error }))
+    }
+  }
+
+  await attempt('context closure', async () => {
+    await runtime.captureContext?.close()
+  })
+  await attempt('browser closure', async () => {
+    await runtime.browser.close()
+  })
+  await attempt('container removal', async () => {
+    removeContainer(runtime.containerId)
+  })
   record('teardown')
+
+  if (errors.length > 0) {
+    throw new AggregateError(errors, `Basis: ${errors.length} browser cleanup operation(s) failed`)
+  }
 }
 
 /** The deterministic context options shared by capture and visits. */
@@ -432,7 +504,7 @@ const CONTEXT_OPTIONS: BrowserContextOptions = {
  * @returns The callback's result.
  */
 export async function withCapturePage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
-  const runtime = await ensureRuntime()
+  const runtime = await readyRuntime()
   const run = runtime.captureQueue.then(async () => {
     if (!runtime.capturePage || runtime.capturePage.isClosed()) {
       runtime.captureContext ??= await runtime.browser.newContext(CONTEXT_OPTIONS)
@@ -471,7 +543,7 @@ export async function withPage<T>(
   fn: (page: Page) => Promise<T>,
   options: PageOptions = {},
 ): Promise<T> {
-  const browser = await getBrowser()
+  const browser = await withBrowser()
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
     ...(options.viewport ? { viewport: options.viewport } : {}),

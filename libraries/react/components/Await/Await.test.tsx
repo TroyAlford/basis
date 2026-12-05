@@ -22,9 +22,8 @@ describe('Await', () => {
         </Await>,
       )
 
-      // Wait for the promise to resolve and React to re-render
       await promise
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
 
       expect(node.textContent).toBe('Content loaded!')
     })
@@ -52,14 +51,15 @@ describe('Await', () => {
       )
 
       await promise
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
 
       expect(node.textContent).toBe('Immediate')
     })
 
     test('handles delayed promise resolution', async () => {
+      let resolveDelayed!: (value: React.ReactNode) => void
       const promise = new Promise<React.ReactNode>(resolve => {
-        setTimeout(() => resolve(<div>Delayed</div>), 10)
+        resolveDelayed = resolve
       })
 
       const { node } = await render(
@@ -68,12 +68,11 @@ describe('Await', () => {
         </Await>,
       )
 
-      // Should show fallback initially
       expect(node.textContent).toBe('Loading...')
 
-      // Wait for promise to resolve
+      resolveDelayed(<div>Delayed</div>)
       await promise
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
 
       expect(node.textContent).toBe('Delayed')
     })
@@ -132,7 +131,7 @@ describe('Await', () => {
       )
 
       await first
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(node.textContent).toBe('First')
 
       await update(
@@ -141,7 +140,7 @@ describe('Await', () => {
         </Await>,
       )
       await second
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(node.textContent).toBe('Second')
     })
 
@@ -165,11 +164,11 @@ describe('Await', () => {
         </Await>,
       )
       await second
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(node.textContent).toBe('Second')
 
       finishFirst(<div>Stale</div>)
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(node.textContent).toBe('Second')
     })
   })
@@ -189,7 +188,7 @@ describe('Await', () => {
 
       // Wait for promise to resolve
       await promise
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await new Promise<void>(resolve => setImmediate(resolve))
 
       // Check if state was updated
       expect(instance.state.loaded).toBe(true)

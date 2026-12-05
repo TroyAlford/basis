@@ -1,7 +1,7 @@
 import { Server } from 'basis/server'
 
 /*
- * Managed-application fixture. `MODE=production` selects the managed runtime;
+ * Managed-server fixture. `MODE=production` selects the managed runtime;
  * any other value runs the development workflow. `PORT=0` binds an ephemeral
  * port and the server logs the resolved `listening http://<host>:<port>` line
  * through the Basis Logger for the test harness.

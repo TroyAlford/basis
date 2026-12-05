@@ -19,7 +19,7 @@ const CONFIRM_UNSAVED = {
   title: 'Discard unsaved changes?',
 }
 
-const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 
 /** Route body that is not an Editor but exposes a boolean `dirty` getter for Router guarding. */
 class DirtyRoute extends Component<object, HTMLSpanElement> {

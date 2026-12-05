@@ -474,13 +474,19 @@ describe('Server.controller request scope', () => {
   })
 
   test('keeps overlapping async requests isolated', async () => {
+    let entered = 0
+    let release!: () => void
+    const overlap = new Promise<void>(resolve => { release = resolve })
+
     class SlowController extends Controller<EmptyContext, { id: string }> {
       #seen = ''
 
       @Get(':id')
       async read() {
         this.#seen = this.params.id
-        await Bun.sleep(10)
+        entered += 1
+        if (entered === 2) release()
+        await overlap
         return Response.json({ seen: this.#seen })
       }
     }

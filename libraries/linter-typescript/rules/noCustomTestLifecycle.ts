@@ -15,8 +15,8 @@ const TESTING_SOURCES: readonly string[] = ['basis/testing', 'basis/testing/bun'
 
 const LIFECYCLE_EXPORTS: ReadonlySet<string> = new Set([
   'registerRunCleanup',
-  'startApplication',
-  'stopApplications',
+  'startServer',
+  'stopServers',
 ])
 
 const EXIT_SIGNALS: ReadonlySet<string> = new Set([
@@ -70,7 +70,7 @@ export const noCustomTestLifecycle: Rule.RuleModule = {
       noCustomTestLifecycle: [
         'Manual shared-fixture start/stop orchestration is not allowed.',
         ' Add `basis/testing/bun` to the `[test] preload` list in `bunfig.toml`',
-        ' and acquire fixtures per test with `useApplication` and `useDatabaseFixture`.',
+        ' and acquire fixtures per test with `withServer` and `withDatabase`.',
       ].join(''),
     },
     schema: [],

@@ -196,7 +196,10 @@ jobs:
           set -uo pipefail
           pids=()
           launch() { "$@" & pids+=("$!"); }
-          if [ "$UNIT" = "true" ]; then launch bun run test:unit; fi
+          if [ "$UNIT" = "true" ]; then
+            launch bun run test:unit
+            launch bun run test:screenshots
+          fi
           if [ "$DOCS" = "true" ]; then launch bun run docs:check; fi
           status=0
           for pid in "${pids[@]}"; do wait "$pid" || status=1; done

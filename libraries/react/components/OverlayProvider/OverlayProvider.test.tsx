@@ -414,18 +414,6 @@ describe('OverlayProvider', () => {
       unmount()
     })
 
-    test('timeout null does not auto-dismiss', async () => {
-      const { node, unmount } = await renderOverlayProvider()
-      Notification.create({ content: 'Persistent', timeout: null })
-
-      await waitFor(() => node.querySelector('aside.notification.component'))
-      await new Promise(resolve => setTimeout(resolve, 50))
-
-      expect(node.querySelector('aside.notification.component')).toBeTruthy()
-
-      unmount()
-    })
-
     test('dismiss control has an accessible label', async () => {
       const { node, unmount } = await renderOverlayProvider()
       Notification.create({ content: 'Dismiss me' })

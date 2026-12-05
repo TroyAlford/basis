@@ -53,6 +53,8 @@ export interface ManagedServiceConnection {
 export interface ManagedPostgresServiceOptions {
   /** Managed PostgreSQL image; defaults to `postgres:17-alpine`. */
   readonly image?: string,
+  /** Installation root; defaults to the process working directory. */
+  readonly installation?: string,
 }
 
 /** Durable phase of an interrupted cutover. */
@@ -106,12 +108,14 @@ export class ManagedPostgresService {
    * @param options - Image override.
    */
   constructor(options: ManagedPostgresServiceOptions = {}) {
-    this.installation = resolve(process.cwd())
+    this.installation = resolve(
+      options.installation ?? Bun.env.BASIS_MANAGED_DATABASE_INSTALL ?? process.cwd(),
+    )
     this.identity = managedDatabaseIdentity(this.installation)
     this.containerName = `basis-postgres-${this.identity}`
     this.volumeName = this.containerName
     this.image = options.image ?? MANAGED_IMAGE
-    this.#database = directories('database')
+    this.#database = directories('database', this.installation)
   }
 
   /**

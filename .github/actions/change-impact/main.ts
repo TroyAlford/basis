@@ -342,6 +342,9 @@ interface SuiteGraph {
   tooLarge: boolean,
 }
 
+/** Cached import graphs keyed by analysis inputs. */
+const GRAPH_CACHE = new Map<string, SuiteGraph>()
+
 /**
  * Build the reverse dependency graph for a suite.
  * @param cwd Repository working directory.
@@ -356,6 +359,10 @@ function suiteGraph(
   aliases: Record<string, string>,
   maxFiles: number,
 ): SuiteGraph {
+  const cacheKey = JSON.stringify({ aliases, cwd, maxFiles, roots })
+  const cached = GRAPH_CACHE.get(cacheKey)
+  if (cached) return cached
+
   const dependents = new Map<string, Set<string>>()
   const scanCache = new Map<string, ScannedImports>()
   let dynamic = false
@@ -398,7 +405,9 @@ function suiteGraph(
     if (tooLarge) break
   }
 
-  return { dependents, dynamic, tooLarge }
+  const graph = { dependents, dynamic, tooLarge }
+  GRAPH_CACHE.set(cacheKey, graph)
+  return graph
 }
 
 /**
@@ -421,13 +430,13 @@ function expandGlobs(cwd: string, globs: string[]): string[] {
  * Test whether a path is a test file.
  *
  * Includes the opt-in `.screenshot` and `.e2e` lanes as well as Bun's default
- * `.test`/`.spec`, so a test owned by another suite does not count as
- * unreachable source for this one.
+ * `.test`, so a test owned by another suite does not count as unreachable
+ * source for this one.
  * @param path Repo-relative path.
  * @returns True for a supported test filename.
  */
 function isTestFile(path: string): boolean {
-  return /(^|\/)[^/]+\.(test|spec|screenshot|e2e)\.[^/]+$/.test(path)
+  return /(^|\/)[^/]+\.(test|screenshot|e2e)\.[^/]+$/.test(path)
 }
 
 /**

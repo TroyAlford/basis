@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DOCKER_UNAVAILABLE_HELP, dockerUnavailableError, parsePublishedPort, parseServerEndpoint, playwrightImage } from './browser'
+import { DOCKER_UNAVAILABLE_HELP, dockerUnavailableError, parsePublishedPort, parseServerEndpoint, playwrightImage, withBrowser, withCapturePage } from './browser'
 
 describe('snapshot runtime guidance', () => {
   test('pins the container image to the installed Playwright version', () => {
@@ -23,6 +23,13 @@ describe('snapshot runtime guidance', () => {
 
   test('handles a non-Error cause', () => {
     expect(dockerUnavailableError('boom').message).toContain('boom')
+  })
+})
+
+describe('browser preparation', () => {
+  test('refuses to start the runtime from an accessor', async () => {
+    await expect(withBrowser()).rejects.toThrow('not prepared')
+    await expect(withCapturePage(async () => undefined)).rejects.toThrow('not prepared')
   })
 })
 

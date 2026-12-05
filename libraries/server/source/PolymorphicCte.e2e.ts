@@ -1,11 +1,9 @@
-import { expect, setDefaultTimeout, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseTestOptions } from '../testing/DatabaseFixture'
 import { withDatabase } from '../testing/DatabaseFixture'
 import { compileEntityQuery } from './Database'
 import { Action, Graph, Security } from './Graph'
-
-setDefaultTimeout(60_000)
 
 const graph = new Graph({
   entities: [

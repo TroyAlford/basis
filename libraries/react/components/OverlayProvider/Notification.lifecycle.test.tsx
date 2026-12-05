@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import { render } from '../../testing/render'
 import { waitFor } from '../../testing/waitFor'
 import { Dialog } from './Dialog'
@@ -18,6 +18,10 @@ async function findNotification(node: ParentNode): Promise<HTMLElement> {
 describe('notification lifecycle', () => {
   beforeEach(async () => {
     await resetOverlayProvider()
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
   })
 
   test('dismiss runs the shared argument-free callbacks once', async () => {
@@ -98,24 +102,38 @@ describe('notification lifecycle', () => {
   test('a vetoed timer is consumed once and does not retry until a new timeout is supplied', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
     let allow = false
+    let attempts = 0
 
     const note = Notification.create({
       content: 'Timeout',
-      onDismissing: () => allow,
-      timeout: 30,
+      onDismissing: () => {
+        attempts += 1
+        return allow
+      },
+      timeout: null,
     })
 
     await findNotification(node)
-    await new Promise<void>(resolve => setTimeout(resolve, 80))
+    jest.useFakeTimers()
+    note.update({ timeout: 30 })
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+    jest.advanceTimersByTime(30)
+    expect(jest.getTimerCount()).toBe(0)
+    jest.useRealTimers()
 
-    expect(node.querySelector('aside.notification.component')).not.toBeNull()
-
-    await new Promise<void>(resolve => setTimeout(resolve, 80))
+    await waitFor(() => attempts === 1)
     expect(node.querySelector('aside.notification.component')).not.toBeNull()
 
     allow = true
+    jest.useFakeTimers()
     note.update({ timeout: 30 })
-    await waitFor(() => !node.querySelector('aside.notification.component'), { timeout: 1_000 })
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+    jest.advanceTimersByTime(30)
+    jest.useRealTimers()
+
+    await waitFor(() => !node.querySelector('aside.notification.component'))
     unmount()
   })
 
@@ -124,14 +142,22 @@ describe('notification lifecycle', () => {
 
     const note = Notification.create({
       content: 'Starting',
-      timeout: 200,
+      timeout: null,
     })
 
     await findNotification(node)
-    await new Promise<void>(resolve => setTimeout(resolve, 50))
+    jest.useFakeTimers()
+    note.update({ timeout: 200 })
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+    jest.advanceTimersByTime(50)
     note.update({ content: 'Updated', intent: Notification.Intent.Primary })
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+    jest.advanceTimersByTime(150)
+    jest.useRealTimers()
 
-    await waitFor(() => !node.querySelector('aside.notification.component'), { timeout: 1_000 })
+    await waitFor(() => !node.querySelector('aside.notification.component'))
     unmount()
   })
 
@@ -140,13 +166,26 @@ describe('notification lifecycle', () => {
 
     const armed = Notification.create({ content: 'Armed', timeout: null })
     await findNotification(node)
+    jest.useFakeTimers()
     armed.update({ timeout: 30 })
-    await waitFor(() => !node.querySelector('aside.notification.component'), { timeout: 1_000 })
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+    jest.advanceTimersByTime(30)
+    jest.useRealTimers()
 
-    const disarmed = Notification.create({ content: 'Disarmed', timeout: 30 })
+    await waitFor(() => !node.querySelector('aside.notification.component'))
+
+    const disarmed = Notification.create({ content: 'Disarmed', timeout: null })
     await findNotification(node)
+    jest.useFakeTimers()
+    disarmed.update({ timeout: 30 })
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
     disarmed.update({ timeout: null })
-    await new Promise<void>(resolve => setTimeout(resolve, 100))
+    jest.advanceTimersByTime(0)
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+    jest.advanceTimersByTime(100)
+    jest.useRealTimers()
 
     expect(node.querySelector('aside.notification.component')).not.toBeNull()
     await disarmed.dismiss()

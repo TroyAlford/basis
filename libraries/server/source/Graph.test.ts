@@ -1211,3 +1211,80 @@ describe('Graph', () => {
   })
 
 })
+
+describe('Graph SQL escaping', () => {
+  test('escapes adversarial authored values in generated RLS policies', () => {
+    const payload = 'Banned$$\'; DROP TABLE "Workspace"; --'
+    const adversarialGraph = new Graph({
+      entities: [
+        {
+          fields: [
+            { field: 'title', type: 'String' },
+            {
+              field: 'memberships',
+              target: 'WorkspaceMembership',
+              type: 'Collection',
+              via: `WorkspaceMembership[workspace = @ $and role != '${payload.replaceAll("'", "\\'")}']`,
+            },
+          ],
+          name: 'Workspace',
+          security: {
+            [Action.Read]: { where: 'memberships $contains (user = $me)' },
+          },
+        },
+        { fields: [{ field: 'email', type: 'String' }], name: 'User' },
+      ],
+      relationships: [{
+        between: [
+          { field: 'workspace', target: 'Workspace' },
+          { field: 'user', target: 'User' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'WorkspaceMembership',
+      }],
+    })
+    const helper = adversarialGraph.physicalSchema('basis_app', true).functions
+      .find(fn => fn.name.startsWith('policy_'))
+    expect(helper?.sql).toContain('Banned$$\'\'; DROP TABLE "Workspace"; --')
+    expect(helper?.sql).not.toMatch(/\bAS \$\$/u)
+    expect(helper?.sql).toMatch(/AS \$basis(?:_\d+)?\$/u)
+    expect(helper?.sql).toContain('current_setting(\'actor.id\', true)')
+  })
+
+  test('emits create and validation helpers with dollar-quote payloads', () => {
+    const payload = 'Safe $$ \' OR TRUE; DROP TABLE "Workspace"; --'
+    const quoted = payload.replaceAll("'", "\\'")
+    const delimiterGraph = new Graph({
+      entities: [
+        {
+          fields: [{ field: 'title', type: 'String' }],
+          name: 'Workspace',
+          security: {
+            [Action.Create]: { where: `title = '${quoted}'` },
+            [Action.Read]: { where: `title = '${quoted}'` },
+          },
+        },
+        {
+          constraints: [{
+            description: 'Rejects the reserved payload.',
+            name: 'reservedTitle',
+            type: Constraint.Validation,
+            where: `title != '${quoted}'`,
+          }],
+          fields: [{ field: 'title', type: 'String' }],
+          name: 'Validated',
+        },
+      ],
+    })
+    const helpers = delimiterGraph.physicalSchema('basis_app', true).functions
+      .filter(fn => fn.securityDefiner)
+    expect(helpers.length).toBeGreaterThanOrEqual(2)
+    for (const helper of helpers) {
+      expect(helper.sql).not.toMatch(/\bAS \$\$/u)
+      expect(helper.sql).toMatch(/AS \$basis(?:_\d+)?\$/u)
+    }
+    expect(helpers.some(fn => fn.name.startsWith('policy_create_'))).toBe(true)
+    expect(delimiterGraph.definitions.constraints
+      .some(constraint => constraint.name === 'reservedTitle' && 'validator' in constraint)).toBe(true)
+  })
+})

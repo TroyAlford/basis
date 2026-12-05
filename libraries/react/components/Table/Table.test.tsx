@@ -21,7 +21,7 @@ const { Column, Table } = TypedTable.of<TestRow>()
  * Wait for a click or keydown handler's asynchronous state update to flush.
  * @returns A promise resolved after the update.
  */
-const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
+const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
 /**
  * The header cell for a field.

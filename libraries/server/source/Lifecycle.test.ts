@@ -1,11 +1,9 @@
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import type { ILogger } from '../../utilities'
 import { Logger } from '../../utilities'
 import type { LifecycleContext } from '../types/Lifecycle'
 import type { NullDatabase } from './Database'
 import { Server } from './Server'
-
-setDefaultTimeout(20_000)
 
 const silent = new Logger({ colors: false, silent: true })
 

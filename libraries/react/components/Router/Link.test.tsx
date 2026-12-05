@@ -58,7 +58,7 @@ describe('Link', () => {
 
     const event = new MouseEvent('click')
     instance.handleClick(event as unknown as React.MouseEvent<HTMLAnchorElement, MouseEvent>)
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     // Should now be at the new location
     expect(window.location.pathname).toBe('/new/path')
@@ -70,8 +70,9 @@ describe('Link', () => {
     )
 
     let navigateFinished = false
+    let release!: () => void
     const navigateSpy = spyOn(Router, 'navigate').mockImplementation(async url => {
-      await new Promise<void>(resolve => setTimeout(resolve, 10))
+      await new Promise<void>(resolve => { release = resolve })
       navigateFinished = true
       window.history.pushState({}, '', url)
       window.dispatchEvent(new NavigateEvent(url))
@@ -83,7 +84,9 @@ describe('Link', () => {
       instance.handleClick(event as unknown as React.MouseEvent<HTMLAnchorElement, MouseEvent>)
 
       expect(navigateFinished).toBe(false)
-      await new Promise<void>(resolve => setTimeout(resolve, 20))
+      release()
+      await Promise.resolve()
+      await Promise.resolve()
       expect(navigateFinished).toBe(true)
       expect(navigateSpy).toHaveBeenCalledWith('/delayed')
     } finally {

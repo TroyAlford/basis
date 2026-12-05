@@ -1,5 +1,5 @@
 import { withDatabase } from 'basis/testing'
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
@@ -11,8 +11,6 @@ const ownerUser = '00000000-0000-4000-8000-0000000007a0'
 const child = (index: number): string => `00000000-0000-4000-8000-0000000008${String(index).padStart(2, '0')}`
 const grandchild = (index: number): string => `00000000-0000-4000-8000-0000000009${String(index).padStart(2, '0')}`
 const unrelated = (index: number): string => `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, '0')}`
-
-setDefaultTimeout(60_000)
 
 interface Collection {
   readonly $matched: number,

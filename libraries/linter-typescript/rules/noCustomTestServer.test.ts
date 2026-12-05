@@ -8,14 +8,14 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noCustomTestServer')
-  expect(messages[0]?.message).toContain('useApplication')
+  expect(messages[0]?.message).toContain('withServer')
 }
 
 const expectsApplicationReport = (code: string): void => {
   const messages = lintApplication(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noCustomTestServer')
-  expect(messages[0]?.message).toContain('useApplication')
+  expect(messages[0]?.message).toContain('withServer')
 }
 
 const expectsDatabaseReport = (code: string): void => {

@@ -1,10 +1,8 @@
 import { withDatabase } from 'basis/testing'
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { compileEntityQuery, queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
-
-setDefaultTimeout(60_000)
 
 const root = '00000000-0000-4000-8000-000000000a01'
 const owner = '00000000-0000-4000-8000-000000000a10'

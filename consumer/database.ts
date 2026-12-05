@@ -1,8 +1,6 @@
-import type { Graph, MigrationArtifact } from 'basis/server'
-import { DatabaseRelease, loadRelease, ManagedPostgresOperations } from 'basis/server'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { DatabaseRelease, ManagedPostgresOperations } from 'basis/server'
+import type { ApplicationModel } from '../libraries/server/source/ApplicationModel'
+import { loadApplicationModel } from '../libraries/server/source/ApplicationModel'
 
 /** Database operator command names. */
 enum DatabaseCommand {
@@ -15,14 +13,7 @@ enum DatabaseCommand {
 }
 
 /** One resolved application database context. */
-interface DatabaseContext {
-  /** Current reviewed migration artifact. */
-  readonly artifact: MigrationArtifact,
-  /** Application physical model. */
-  readonly graph: Graph,
-  /** Checked-in migrations directory. */
-  readonly migrations: string,
-}
+type DatabaseContext = ApplicationModel
 
 /**
  * Print the database command usage.
@@ -56,25 +47,7 @@ function imageOption(args: readonly string[]): string | undefined {
  * @returns The database context.
  */
 async function loadContext(): Promise<DatabaseContext> {
-  const root = process.cwd()
-  const graphPath = join(root, 'graph.ts')
-  if (!existsSync(graphPath)) {
-    throw new Error(`Expected a Basis application graph at ${graphPath}`)
-  }
-  const module = await import(pathToFileURL(graphPath).href) as { default?: unknown, graph?: unknown }
-  const graph = module.default ?? module.graph
-  if (
-    typeof graph !== 'object'
-    || graph === null
-    || typeof (graph as Graph).physicalSchema !== 'function'
-  ) {
-    throw new Error(`Expected ${graphPath} to default-export or export a Basis Graph`)
-  }
-  const migrations = join(root, 'migrations')
-  const release = await loadRelease(migrations, graph as Graph)
-  const artifact = release.migrations.at(-1)
-  if (artifact === undefined) throw new Error('No reviewed database migrations exist')
-  return { artifact, graph: graph as Graph, migrations }
+  return await loadApplicationModel(process.cwd())
 }
 
 /**

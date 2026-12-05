@@ -227,7 +227,7 @@ describe('dialog lifecycle callbacks', () => {
 
     const go = await findButton(node, 'Go')
     go.click()
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(node.querySelector('dialog')).not.toBeNull()
 
@@ -250,7 +250,7 @@ describe('dialog lifecycle callbacks', () => {
 
     const go = await findButton(node, 'Go')
     go.click()
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(errors).toEqual([error])
     expect(node.querySelector('dialog')).not.toBeNull()
@@ -406,9 +406,9 @@ describe('persistent dialog actions', () => {
 
     const save = await findButton(node, 'Save')
     save.click()
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await waitFor(() => calls === 1)
     save.click()
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await waitFor(() => calls === 2)
 
     expect(calls).toBe(2)
     expect(events).toEqual([])
@@ -448,7 +448,7 @@ describe('persistent dialog actions', () => {
     release()
     await waitFor(() => !save.disabled)
     save.click()
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await waitFor(() => calls === 2)
     expect(calls).toBe(2)
 
     cancel.click()
@@ -826,7 +826,7 @@ describe('dialog editor lifecycle', () => {
 
     const ok = await findButton(node, 'OK')
     ok.click()
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(seen).toEqual([{ id: 1, name: 'Latest' }])
     expect(node.querySelector('dialog')).not.toBeNull()
@@ -975,7 +975,7 @@ describe('dialog editor lifecycle', () => {
     unsafeUpdate({ content: <div data-testid="replacement">Replacement</div> })
     unsafeUpdate({ editor: OtherDraftEditor })
     unsafeUpdate({ props: { initialValue: { id: 99, name: 'Reset' } } })
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(await find(DraftEditor)).toBe(editor)
     expect(node.querySelector('[data-testid="replacement"]')).toBeNull()

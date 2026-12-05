@@ -1,12 +1,29 @@
 /**
  * The test-file suffixes Basis attributes to a source file.
  *
- * Bun's default discovery recognizes `.test` and `.spec`, so the fast lane is
- * automatic. `.screenshot` and `.e2e` stay opt-in: Basis recognizes them for
- * caller attribution, test registration, and snapshot pruning, but Bun will not
- * run them unless a command names their files explicitly.
+ * The command, not the process arguments, selects the lane. A `.test` file
+ * belongs to the ordinary lane, a `.screenshot` file to the screenshot lane,
+ * and a `.e2e` file to the end-to-end lane. Basis recognizes every suffix for
+ * attribution, registration, and snapshot pruning, but Bun will not discover
+ * the opt-in suffixes unless a command names their files explicitly.
  */
-const TEST_FILE = /\.(test|spec|screenshot|e2e)\.(ts|tsx|js|jsx)$/
+const TEST_FILE = /\.(test|screenshot|e2e)\.(ts|tsx|js|jsx)$/
+
+/** The infrastructure lane a test file belongs to. */
+export type TestLane = 'unit' | 'screenshots' | 'e2e'
+
+/**
+ * Resolve the lane for one test file.
+ * @param file - The file path to classify.
+ * @returns The lane, or null when the file is not a Basis test file.
+ */
+export function testLane(file: string): TestLane | null {
+  const suffix = TEST_FILE.exec(file)?.[1]
+  if (suffix === 'test') return 'unit'
+  if (suffix === 'screenshot') return 'screenshots'
+  if (suffix === 'e2e') return 'e2e'
+  return null
+}
 
 /**
  * Whether a file is a Basis test file.
@@ -14,7 +31,7 @@ const TEST_FILE = /\.(test|spec|screenshot|e2e)\.(ts|tsx|js|jsx)$/
  * @returns True for a supported test-file suffix.
  */
 export function isTestFile(file: string): boolean {
-  return TEST_FILE.test(file)
+  return testLane(file) !== null
 }
 
 /**

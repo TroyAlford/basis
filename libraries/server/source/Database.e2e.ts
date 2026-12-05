@@ -1,10 +1,6 @@
-import { Logger } from 'basis/logger'
-import { runAsync } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
-import { withDatabase } from '../testing/DatabaseFixture'
-import { accountDefinition, noteDefinition, numberRowDefinition, useDatabaseFixture } from '../testing/DatabaseFixture'
+import { accountDefinition, noteDefinition, numberRowDefinition, withDatabase } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import type { Database } from './Database'
 import { compileEntityQuery, queryEntity } from './Database'
@@ -16,9 +12,6 @@ import type { Filter } from './Predicate'
  * Real PostgreSQL lifecycle. The suite owns Docker services through the
  * server capability; it never replaces the database boundary with a mock.
  */
-
-const root = join(import.meta.dir, '..', '..', '..')
-const silent = new Logger({ silent: true })
 
 describe('Server database lifecycle', () => {
   test('exposes Bun SQL parameterization and error semantics', async () => {
@@ -38,7 +31,7 @@ describe('Server database lifecycle', () => {
       })
       await expect(failure).rejects.toMatchObject({ errno: '42P01' })
     })
-  }, 120_000)
+  })
 
   test('commits and rolls back through pooled Bun transactions', async () => {
     await withDatabase('commits and rolls back through pooled Bun transactions', async database => {
@@ -91,7 +84,7 @@ describe('Server database lifecycle', () => {
       })).rejects.toMatchObject({ errno: '42P01' })
       expect(await count()).toBe(1)
     }, { fresh: true })
-  }, 120_000)
+  })
 
   test('preserves awaited callback arrays across pooled and savepoint boundaries', async () => {
     let thenInvoked = false
@@ -105,19 +98,18 @@ describe('Server database lifecycle', () => {
       void sql
       return [1, opaque] as const
     })
-    const { database } = await useDatabaseFixture('transaction-result-pooled')
-    const pooled = await run(database)
-    expect(pooled).toHaveLength(2)
-    expect(pooled[1]).toBe(opaque)
-    expect(thenInvoked).toBe(false)
-
     await withDatabase('transaction-result-savepoint', async fixture => {
+      const pooled = await run(fixture)
+      expect(pooled).toHaveLength(2)
+      expect(pooled[1]).toBe(opaque)
+      expect(thenInvoked).toBe(false)
+
       const nested = await run(fixture)
       expect(nested).toHaveLength(2)
       expect(nested[1]).toBe(opaque)
       expect(thenInvoked).toBe(false)
     })
-  }, 120_000)
+  })
 
   test('creates physical tables from canonical entities and reruns safely', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -213,7 +205,7 @@ describe('Server database lifecycle', () => {
         fields: ['title', 'score'],
       })).toEqual([{ score: 1.5, title: 'kept' }])
     }, { entities })
-  }, 120_000)
+  })
 
   test('enforces Entity and User reference eligibility', async () => {
     await withDatabase('enforces Entity and User reference eligibility', async database => {
@@ -277,7 +269,7 @@ describe('Server database lifecycle', () => {
       }).catch((error: unknown) => error)
       expect((invalid as { errno?: string }).errno).toMatch(/^(23503|P0001)$/)
     })
-  }, 120_000)
+  })
 
   test('projects descendant fields and singular reference paths', async () => {
     await withDatabase('projects descendant fields and singular reference paths', async database => {
@@ -683,7 +675,7 @@ describe('Server database lifecycle', () => {
         fields: ['owner.manager.manager.name'],
       }))
     }, { fresh: true })
-  }, 120_000)
+  })
 
   test('blocks partial fresh-schema initialization inside db.tx', async () => {
     await withDatabase('blocks partial fresh-schema initialization inside db.tx', async database => {
@@ -704,7 +696,7 @@ describe('Server database lifecycle', () => {
         SELECT to_regclass('"Entity"') IS NOT NULL AS entity, to_regclass('"Good"') IS NOT NULL AS good
       `)).toEqual([{ entity: false, good: false }])
     }, { fresh: true })
-  }, 120_000)
+  })
 
   test('creates and indexes the universal identity root', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({ entities: [noteDefinition] }))
@@ -750,7 +742,7 @@ describe('Server database lifecycle', () => {
         `
       })).rejects.toMatchObject({ errno: '23514' })
     }, { entities })
-  }, 120_000)
+  })
 
   test('uses the entity model selected for the fixture for queries', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -781,7 +773,7 @@ describe('Server database lifecycle', () => {
       await expect(database.query('Note', { fields: ['id'] }))
         .rejects.toThrow('Unknown entity "Note"')
     }, { entities })
-  }, 120_000)
+  })
 
   test('stores and queries named relationships and inverse references', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1039,7 +1031,7 @@ describe('Server database lifecycle', () => {
       expect(multipleRoots.map(row => row.id)).toEqual([ada, grace, linus])
       expect(multipleRoots).toHaveLength(3)
     }, { entities })
-  }, 120_000)
+  })
 
   test('inherits relationship and inverse navigations on MTI descendants', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1134,7 +1126,7 @@ describe('Server database lifecycle', () => {
         id: userId,
       }])
     }, { entities })
-  }, 120_000)
+  })
 
   test('projects nested collection paths and relationship properties', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1228,7 +1220,7 @@ describe('Server database lifecycle', () => {
         },
       }])
     }, { entities })
-  }, 120_000)
+  })
 
   test('caps projected collections, reports totals and applies collection filters', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1322,7 +1314,7 @@ describe('Server database lifecycle', () => {
       expect(paged[0]?.members.items.map(member => member.name)).toEqual(['Dan', 'Cara'])
       expect(paged[0]?.members.$total).toBe(5)
     }, { entities })
-  }, 120_000)
+  })
 
   test('enforces the complete collection projection contract', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1511,7 +1503,7 @@ describe('Server database lifecycle', () => {
         { id: emptyCampaign },
       ])
     }, { entities })
-  }, 120_000)
+  })
 
   test('does not project collection ordering fields unless requested', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1608,7 +1600,7 @@ describe('Server database lifecycle', () => {
         expect(paged.every(item => 'email' in item === includeEmail)).toBe(true)
       }
     }, { entities })
-  }, 120_000)
+  })
 
   test('supports reciprocal One and Many navigation with unique ownership', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1774,7 +1766,7 @@ describe('Server database lifecycle', () => {
         },
       }])
     }, { entities, fresh: true })
-  }, 120_000)
+  })
 
   test('evaluates collection contains, universal, and empty semantics on real edges', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -1953,7 +1945,7 @@ describe('Server database lifecycle', () => {
       expect(projected.map(row => row.id)).toEqual([ada, grace])
       expect(projected[0]?.pets.$total).toBe(2)
     }, { entities })
-  }, 120_000)
+  })
 
   test('evaluates descendant fields and references inside collection predicates', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2110,7 +2102,7 @@ describe('Server database lifecycle', () => {
         where: `pets $contains (mentor.${nineHops}.title = 'x')`,
       })).toThrow('maximum depth')
     }, { entities })
-  }, 120_000)
+  })
 
   test('evaluates native Array and opaque JSON predicates', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2209,7 +2201,7 @@ describe('Server database lifecycle', () => {
         where: 'payload $eq {}',
       })).toThrow('not valid')
     }, { entities })
-  }, 120_000)
+  })
 
   test('rejects unsafe JSON numeric literals without matching neighbors', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2268,7 +2260,7 @@ describe('Server database lifecycle', () => {
         },
       })).toThrow('safe integer range')
     }, { entities })
-  }, 120_000)
+  })
 
   test('rejects index name collisions on fresh tables', async () => {
     await withDatabase('rejects index name collisions on fresh tables', async database => {
@@ -2304,7 +2296,7 @@ describe('Server database lifecycle', () => {
       await expect(installSchema(database.sql, entities))
         .rejects.toThrow('Migration plan has blocking drift')
     }, { fresh: true })
-  }, 120_000)
+  })
 
   test('rejects nonindex relation names reserved for canonical indexes', async () => {
     await withDatabase('rejects nonindex relation names reserved for canonical indexes', async database => {
@@ -2337,7 +2329,7 @@ describe('Server database lifecycle', () => {
       await expect(installSchema(database.sql, entities))
         .rejects.toThrow('unexpected table: Pet_owner_fk_idx')
     }, { fresh: true })
-  }, 120_000)
+  })
 
   test('projects inverse navigations for inherited and multiple roots', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2414,7 +2406,7 @@ describe('Server database lifecycle', () => {
         },
       ])
     }, { entities })
-  }, 120_000)
+  })
 
   test('enforces MTI final-state integrity for direct SQL', async () => {
     await withDatabase('enforces MTI final-state integrity for direct SQL', async database => {
@@ -2476,7 +2468,7 @@ describe('Server database lifecycle', () => {
       }).catch((error: unknown) => error)
       expect(deleteFailure).toMatchObject({ errno: 'P0001' })
     })
-  }, 120_000)
+  })
 
   test('filters numeric values with each comparison operator', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2525,7 +2517,7 @@ describe('Server database lifecycle', () => {
         operator: Operator.Logical.And,
       })).toEqual([{ value: 3 }, { value: 4 }, { value: 5 }, { value: 6 }])
     }, { entities })
-  }, 120_000)
+  })
 
   test('creates and enforces many-to-one foreign keys', async () => {
     const entities = EntityDefinitions.load(JSON.stringify({
@@ -2606,7 +2598,7 @@ describe('Server database lifecycle', () => {
         FROM "Post"
       `).toEqual([{ count: 1 }])
     }, { entities })
-  }, 120_000)
+  })
 
   test('creates cyclic foreign keys and validates deferred references', async () => {
     await withDatabase('creates cyclic foreign keys and validates deferred references', async database => {
@@ -2693,7 +2685,7 @@ describe('Server database lifecycle', () => {
       }).catch((error: unknown) => error)
       expect(invalid).toMatchObject({ errno: '23503' })
     })
-  }, 120_000)
+  })
 
   test('enforces self-referential foreign keys', async () => {
     await withDatabase('enforces self-referential foreign keys', async database => {
@@ -2735,7 +2727,7 @@ describe('Server database lifecycle', () => {
       }).catch((error: unknown) => error)
       expect(invalid).toMatchObject({ errno: '23503' })
     })
-  }, 120_000)
+  })
 
   test('rejects physical reference columns and invalid graph paths', async () => {
     await withDatabase('rejects physical reference columns and invalid graph paths', async database => {
@@ -2774,7 +2766,7 @@ describe('Server database lifecycle', () => {
         orderBy: 'owner',
       })).rejects.toThrow('references cannot be used in predicates or ordering')
     })
-  }, 120_000)
+  })
 
   test('matches string and structured predicates with two-valued null semantics', async () => {
     await withDatabase('matches string and structured predicates with two-valued null semantics', async database => {
@@ -2933,159 +2925,6 @@ describe('Server database lifecycle', () => {
         where: 'title = "unterminated',
       })).rejects.toThrow('Invalid where query at 8: Unterminated string literal')
     }, { fresh: true })
-  }, 120_000)
-
-  test('rolls back successful isolated tests and shares the transaction with db.query', async () => {
-    let schema = ''
-    await withDatabase('rollback-success', async database => {
-      schema = database.schema
-      await database.sql`
-        CREATE TABLE "NumberRow" (
-          "id" UUID PRIMARY KEY,
-          "value" DOUBLE PRECISION NOT NULL
-        )
-      `
-      await database.sql`
-        INSERT INTO "NumberRow" ("id", "value")
-        VALUES (GEN_RANDOM_UUID(), ${1.5})
-      `
-      expect(await database.query<{ value: number }>('NumberRow', {
-        fields: ['value'],
-        limit: null,
-      })).toEqual([{ value: 1.5 }])
-    }, { fresh: true })
-
-    const { database } = await useDatabaseFixture('rollback-success-check')
-    expect(await database.sql<{ present: boolean }[]>`
-      SELECT TO_REGCLASS(${`"${schema}"."NumberRow"`}) IS NOT NULL AS present
-    `).toEqual([{ present: false }])
-  }, 120_000)
-
-  test('rolls back failed isolated tests', async () => {
-    let schema = ''
-    await expect(withDatabase('rollback-failure', async database => {
-      schema = database.schema
-      await database.sql`
-        CREATE TABLE "FailureProbe" (
-          "id" UUID PRIMARY KEY
-        )
-      `
-      throw new Error('forced isolated failure')
-    }, { fresh: true })).rejects.toThrow('forced isolated failure')
-
-    const { database } = await useDatabaseFixture('rollback-failure-check')
-    expect(await database.sql<{ present: boolean }[]>`
-      SELECT TO_REGCLASS(${`"${schema}"."FailureProbe"`}) IS NOT NULL AS present
-    `).toEqual([{ present: false }])
-  }, 120_000)
-
-  test('runs concurrent isolated tests in independent schemas', async () => {
-    const schemas = await Promise.all([
-      withDatabase('concurrent-a', async database => {
-        await database.sql`
-          CREATE TABLE "NumberRow" (
-            "id" UUID PRIMARY KEY,
-            "value" DOUBLE PRECISION NOT NULL
-          )
-        `
-        await database.sql`
-          INSERT INTO "NumberRow" ("id", "value")
-          VALUES (GEN_RANDOM_UUID(), ${1})
-        `
-        expect(await database.query<{ value: number }>('NumberRow', {
-          fields: ['value'],
-          limit: null,
-        })).toEqual([{ value: 1 }])
-        return database.schema
-      }, { fresh: true }),
-      withDatabase('concurrent-b', async database => {
-        await database.sql`
-          CREATE TABLE "NumberRow" (
-            "id" UUID PRIMARY KEY,
-            "value" DOUBLE PRECISION NOT NULL
-          )
-        `
-        await database.sql`
-          INSERT INTO "NumberRow" ("id", "value")
-          VALUES (GEN_RANDOM_UUID(), ${2})
-        `
-        expect(await database.query<{ value: number }>('NumberRow', {
-          fields: ['value'],
-          limit: null,
-        })).toEqual([{ value: 2 }])
-        return database.schema
-      }, { fresh: true }),
-    ])
-
-    expect(new Set(schemas).size).toBe(2)
-    const { database } = await useDatabaseFixture('concurrent-check')
-    expect(await database.sql<{ count: number }[]>`
-      SELECT COUNT(*)::INT AS count
-      FROM pg_catalog.pg_namespace
-      WHERE nspname IN (${schemas[0]}, ${schemas[1]})
-    `).toEqual([{ count: 0 }])
-  }, 120_000)
-
-  test('cleans committed durable schemas after failures', async () => {
-    let schema = ''
-    await expect(withDatabase('durable-failure', async database => {
-      schema = database.schema
-      await database.tx(async sql => {
-        await sql`
-          CREATE TABLE "DurableFailure" (
-            "id" UUID PRIMARY KEY
-          )
-        `
-      })
-      throw new Error('forced durable failure')
-    }, { fresh: true })).rejects.toThrow('forced durable failure')
-
-    const { database } = await useDatabaseFixture('durable-failure-check')
-    expect(await database.sql<{ present: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS present
-    `).toEqual([{ present: false }])
-  }, 120_000)
-
-  test.serial('leaves no isolated database schemas behind', async () => {
-    const { database } = await useDatabaseFixture('schema-leak-check')
-    expect(await database.sql<{ count: number }[]>`
-      SELECT COUNT(*)::INT AS count
-      FROM pg_catalog.pg_namespace
-      WHERE nspname LIKE 'basis_test_%'
-    `).toEqual([{ count: 0 }])
   })
 
-  test('reports unhealthy when a managed database needs Docker but Docker is unavailable', async () => {
-    const script = `
-      import { Logger } from 'basis/logger'
-      import { Server } from 'basis/server'
-
-      const server = new Server().database().start({
-        hostname: '127.0.0.1',
-        logger: new Logger({ silent: true }),
-        port: 0,
-      })
-      const deadline = Date.now() + 15_000
-      let body = null
-      while (Date.now() < deadline) {
-        const response = await Bun.fetch(\`http://127.0.0.1:\${server.port}/api/health\`)
-        body = await response.json()
-        if (body.status === 'error') break
-        await Bun.sleep(50)
-      }
-      console.log(JSON.stringify(body))
-      await server.shutdown()
-    `
-    const child = await runAsync(process.execPath, ['-e', script], {
-      cwd: root,
-      env: { PATH: '/nonexistent' },
-      logger: silent,
-    })
-
-    expect(child.exitCode).toBe(0)
-    expect(child.stderr.split('\n').filter(line => !line.startsWith('Bundled page')).join('\n')).toBe('')
-    const result = JSON.parse(child.lines.at(-1) ?? '{}') as { error?: string, status?: string }
-    expect(result.status).toBe('error')
-    expect(result.error).toContain('requires Docker')
-  })
 })
