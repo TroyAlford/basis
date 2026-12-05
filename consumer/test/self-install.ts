@@ -100,15 +100,15 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
       'typecheck lifecycle automatically reran application emitters',
     )
 
-    copyFileSync(join(import.meta.dir, 'fixtures', 'consumer-fixture.ts'), join(app, 'fixture.test.ts'))
-    run(['bun', 'run', 'test:unit'], app)
-
     // True clean reinstall: drop node_modules and the lockfile, install again.
     rmSync(join(app, 'node_modules'), { force: true, recursive: true })
     rmSync(join(app, 'bun.lock'), { force: true })
     run(['bun', 'install'], app)
     assertPatchesActive(app)
     assertDoctorOk(app, env)
+
+    copyFileSync(join(import.meta.dir, 'fixtures', 'consumer-fixture.ts'), join(app, 'fixture.test.ts'))
+    run(['bun', 'run', 'test:unit'], app)
 
     // Strict isolated linking must be patched as well.
     const isolated = join(workspace, 'isolated')
