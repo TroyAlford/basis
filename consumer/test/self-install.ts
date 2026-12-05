@@ -84,12 +84,17 @@ test('basis test unit executes ordinary tests', () => {
 
     run(['git', 'config', 'user.name', 'Basis Fixture'], app, env)
     run(['git', 'config', 'user.email', 'basis@example.com'], app, env)
+    run(['git', 'config', 'commit.gpgsign', 'false'], app, env)
     writeFileSync(
       join(app, 'src', 'NonCompliant.ts'),
       'export const launch = (): unknown => Bun.spawn([\'bun\', \'./server.ts\'])\n',
     )
     run(['git', 'add', 'src/NonCompliant.ts'], app, env)
-    const failedCommit = runAllowFailure(['git', 'commit', '-m', 'noncompliant source'], app, env)
+    const failedCommit = runAllowFailure(
+      ['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'noncompliant source'],
+      app,
+      env,
+    )
     assert(failedCommit.exitCode !== 0, 'noncompliant source fails the pre-commit hook')
     assert(
       `${failedCommit.stdout}\n${failedCommit.stderr}`.includes('no-direct-process-spawn'),
@@ -98,7 +103,7 @@ test('basis test unit executes ordinary tests', () => {
 
     writeFileSync(join(app, 'src', 'NonCompliant.ts'), 'export const value = 1\n')
     run(['git', 'add', 'src/NonCompliant.ts'], app, env)
-    run(['git', 'commit', '-m', 'compliant source'], app, env)
+    run(['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'compliant source'], app, env)
 
     writeFileSync(
       join(app, 'AGENTS.md'),
