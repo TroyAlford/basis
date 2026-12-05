@@ -1,43 +1,60 @@
-import { afterAll, afterEach } from 'bun:test'
-import { rollbackDatabase } from '../server/testing/DatabaseFixture'
-import { closeRuntime, withBrowser } from './browser'
+import { afterAll } from 'bun:test'
+import { closeRuntime, prepareBrowser } from './browser'
+import { laneFromArgv } from './caller'
+import { setRunLane } from './lane'
 import { cleanupRun } from './lifecycle'
 import { stopServers } from './server'
 import { cleanupTempDirectories, isolateTempDirectories } from './tempDirectory'
 import { pruneSnapshots } from './test'
 
-import './happydom'
-import '../react/testing/bun/register'
-
 /*
- * Isolate the process temp directory before the suite runs, so every test — and
- * every dependency or spawned child — writes inside `./.basis/tmp`, which the
- * run removes when it ends.
+ * One preload owns the run lane and, eventually, the complete E2E environment.
+ * The lane is selected once from Bun's first explicit test-file argument; test
+ * registration rejects files from any other lane.
  */
+
 isolateTempDirectories()
 
-/* Warm the run-scoped browser during preload when an integration lane opts in. */
-if (Bun.env.BASIS_SNAPSHOT_PRELOAD === '1') void withBrowser().catch(() => undefined)
+const lane = laneFromArgv(process.argv)
+setRunLane(lane)
+Bun.env.BASIS_TEST_LANE = lane
 
-afterEach(rollbackDatabase)
-afterAll(() => { pruneSnapshots() })
-afterAll(cleanupRun)
-afterAll(stopServers)
-afterAll(closeRuntime)
-afterAll(cleanupTempDirectories)
+/*
+ * Stage 1 keeps the browser-only environment for E2E registration tests.
+ * Stage 2 replaces this branch with the complete PostgreSQL, Server and browser
+ * preparation and removes happy-dom from the E2E lane.
+ */
+await import('./happydom')
+await import('../react/testing/bun/register')
+
+if (lane === 'screenshot' || lane === 'e2e') await prepareBrowser()
+
+let teardownRun: Promise<void> | null = null
 
 /**
- * Stop run-scoped application servers and the snapshot runtime, remove the
- * project temp root and its managed Docker resources, then exit, when the run
- * is interrupted.
- * @param code - The exit code to report after teardown.
+ * Tear down the run exactly once, in dependency order.
+ * @returns A promise that settles when teardown finishes.
+ */
+const teardown = (): Promise<void> => {
+  if (teardownRun) return teardownRun
+  teardownRun = (async () => {
+    pruneSnapshots()
+    await closeRuntime()
+    await stopServers()
+    await cleanupRun()
+    cleanupTempDirectories()
+  })()
+  return teardownRun
+}
+
+afterAll(teardown)
+
+/**
+ * Run the same teardown path after an interruption.
+ * @param code - Exit code to report.
  */
 const onSignal = (code: number): void => {
-  void Promise.allSettled([cleanupRun(), stopServers(), closeRuntime()])
-    .finally(() => {
-      cleanupTempDirectories()
-      process.exit(code)
-    })
+  void teardown().finally(() => process.exit(code))
 }
 
 process.once('SIGINT', () => onSignal(130))

@@ -8,6 +8,31 @@
  */
 const TEST_FILE = /\.(test|spec|screenshot|e2e)\.(ts|tsx|js|jsx)$/
 
+/** The infrastructure lane a test file belongs to. */
+export type TestLane = 'unit' | 'screenshot' | 'e2e'
+
+/**
+ * Resolve the lane for one test file.
+ * @param file - The file path to classify.
+ * @returns The lane, or null when the file is not a Basis test file.
+ */
+export function testLane(file: string): TestLane | null {
+  if (/\.screenshot\.(ts|tsx|js|jsx)$/.test(file)) return 'screenshot'
+  if (/\.e2e\.(ts|tsx|js|jsx)$/.test(file)) return 'e2e'
+  if (/\.(test|spec)\.(ts|tsx|js|jsx)$/.test(file)) return 'unit'
+  return null
+}
+
+/**
+ * Classify the invocation lane from Bun's first explicit file argument.
+ * @param argv - The process arguments exposed during preload.
+ * @returns The lane to prepare.
+ */
+export function laneFromArgv(argv: readonly string[]): TestLane {
+  const first = argv[1]
+  return first === undefined ? 'unit' : testLane(first) ?? 'unit'
+}
+
 /**
  * Whether a file is a Basis test file.
  * @param file - The file path to test.

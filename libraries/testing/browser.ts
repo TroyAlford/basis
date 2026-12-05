@@ -379,11 +379,25 @@ async function ensureRuntime(): Promise<SnapshotRuntime> {
 }
 
 /**
+ * Start the shared browser runtime and await readiness.
+ */
+export async function prepareBrowser(): Promise<void> {
+  await ensureRuntime()
+}
+
+/**
  * The one browser every capture in the run shares.
  * @returns The connected browser.
+ * @throws {Error} When the preload did not prepare the browser lane.
  */
 export async function withBrowser(): Promise<Browser> {
-  return (await ensureRuntime()).browser
+  const scope = registry()
+  if (!scope.runtime) {
+    throw new Error(
+      'Basis: the shared browser is not prepared. Run screenshot or E2E files through the Basis preload.',
+    )
+  }
+  return (await scope.runtime).browser
 }
 
 /**
