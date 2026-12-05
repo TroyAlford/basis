@@ -1,32 +1,38 @@
-import { randomUUID } from 'node:crypto'
 import type { TestLane } from './caller'
 import { testLane } from './caller'
 
-let runLane: TestLane = 'unit'
-const runId = randomUUID()
+/** The command that owns each lane. */
+const LANE_COMMAND: Record<TestLane, string> = {
+  e2e: 'bun run test:e2e',
+  screenshots: 'bun run test:screenshots',
+  unit: 'bun run test:unit',
+}
 
 /**
- * Record the immutable infrastructure lane for this invocation.
- * @param lane - The lane selected from the first explicit file.
+ * Read the lane selected by the invoking command.
+ *
+ * The value is read once, when this module initializes, and never written back
+ * into the environment. A missing value selects the ordinary lane; any value
+ * outside the supported vocabulary fails before infrastructure preparation.
+ * @returns The immutable invocation lane.
  */
-export function setRunLane(lane: TestLane): void {
-  runLane = lane
+function readLane(): TestLane {
+  const value = Bun.env.BASIS_TEST_LANE
+  if (value === undefined) return 'unit'
+  if (value === 'unit' || value === 'screenshots' || value === 'e2e') return value
+  throw new Error(
+    `Basis: invalid BASIS_TEST_LANE "${value}". Expected unit, screenshots, or e2e.`,
+  )
 }
+
+const runLane = readLane()
 
 /**
  * Read the prepared infrastructure lane.
- * @returns The lane selected during preload.
+ * @returns The lane selected by the invoking command.
  */
 export function preparedLane(): TestLane {
   return runLane
-}
-
-/**
- * The private identity for this invocation.
- * @returns The run identity allocated during preload.
- */
-export function runIdentity(): string {
-  return runId
 }
 
 /**
@@ -36,19 +42,8 @@ export function runIdentity(): string {
 export function assertRegistrationLane(file: string): void {
   const fileLane = testLane(file)
   if (fileLane === null || fileLane === runLane) return
-  if (fileLane === 'e2e' || runLane === 'e2e') {
-    throw new Error(
-      'Basis: cannot mix ordinary and E2E test files in one invocation. ' +
-        'Run E2E files separately using bun run test:e2e.',
-    )
-  }
-  if (fileLane === 'screenshot' || runLane === 'screenshot') {
-    throw new Error(
-      'Basis: cannot mix ordinary and screenshot test files in one invocation. ' +
-        'Run screenshot files separately using bun run test:screenshots.',
-    )
-  }
   throw new Error(
-    `Basis: cannot mix ${runLane} and ${fileLane} test files in one invocation.`,
+    `Basis: ${file} belongs to the ${fileLane} lane, but this run selected the ${runLane} lane. ` +
+      `Run ${fileLane} tests with ${LANE_COMMAND[fileLane]}.`,
   )
 }

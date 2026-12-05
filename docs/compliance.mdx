@@ -42,7 +42,7 @@ A bounded runner is not a server fixture. `runAsync` from `basis/utilities` is a
 
 ## Scope
 
-Application source receives the architecture, process, and testing-internals rules. The testing and infrastructure rules additionally apply to the repository's established test lanes: `*.test.*`, `*.spec.*`, `*.e2e.*`, `*.screenshot.*`, and the `test`, `tests`, `testing`, `__tests__`, `fixtures`, and `__fixtures__` directories. Rules are attached to source files, not restated as naming-convention exceptions. The explicit `test:recovery` proofs that own managed install, release, cutover, and recovery services are exact-file scoped exceptions under `no-custom-test-server`; they exist to exercise the managed-service boundary and cannot use the shared fixture transaction.
+Application source receives the architecture, process, and testing-internals rules. The testing and infrastructure rules additionally apply to the repository's established test lanes: `*.test.*`, `*.e2e.*`, `*.screenshot.*`, and the `test`, `tests`, `testing`, `__tests__`, `fixtures`, and `__fixtures__` directories. Rules are attached to source files, not restated as naming-convention exceptions. The explicit `test:recovery` proofs that own managed install, release, cutover, and recovery services are exact-file scoped exceptions under `no-custom-test-server`; they exist to exercise the managed-service boundary and cannot use the shared fixture transaction.
 
 `@basis/component-architecture` deliberately leaves test, fixture, generated, and dependency files outside its application-source scope.
 

@@ -1100,22 +1100,6 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
  * @param options - Custom Graph and owner-run setup.
  * @returns The callback result after rollback.
  */
-/** Options for the run-scoped database handle. */
-export interface WithDatabaseOptions extends DatabaseTestOptions {
-  /** Verified actor identity for the transaction, or null for anonymous. */
-  readonly actor?: string | null,
-  /** Fixture acquisition label. */
-  readonly label?: string,
-}
-
-interface ActiveDatabase {
-  readonly context: DatabaseContext,
-  readonly done: Promise<void>,
-  readonly release: () => void,
-}
-
-let activeDatabase: ActiveDatabase | null = null
-
 /**
  * Run work inside the shared fixture transaction.
  * @param fixture - Running database fixture.
@@ -1236,52 +1220,6 @@ async function runFixtureTransaction<T>(
   })
 }
 
-/**
- * Acquire the run-scoped database context for the current test.
- * @param options - Actor, Graph, and fixture options.
- * @returns The context bound to the test transaction.
- */
-async function acquireDatabase(options: WithDatabaseOptions): Promise<DatabaseContext> {
-  if (activeDatabase) return activeDatabase.context
-  const fixture = await databaseFixture(options.label ?? 'withDatabase')
-  let release!: () => void
-  const held = new Promise<void>(settle => { release = settle })
-  let resolveContext!: (context: DatabaseContext) => void
-  let rejectContext!: (error: unknown) => void
-  const ready = new Promise<DatabaseContext>((settle, fail) => {
-    resolveContext = settle
-    rejectContext = fail
-  })
-  const owner = options.owner === true || options.commit === true
-  const done = runFixtureTransaction(fixture, options.actor ?? null, owner, options, async context => {
-    resolveContext(context)
-    await held
-    throw new RollbackSignal()
-  }).then(
-    () => undefined,
-    error => {
-      rejectContext(error)
-      throw error
-    },
-  )
-  const context = await ready
-  activeDatabase = { context, done, release }
-  return context
-}
-
-/**
- * Roll back the active run-scoped database transaction.
- * @returns A promise that resolves after the transaction is closed.
- */
-export async function rollbackDatabase(): Promise<void> {
-  const current = activeDatabase
-  if (current === null) return
-  activeDatabase = null
-  current.release()
-  await current.done
-}
-
-export function withDatabase(options?: WithDatabaseOptions): Promise<DatabaseContext>
 export function withDatabase<T>(
   label: string,
   callback: (database: DatabaseContext) => Promise<T>,
@@ -1294,23 +1232,19 @@ export function withDatabase<T>(
   options?: DatabaseTestOptions,
 ): Promise<T>
 /**
- * Acquire the run-scoped database or run one scoped callback on it.
- * @param labelOrOptions - Fixture label, or handle options when called directly.
+ * Run one scoped callback inside the shared fixture transaction.
+ * @param label - Fixture acquisition label.
  * @param actorOrCallback - Verified actor identity or the scoped callback.
  * @param callbackOrOptions - Scoped callback or callback options.
  * @param maybeOptions - Options for the actor overload.
- * @returns The database context or the callback result after rollback.
+ * @returns The callback result after rollback.
  */
 export async function withDatabase<T>(
-  labelOrOptions?: string | WithDatabaseOptions,
-  actorOrCallback?: string | null | ((database: DatabaseContext) => Promise<T>),
+  label: string,
+  actorOrCallback: string | null | ((database: DatabaseContext) => Promise<T>),
   callbackOrOptions?: ((database: DatabaseContext) => Promise<T>) | DatabaseTestOptions,
   maybeOptions: DatabaseTestOptions = {},
-): Promise<T | DatabaseContext> {
-  if (typeof labelOrOptions !== 'string') {
-    return await acquireDatabase(labelOrOptions ?? {})
-  }
-  const label = labelOrOptions
+): Promise<T> {
   const inline = typeof actorOrCallback === 'function'
   const actor = inline ? null : actorOrCallback
   const callback = inline

@@ -137,15 +137,15 @@
     "up": "bunx npm-check-updates -p bun --enginesNode --upgrade --root --workspaces",
     "workspace": "bun ./libraries/workspaces/source/bin/workspace.ts",
     "ws": "bun workspace",
-    "test:screenshots": "shots=$(find ./libraries -type f \\( -name '*.screenshot.ts' -o -name '*.screenshot.tsx' \\) -not -path '*/node_modules/*'); if [ -n \"$shots\" ]; then bun test $shots; fi",
-    "test:unit": "tests=$(find ./libraries ./testing ./consumer ./packages ./.github -type f \\( -name '*.test.ts' -o -name '*.test.tsx' \\) -not -path '*/node_modules/*' ! -path './libraries/react/components/Router/Router.test.tsx' ! -path './libraries/utilities/functions/directories.test.ts' ! -path './libraries/server/source/Vendor.test.ts'); if [ -n \"$tests\" ]; then bun test --parallel $tests || exit 1; fi; bun test ./libraries/react/components/Router/Router.test.tsx || exit 1; bun test ./libraries/utilities/functions/directories.test.ts || exit 1; bun test ./libraries/server/source/Vendor.test.ts || exit 1",
-    "test:database": "bun ./scripts/ensure-seed-image.ts && BASIS_E2E_FAST=1 bun test --concurrent --max-concurrency=8 ./libraries/server/source/Database.e2e.ts ./libraries/server/source/DatabaseSeed.e2e.ts ./libraries/server/source/Migration.e2e.ts ./libraries/server/source/QueryParity.e2e.ts ./libraries/server/source/QueryPlanning.e2e.ts ./libraries/server/source/Schema.e2e.ts",
-    "test:e2e": "bun ./scripts/ensure-seed-image.ts && files=$(find ./libraries -type f \\( -name '*.e2e.ts' -o -name '*.e2e.tsx' \\) -not -path '*/node_modules/*' ! -name 'application.native-shell.e2e.ts' ! -name 'Database.e2e.ts' ! -name 'DatabaseInstanceA.e2e.ts' ! -name 'DatabaseInstanceB.e2e.ts' ! -name 'DatabaseConcurrency.e2e.ts' ! -name 'DatabaseSeed.e2e.ts' ! -name 'Migration.e2e.ts' ! -name 'QueryParity.e2e.ts' ! -name 'QueryPlanning.e2e.ts' ! -name 'Schema.e2e.ts' ! -name 'Authorization.e2e.ts'); if [ -n \"$files\" ]; then bun test $files; fi",
-    "test:lifecycle": "bun test ./libraries/server/source/ManagedPostgresService.test.ts",
+    "test:screenshots": "shots=$(find ./libraries ./testing ./consumer ./.github -type f \\( -name '*.screenshot.ts' -o -name '*.screenshot.tsx' -o -name '*.screenshot.js' -o -name '*.screenshot.jsx' \\) -not -path '*/node_modules/*'); if [ -n \"$shots\" ]; then BASIS_TEST_LANE=screenshots bun test $shots; fi",
+    "test:unit": "tests=$(find ./libraries ./testing ./consumer ./.github -type f \\( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' -o -name '*.test.jsx' \\) -not -path '*/node_modules/*'); if [ -n \"$tests\" ]; then BASIS_TEST_LANE=unit bun test --parallel $tests; fi",
+    "test:database": "bun ./scripts/ensure-seed-image.ts && files=$(find ./libraries/server/source -maxdepth 1 -type f -name '*.e2e.ts' ! -name 'Authorization.e2e.ts'); if [ -n \"$files\" ]; then BASIS_TEST_LANE=e2e BASIS_E2E_FAST=1 bun test --concurrent --max-concurrency=8 $files; fi",
+    "test:e2e": "bun ./scripts/ensure-seed-image.ts && files=$(find ./libraries -type f \\( -name '*.e2e.ts' -o -name '*.e2e.tsx' \\) -not -path '*/node_modules/*'); if [ -n \"$files\" ]; then BASIS_TEST_LANE=e2e bun test $files; fi",
+    "test:lifecycle": "BASIS_TEST_LANE=unit bun test ./libraries/server/source/ManagedPostgresService*.test.ts",
     "test:all": "bun run test:unit && bun run test:screenshots && bun run test:database && bun run test:e2e && bun run test:lifecycle && bun run test:recovery",
     "test:coverage": "bun run test:unit --coverage",
-    "test:develop": "bun test --watch",
-    "test:recovery": "bun ./scripts/ensure-seed-image.ts && bun test ./libraries/server/source/Authorization.e2e.ts"
+    "test:develop": "BASIS_TEST_LANE=unit bun test --watch",
+    "test:recovery": "bun ./scripts/ensure-seed-image.ts && BASIS_TEST_LANE=e2e bun test ./libraries/server/source/Authorization*.e2e.ts"
   },
   "type": "module",
   "workspaces": [

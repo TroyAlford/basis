@@ -356,33 +356,39 @@ async function startRuntime(): Promise<SnapshotRuntime> {
 }
 
 /**
- * Resolve the run-scoped runtime, starting it on first use.
- *
- * Every caller in the process awaits the same promise, so the first capture
- * starts one container and one browser and every later capture reuses them.
+ * Resolve the already-prepared runtime without starting anything.
  * @returns The shared runtime.
- * @throws {Error} When called after the runtime has been stopped.
+ * @throws {Error} When the preload did not prepare the browser lane.
  */
-async function ensureRuntime(): Promise<SnapshotRuntime> {
+function readyRuntime(): Promise<SnapshotRuntime> {
   const scope = registry()
   if (scope.stopped) {
-    throw new Error('the snapshot runtime cannot start after it was stopped')
+    throw new Error('Basis: the shared browser was already stopped for this run.')
   }
-
   if (!scope.runtime) {
-    scope.runtime = startRuntime()
-    // Avoid an unhandled rejection when a caller never awaits the runtime.
-    void scope.runtime.catch(() => undefined)
+    throw new Error(
+      'Basis: the shared browser is not prepared. Run screenshot or E2E files through the Basis preload.',
+    )
   }
-
-  return await scope.runtime
+  return scope.runtime
 }
 
 /**
  * Start the shared browser runtime and await readiness.
+ *
+ * This is the only path that starts the runtime; every accessor is ready-only.
  */
 export async function prepareBrowser(): Promise<void> {
-  await ensureRuntime()
+  const scope = registry()
+  if (scope.stopped) {
+    throw new Error('Basis: the shared browser cannot start after it was stopped.')
+  }
+  if (!scope.runtime) {
+    scope.runtime = startRuntime()
+    // Avoid an unhandled rejection when preparation fails and teardown also runs.
+    void scope.runtime.catch(() => undefined)
+  }
+  await scope.runtime
 }
 
 /**
@@ -391,13 +397,7 @@ export async function prepareBrowser(): Promise<void> {
  * @throws {Error} When the preload did not prepare the browser lane.
  */
 export async function withBrowser(): Promise<Browser> {
-  const scope = registry()
-  if (!scope.runtime) {
-    throw new Error(
-      'Basis: the shared browser is not prepared. Run screenshot or E2E files through the Basis preload.',
-    )
-  }
-  return (await scope.runtime).browser
+  return (await readyRuntime()).browser
 }
 
 /**
@@ -446,7 +446,7 @@ const CONTEXT_OPTIONS: BrowserContextOptions = {
  * @returns The callback's result.
  */
 export async function withCapturePage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
-  const runtime = await ensureRuntime()
+  const runtime = await readyRuntime()
   const run = runtime.captureQueue.then(async () => {
     if (!runtime.capturePage || runtime.capturePage.isClosed()) {
       runtime.captureContext ??= await runtime.browser.newContext(CONTEXT_OPTIONS)

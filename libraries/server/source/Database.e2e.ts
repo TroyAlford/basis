@@ -98,13 +98,12 @@ describe('Server database lifecycle', () => {
       void sql
       return [1, opaque] as const
     })
-    const database = await withDatabase()
-    const pooled = await run(database)
-    expect(pooled).toHaveLength(2)
-    expect(pooled[1]).toBe(opaque)
-    expect(thenInvoked).toBe(false)
-
     await withDatabase('transaction-result-savepoint', async fixture => {
+      const pooled = await run(fixture)
+      expect(pooled).toHaveLength(2)
+      expect(pooled[1]).toBe(opaque)
+      expect(thenInvoked).toBe(false)
+
       const nested = await run(fixture)
       expect(nested).toHaveLength(2)
       expect(nested[1]).toBe(opaque)

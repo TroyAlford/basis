@@ -15,13 +15,13 @@ It registers happy-dom, every matcher, and the shared browser lifecycle. A plain
 
 ## Test lanes
 
-A test file's suffix selects its lane. Bun's default discovery runs only `.test` and `.spec`, so cheap model, DOM, and mounted-component tests stay in the fast command; screenshot and end-to-end lanes stay opt-in. Basis recognizes every lane for declaring-file attribution, test registration, and snapshot pruning — it does not make an expensive lane a default test.
+A test file's suffix selects its lane. Bun's default discovery runs only `.test`, so cheap model, DOM, and mounted-component tests stay in the fast command; screenshot and end-to-end lanes stay opt-in. Basis recognizes every lane for declaring-file attribution, test registration, and snapshot pruning — it does not make an expensive lane a default test.
 
-| Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ----------------- |
-| `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`       |
-| `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `test:unit`       |
-| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `withServer().visit()` journeys in a real browser; may capture screenshots            | No                  | `test:e2e`        |
+| Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command  |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ------------------ |
+| `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`        |
+| `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `test:screenshots` |
+| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `test:e2e`         |
 
 The consumer scripts follow the same shape:
 
@@ -29,21 +29,19 @@ The consumer scripts follow the same shape:
 {
   "scripts": {
     "test": "bun run test:unit",
-    "test:unit": "bun test --parallel <all *.test.* and *.screenshot.* files>",
-    "test:database": "bun test --concurrent --max-concurrency=8 <database e2e files>",
-    "test:e2e": "bun test <browser e2e files>",
-    "test:lifecycle": "bun test --parallel=2 --concurrent <fixture and recovery proofs>",
-    "test:recovery": "bun test <destructive database proofs>",
-    "test:all": "bun run test:unit && bun run test:database && bun run test:e2e && bun run test:lifecycle && bun run test:recovery"
+    "test:unit": "BASIS_TEST_LANE=unit bun test --parallel <all *.test.* files>",
+    "test:screenshots": "BASIS_TEST_LANE=screenshots bun test <screenshot files>",
+    "test:e2e": "BASIS_TEST_LANE=e2e bun test <e2e files>",
+    "test:all": "bun run test:unit && bun run test:screenshots && bun run test:e2e"
   }
 }
 ```
 
-Explicit file paths execute the custom suffixes under the pinned Bun version. Shell-expanded `*` globs work when a lane lives in a flat directory; for a nested tree, pass the files explicitly (Basis's own lane scripts collect them with `find`). Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. Keep `[test] preload = ["basis/testing/bun"]`; the preload supplies the shared browser lifecycle and pruning. Basis CI runs four test jobs in parallel: unit/screenshots, one seeded database, browser e2e, and lifecycle. The destructive database recovery proofs remain available through `test:recovery` on demand rather than in the required feedback path. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
+The command, not the process arguments, selects the lane. Shell-expanded `*` globs work when a lane lives in a flat directory; for a nested tree, pass the files explicitly (Basis's own lane scripts collect them with `find`). Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. The mandatory `[test] preload = ["basis/testing/bun"]` supplies the shared browser lifecycle and pruning; the install hook adds it to an existing `[test]` section and fails on a conflicting preload. Basis CI runs unit and screenshots in one job, browser e2e in another, and the temporary database and lifecycle subsets in their own commands. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
 
 Visual snapshots assert appearance; mounted component tests assert behavior; end-to-end journeys validate actual browser and integration boundaries.
 
-Visual snapshots capture Chromium inside Docker. Install Docker and make sure the daemon is running before `test:unit` or `test:e2e`; the snapshot runtime starts one pinned `mcr.microsoft.com/playwright` container and never launches a host browser.
+Visual snapshots capture Chromium inside Docker. Install Docker and make sure the daemon is running before `test:screenshots` or `test:e2e`; the preload starts one pinned `mcr.microsoft.com/playwright` container before test callbacks and never launches a host browser. Ordinary `test:unit` runs do not start the browser.
 
 ## Temp directories
 
@@ -95,11 +93,11 @@ test('renders a button', async () => {
 })
 ```
 
-Visual captures live in `*.screenshot.tsx` (or `*.screenshot.ts`) and are not discovered by the default `bun test`; run `bun run test:unit` (or name the file explicitly) to capture or compare them. Mounted component tests that assert behavior stay in `*.test.tsx`, where the fast command discovers them.
+Visual captures live in `*.screenshot.tsx` (or `*.screenshot.ts`) and are not discovered by the default `bun test`; run `bun run test:screenshots` (or name the file explicitly) to capture or compare them. Mounted component tests that assert behavior stay in `*.test.tsx`, where the fast command discovers them.
 
 `matchScreenshot(subject, hint?, options?)` is a plain async function that callers await directly. It accepts a React element, a Playwright `Page`, or a `Locator`. A React element is rendered to HTML, the component styles and the default theme are inlined, and the capture is cropped to the rendered content; a page is captured at its viewport and a locator at its element box.
 
-Element captures share one deterministically configured page — each capture replaces the document — and each capture keeps its Playwright round-trips to the minimum (wait for fonts and measure in one `evaluate`, then screenshot). Application `visit`s still open a fresh browser context per visit, so app and element captures stay isolated where it matters without paying for a new context per screenshot. Both paths share the same runtime: one run-scoped Docker container and one browser connection, opened on the first capture. The container is removed at teardown.
+Element captures share one deterministically configured page — each capture replaces the document — and each capture keeps its Playwright round-trips to the minimum (wait for fonts and measure in one `evaluate`, then screenshot). Application `visit`s still open a fresh browser context per visit, so app and element captures stay isolated where it matters without paying for a new context per screenshot. Both paths share the same runtime: one run-scoped Docker container and one browser connection, opened during preload. The container is removed at teardown.
 
 Basis owns the capture mechanics but not application readiness. Wait for DOM state with `waitFor`, or use the existing Playwright locator waits for browser state, before calling `matchScreenshot`. There is no screenshot-specific polling or settling API. Either way it mirrors `toMatchSnapshot`:
 

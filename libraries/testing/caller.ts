@@ -1,15 +1,16 @@
 /**
  * The test-file suffixes Basis attributes to a source file.
  *
- * Bun's default discovery recognizes `.test` and `.spec`, so the fast lane is
- * automatic. `.screenshot` and `.e2e` stay opt-in: Basis recognizes them for
- * caller attribution, test registration, and snapshot pruning, but Bun will not
- * run them unless a command names their files explicitly.
+ * The command, not the process arguments, selects the lane. A `.test` file
+ * belongs to the ordinary lane, a `.screenshot` file to the screenshot lane,
+ * and a `.e2e` file to the end-to-end lane. Basis recognizes every suffix for
+ * attribution, registration, and snapshot pruning, but Bun will not discover
+ * the opt-in suffixes unless a command names their files explicitly.
  */
-const TEST_FILE = /\.(test|spec|screenshot|e2e)\.(ts|tsx|js|jsx)$/
+const TEST_FILE = /\.(test|screenshot|e2e)\.(ts|tsx|js|jsx)$/
 
 /** The infrastructure lane a test file belongs to. */
-export type TestLane = 'unit' | 'screenshot' | 'e2e'
+export type TestLane = 'unit' | 'screenshots' | 'e2e'
 
 /**
  * Resolve the lane for one test file.
@@ -17,20 +18,11 @@ export type TestLane = 'unit' | 'screenshot' | 'e2e'
  * @returns The lane, or null when the file is not a Basis test file.
  */
 export function testLane(file: string): TestLane | null {
-  if (/\.screenshot\.(ts|tsx|js|jsx)$/.test(file)) return 'screenshot'
-  if (/\.e2e\.(ts|tsx|js|jsx)$/.test(file)) return 'e2e'
-  if (/\.(test|spec)\.(ts|tsx|js|jsx)$/.test(file)) return 'unit'
+  const suffix = TEST_FILE.exec(file)?.[1]
+  if (suffix === 'test') return 'unit'
+  if (suffix === 'screenshot') return 'screenshots'
+  if (suffix === 'e2e') return 'e2e'
   return null
-}
-
-/**
- * Classify the invocation lane from Bun's first explicit file argument.
- * @param argv - The process arguments exposed during preload.
- * @returns The lane to prepare.
- */
-export function laneFromArgv(argv: readonly string[]): TestLane {
-  const first = argv[1]
-  return first === undefined ? 'unit' : testLane(first) ?? 'unit'
 }
 
 /**
@@ -39,7 +31,7 @@ export function laneFromArgv(argv: readonly string[]): TestLane {
  * @returns True for a supported test-file suffix.
  */
 export function isTestFile(file: string): boolean {
-  return TEST_FILE.test(file)
+  return testLane(file) !== null
 }
 
 /**

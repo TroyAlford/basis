@@ -63,14 +63,14 @@ new Server()
 
 ## Testing
 
-Add the preload to `bunfig.toml`:
+The install hook adds the mandatory preload to `bunfig.toml`:
 
 ```toml
 [test]
 preload = ["basis/testing/bun"]
 ```
 
-A test file's suffix selects its lane: `*.test.ts(x)` runs by default; `*.screenshot.tsx` and `*.e2e.ts` are opt-in lanes run by the repository scripts. `basis/testing` provides `render`, `Simulate`, `waitFor`, `matchScreenshot`, and `withServer`. See [Testing & Visual Snapshots](../docs/testing.md).
+A test file's suffix selects its lane: `*.test.ts(x)` runs with `test:unit`; `*.screenshot.tsx` and `*.e2e.ts` are opt-in lanes run with `test:screenshots` and `test:e2e`. `basis/testing` provides `render`, `Simulate`, `waitFor`, `matchScreenshot`, and `withServer`. See [Testing & Visual Snapshots](../docs/testing.md).
 
 ## Documentation
 

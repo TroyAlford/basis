@@ -54,7 +54,7 @@ The decision also contains `changedFiles`, `docsOnly`, and per-suite `needed`, `
 }
 ```
 
-- `testGlobs`: this suite's test files. They are import-graph roots. The reference unit suite owns `.test`/`.spec`; the reference visual suite owns `.screenshot`/`.e2e`.
+- `testGlobs`: this suite's test files. They are import-graph roots. The reference unit suite owns `.test`; the reference visual suite owns `.screenshot`/`.e2e`.
 - `testExcludeGlobs`: tests that belong to another suite, such as visual tests excluded from unit.
 - `sourceGlobs`: files that can affect the suite.
 - `alwaysRunGlobs`: paths that always run the suite, such as manifests, lockfiles, toolchain, preloads, snapshots, styles, and browser configuration.

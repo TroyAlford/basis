@@ -9,6 +9,7 @@ import { emit } from './emit'
 import { bunLintUnsupportedReason, runBunLint } from './lint'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
+import { ensureTestPreloadConfig } from './serve-static'
 
 /**
  * The subset of the Basis manifest the CLI inspects.
@@ -160,7 +161,23 @@ const runLint = async (fix: boolean): Promise<number> => {
  * duplicating the style policy, which `basis lint` already ran.
  * @returns The child process exit code.
  */
-const runCompliance = async (): Promise<number> => runBunLint(false, join(basisDir(), 'eslint.compliance.config.mjs'))
+const runCompliance = async (): Promise<number> => {
+  const root = resolveInstallRoot(basisDir())
+  if (root !== basisDir()) {
+    try {
+      const bunfig = join(root, 'bunfig.toml')
+      const existing = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
+      if (ensureTestPreloadConfig(existing).changed) {
+        logger.error('[basis] bunfig.toml is missing the mandatory test preload; run bun install.')
+        return 1
+      }
+    } catch (error) {
+      logger.error(`[basis] ${error instanceof Error ? error.message : String(error)}`)
+      return 1
+    }
+  }
+  return runBunLint(false, join(basisDir(), 'eslint.compliance.config.mjs'))
+}
 
 /**
  * Reports whether the running Bun can type check through `bun --check`.

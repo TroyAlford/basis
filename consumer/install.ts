@@ -5,7 +5,7 @@ import { basisServerUnsupportedReason } from './bun-version'
 import { requireHostDependencies } from './host-dependencies'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
-import { ensureServeStaticConfig } from './serve-static'
+import { ensureServeStaticConfig, ensureTestPreloadConfig } from './serve-static'
 
 /**
  * Register Basis's development-server plugin in the consuming app's
@@ -28,6 +28,24 @@ const configureDevelopmentHMR = (rootDir: string, basisDir: string): void => {
 
   writeFileSync(bunfig, result.text)
   process.stdout.write('[basis] registered the development HMR plugin in bunfig.toml\n')
+}
+
+/**
+ * Register the mandatory Basis test preload in a consuming app. The Basis
+ * monorepo configures its own `bunfig.toml` directly, so this is a no-op there.
+ * @param rootDir - The consuming project root.
+ * @param basisDir - The installed Basis package root.
+ */
+const configureTestEnvironment = (rootDir: string, basisDir: string): void => {
+  if (rootDir === basisDir) return
+
+  const bunfig = join(rootDir, 'bunfig.toml')
+  const existing = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
+  const preload = ensureTestPreloadConfig(existing)
+  if (!preload.changed) return
+
+  writeFileSync(bunfig, preload.text)
+  process.stdout.write('[basis] registered the mandatory test preload in bunfig.toml\n')
 }
 
 /**
@@ -91,6 +109,14 @@ const main = (): void => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     process.stderr.write(`[basis] failed to configure development HMR: ${message}\n`)
+    process.exit(1)
+  }
+
+  try {
+    configureTestEnvironment(rootDir, basisDir)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    process.stderr.write(`[basis] failed to configure testing: ${message}\n`)
     process.exit(1)
   }
 }
