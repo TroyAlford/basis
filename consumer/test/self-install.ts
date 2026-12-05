@@ -45,6 +45,31 @@ const main = (): void => {
     )
     run(['bun', 'add', '--dev', '--trust', spec], app)
 
+    const installedManifestPath = join(app, 'package.json')
+    const installedManifest = readFileSync(installedManifestPath, 'utf8')
+    const installedBunfigPath = join(app, 'bunfig.toml')
+    const installedBunfig = existsSync(installedBunfigPath)
+      ? readFileSync(installedBunfigPath, 'utf8')
+      : ''
+    process.stdout.write(`[basis] package.json immediately after bun add:\n${installedManifest}\n`)
+    process.stdout.write(`[basis] bunfig.toml immediately after bun add:\n${installedBunfig}\n`)
+
+    copyFileSync(join(import.meta.dir, 'fixtures', 'consumer-fixture.ts'), join(app, 'fixture.test.ts'))
+    const testUnit = runAllowFailure(['bun', 'run', 'test:unit'], app)
+    const compliance = runAllowFailure(
+      ['bun', join(app, 'node_modules', '.bin', 'basis'), 'compliance'],
+      app,
+    )
+    if (testUnit.exitCode !== 0 || compliance.exitCode !== 0) {
+      throw new Error([
+        'canonical commands failed immediately after bun add',
+        `test:unit exit ${testUnit.exitCode}\n${testUnit.stdout}\n${testUnit.stderr}`,
+        `compliance exit ${compliance.exitCode}\n${compliance.stdout}\n${compliance.stderr}`,
+        `package.json:\n${installedManifest}`,
+        `bunfig.toml:\n${installedBunfig}`,
+      ].join('\n\n'))
+    }
+
     mkdirSync(join(app, 'emitters'), { recursive: true })
     writeFileSync(join(app, 'graph.ts'), `import { FieldType, Graph } from 'basis/server'
 
@@ -106,9 +131,6 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
     run(['bun', 'install'], app)
     assertPatchesActive(app)
     assertDoctorOk(app, env)
-
-    copyFileSync(join(import.meta.dir, 'fixtures', 'consumer-fixture.ts'), join(app, 'fixture.test.ts'))
-    run(['bun', 'run', 'test:unit'], app)
 
     // Strict isolated linking must be patched as well.
     const isolated = join(workspace, 'isolated')

@@ -140,6 +140,35 @@ function docker(args: string[]): DockerResult {
 const RUN_SERVER_PORT = 3000
 
 /**
+ * Remove one exact Docker container and require success.
+ * @param id - Container id or name.
+ * @throws {Error} When Docker reports a non-zero exit.
+ */
+function removeContainer(id: string): void {
+  const result = docker(['rm', '-f', id])
+  if (result.code !== 0) {
+    throw new Error(result.stderr.trim() || `docker rm exited with ${result.code}`)
+  }
+}
+
+/**
+ * Remove a container after a startup failure while preserving both errors.
+ * Throws the original initialization failure with cleanup context appended.
+ * @param id - Container id or name.
+ * @param error - The original initialization failure.
+ */
+function cleanupStartupFailure(id: string, error: unknown): never {
+  const original = error instanceof Error ? error : new Error(String(error))
+  try {
+    removeContainer(id)
+  } catch (cleanupError) {
+    const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+    original.message = `${original.message}\n\nBasis: container cleanup also failed: ${detail}`
+  }
+  throw original
+}
+
+/**
  * Resolve the stable container name for one mounted Playwright runtime.
  * @param mount - Mounted Playwright package identity.
  * @returns The Docker container name.
@@ -213,8 +242,7 @@ async function attachContainer(name: string, state: string): Promise<{ endpoint:
   try {
     endpoint = await endpointFor(name)
   } catch (error) {
-    docker(['rm', '-f', name])
-    throw error
+    cleanupStartupFailure(name, error)
   }
   record(`container-attach ${name}`)
   return { endpoint, id: name }
@@ -276,8 +304,7 @@ async function startContainer(): Promise<{ endpoint: string, id: string }> {
   try {
     endpoint = await endpointFor(id)
   } catch (error) {
-    docker(['rm', '-f', id])
-    throw error
+    cleanupStartupFailure(id, error)
   }
   return { endpoint, id }
 }
@@ -353,8 +380,7 @@ async function startRuntime(): Promise<SnapshotRuntime> {
       timeout: CONNECT_TIMEOUT_MS,
     })
   } catch (error) {
-    docker(['rm', '-f', id])
-    throw dockerUnavailableError(error)
+    cleanupStartupFailure(id, dockerUnavailableError(error))
   }
 
   record('browser-connect')
@@ -448,10 +474,7 @@ export async function closeRuntime(): Promise<void> {
     await runtime.browser.close()
   })
   await attempt('container removal', async () => {
-    const result = docker(['rm', '-f', runtime.containerId])
-    if (result.code !== 0) {
-      throw new Error(result.stderr.trim() || `docker rm exited with ${result.code}`)
-    }
+    removeContainer(runtime.containerId)
   })
   record('teardown')
 
