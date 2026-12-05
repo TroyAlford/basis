@@ -70,7 +70,7 @@ The install hook adds the mandatory preload to `bunfig.toml`:
 preload = ["basis/testing/bun"]
 ```
 
-A test file's suffix selects its lane: `*.test.ts(x)` runs with `test:unit`; `*.screenshot.tsx` and `*.e2e.ts` are opt-in lanes run with `test:screenshots` and `test:e2e`. `basis/testing` provides `render`, `Simulate`, `waitFor`, `matchScreenshot`, and `withServer`. See [Testing & Visual Snapshots](../docs/testing.md).
+A test file's suffix selects its lane: `*.test.ts(x)` runs with `bun basis test unit`; `*.screenshot.tsx` and `*.e2e.ts` are opt-in lanes run with `bun basis test screenshots` and `bun basis test e2e`. `basis/testing` provides `render`, `Simulate`, `waitFor`, `matchScreenshot`, and `withServer`. See [Testing & Visual Snapshots](../docs/testing.md).
 
 ## Documentation
 

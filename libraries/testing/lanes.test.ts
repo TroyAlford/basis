@@ -15,12 +15,12 @@ describe('test lane ownership', () => {
 
   bunTest('rejects a screenshot file in the unit lane with the owning command', () => {
     expect(() => assertRegistrationLane('/repo/Button.screenshot.tsx'))
-      .toThrow('bun run test:screenshots')
+      .toThrow('bun basis test screenshots')
   })
 
   bunTest('rejects an end-to-end file in the unit lane with the owning command', () => {
     expect(() => assertRegistrationLane('/repo/Checkout.e2e.ts'))
-      .toThrow('bun run test:e2e')
+      .toThrow('bun basis test e2e')
   })
 })
 

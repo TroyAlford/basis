@@ -4,18 +4,20 @@ import { runAsync } from 'basis/utilities'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { basisServerUnsupportedReason, bunCheckUnsupportedReason } from './bun-version'
+import { ensureDevelopmentEnvironment } from './development-environment'
 import { runDocs, runDocsBuild } from './docs'
 import { emit } from './emit'
+import { checkHostDependencies, readHostDependencies } from './host-dependencies'
 import { bunLintUnsupportedReason, runBunLint } from './lint'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
-import { ensureTestPreloadConfig } from './serve-static'
-import { ensureTestScripts } from './test-scripts'
 
 /**
  * The subset of the Basis manifest the CLI inspects.
  */
 interface BasisManifest {
+  /** Declared package binaries. */
+  bin?: Record<string, string> | string,
   /** Stable public subpaths exposed through the package `exports` map. */
   exports?: Record<string, string>,
   /** Declared package name. */
@@ -63,6 +65,7 @@ enum Command {
   Emit = 'emit',
   Format = 'format',
   Lint = 'lint',
+  Test = 'test',
   Typecheck = 'typecheck',
 }
 
@@ -166,17 +169,12 @@ const runCompliance = async (): Promise<number> => {
   const root = resolveInstallRoot(basisDir())
   if (root !== basisDir()) {
     try {
-      const bunfig = join(root, 'bunfig.toml')
-      const existing = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
-      if (ensureTestPreloadConfig(existing).changed) {
-        logger.error('[basis] bunfig.toml is missing the mandatory test preload; run bun install.')
-        return 1
-      }
-
-      const manifestPath = join(root, 'package.json')
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-      if (ensureTestScripts(manifest).changed) {
-        logger.error('[basis] package.json is missing the canonical test scripts; run bun install.')
+      const environment = ensureDevelopmentEnvironment(root, false)
+      const failures = environment.checks.filter(check => !check.ok)
+      if (failures.length > 0) {
+        for (const failure of failures) {
+          logger.error(`[basis] ${failure.name}: ${failure.detail}`)
+        }
         return 1
       }
     } catch (error) {
@@ -305,6 +303,33 @@ const doctor = (): number => {
     logger.info(`[basis] export ${subpath} ${ok ? 'ok' : 'missing'}`)
   }
 
+  const cliTarget = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.basis
+  const cliOk = cliTarget !== undefined && existsSync(join(root, cliTarget))
+  if (!cliOk) failures += 1
+  logger.info(`[basis] canonical CLI ${cliOk ? 'ok' : 'missing'}`)
+
+  try {
+    const host = checkHostDependencies(readHostDependencies(installRoot))
+    for (const name of host.invalid) {
+      failures += 1
+      logger.info(`[basis] host dependency ${name} is invalid`)
+    }
+    for (const name of host.missing) {
+      failures += 1
+      logger.info(`[basis] host dependency ${name} is missing`)
+    }
+    for (const name of host.broken) {
+      failures += 1
+      logger.info(`[basis] host dependency ${name} is not runnable`)
+    }
+    if (host.invalid.length + host.missing.length + host.broken.length === 0) {
+      logger.info(`[basis] host dependencies ok (${host.resolved.length})`)
+    }
+  } catch (error) {
+    failures += 1
+    logger.info(`[basis] host dependencies ${error instanceof Error ? error.message : String(error)}`)
+  }
+
   try {
     const result = applyBasisPatches({ basisDir: root, rootDir: installRoot, write: false })
     logger.info(`[basis] owned patches ${result.applied.length + result.retired.length + result.skipped.length}`)
@@ -324,7 +349,9 @@ const doctor = (): number => {
   }
 
   const consumerManifest = readJson<BasisManifest>(join(installRoot, 'package.json'))
-  if (!(consumerManifest.trustedDependencies ?? []).includes('basis')) {
+  if (installRoot === root) {
+    logger.info('[basis] trusted dependency check not applicable in the Basis source checkout')
+  } else if (!(consumerManifest.trustedDependencies ?? []).includes('basis')) {
     failures += 1
     logger.info('[basis] trustedDependencies is missing "basis"; lifecycle hook will not run')
   }
@@ -337,6 +364,16 @@ const doctor = (): number => {
     logger.info(`[basis] legacy copied patches: ${copied.join(', ')}`)
   }
 
+  if (installRoot === root) {
+    logger.info('[basis] consumer development environment not applicable in the Basis source checkout')
+  } else {
+    const environment = ensureDevelopmentEnvironment(installRoot, false)
+    for (const check of environment.checks) {
+      if (!check.ok) failures += 1
+      logger.info(`[basis] ${check.name}: ${check.ok ? 'ok' : check.detail}`)
+    }
+  }
+
   logger.info(failures === 0 ? '[basis] doctor: ok' : `[basis] doctor: ${failures} problem(s)`)
   return failures === 0 ? 0 : 1
 }
@@ -347,7 +384,8 @@ const doctor = (): number => {
 const usage = (): void => {
   logger.info([
     'usage: basis <compliance|db <plan|release|backup|restore|upgrade|rollback>',
-    '|docs build [--out <dir>] [--base <path>]|docs check|doctor|emit|format|lint|typecheck>',
+    '|docs build [--out <dir>] [--base <path>]|docs check|doctor|emit|format|lint|',
+    'test [unit|screenshots|e2e]|typecheck>',
   ].join(''))
 }
 
@@ -366,6 +404,11 @@ const main = async (): Promise<void> => {
   if (command === Command.Typecheck) {
     const emitCode = await runEmit()
     process.exit(emitCode === 0 ? await runTypecheck() : emitCode)
+  }
+
+  if (command === Command.Test) {
+    const { runTest } = await import('./testing-command')
+    process.exit(await runTest(args))
   }
 
   if (command === Command.Database) {

@@ -1,3 +1,5 @@
+export { testLane } from './caller'
+export type { TestLane } from './caller'
 export { startServer, withServer } from './server'
 export type {
   ServerHandle,

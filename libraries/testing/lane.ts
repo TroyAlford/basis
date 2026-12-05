@@ -3,9 +3,9 @@ import { testLane } from './caller'
 
 /** The command that owns each lane. */
 const LANE_COMMAND: Record<TestLane, string> = {
-  e2e: 'bun run test:e2e',
-  screenshots: 'bun run test:screenshots',
-  unit: 'bun run test:unit',
+  e2e: 'bun basis test e2e',
+  screenshots: 'bun basis test screenshots',
+  unit: 'bun basis test unit',
 }
 
 /**

@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { assert, assertDoctorOk, assertEslintSurface, assertMarkdownSurface, assertNodeFree, assertPatchesActive, assertStylelintSurface, initApp, makeTempDir, makeToolPath, run, runAllowFailure } from './harness'
 
 /**
@@ -43,32 +43,95 @@ const main = (): void => {
       !existsSync(join(app, 'mise.toml')),
       'the clean install must not require a consumer toolchain file',
     )
+    writeFileSync(
+      join(app, 'AGENTS.md'),
+      '# Application instructions\n\nKeep this application-specific guidance.\n',
+    )
+    writeFileSync(join(app, 'ordinary.test.ts'), `import { checksum } from 'basis/utilities'
+import { expect, test } from 'bun:test'
+
+test('basis test unit executes ordinary tests', () => {
+  expect(checksum('consumer')).toHaveLength(64)
+})
+`)
     run(['bun', 'add', '--dev', '--trust', spec], app)
 
-    const installedManifestPath = join(app, 'package.json')
-    const installedManifest = readFileSync(installedManifestPath, 'utf8')
-    const installedBunfigPath = join(app, 'bunfig.toml')
-    const installedBunfig = existsSync(installedBunfigPath)
-      ? readFileSync(installedBunfigPath, 'utf8')
-      : ''
-    process.stdout.write(`[basis] package.json immediately after bun add:\n${installedManifest}\n`)
-    process.stdout.write(`[basis] bunfig.toml immediately after bun add:\n${installedBunfig}\n`)
-
-    copyFileSync(join(import.meta.dir, 'fixtures', 'consumer-fixture.ts'), join(app, 'fixture.test.ts'))
-    const testUnit = runAllowFailure(['bun', 'run', 'test:unit'], app)
-    const compliance = runAllowFailure(
-      ['bun', join(app, 'node_modules', '.bin', 'basis'), 'compliance'],
-      app,
+    const installedBunfig = readFileSync(join(app, 'bunfig.toml'), 'utf8')
+    assert(installedBunfig.includes('basis/serve'), 'development server plugin installed')
+    assert(installedBunfig.includes('basis/testing/bun'), 'mandatory test preload installed')
+    const installedAgents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
+    assert(installedAgents.includes('Keep this application-specific guidance.'), 'unrelated agent guidance preserved')
+    assert(
+      installedAgents.split('<!-- >>> basis:agent-guidance >>> -->').length === 2,
+      'one Basis agent-guidance section installed',
     )
-    if (testUnit.exitCode !== 0 || compliance.exitCode !== 0) {
-      throw new Error([
-        'canonical commands failed immediately after bun add',
-        `test:unit exit ${testUnit.exitCode}\n${testUnit.stdout}\n${testUnit.stderr}`,
-        `compliance exit ${compliance.exitCode}\n${compliance.stdout}\n${compliance.stderr}`,
-        `package.json:\n${installedManifest}`,
-        `bunfig.toml:\n${installedBunfig}`,
-      ].join('\n\n'))
-    }
+    const hookPath = resolve(app, run(['git', 'rev-parse', '--git-path', 'hooks/pre-commit'], app, env).trim())
+    assert(existsSync(hookPath), 'Basis pre-commit hook installed')
+    assert(readFileSync(hookPath, 'utf8').includes('bun basis compliance'), 'pre-commit invokes Basis compliance')
+
+    const basisBinEarly = join(app, 'node_modules', '.bin', 'basis')
+    assertDoctorOk(app, env)
+    run(['bun', basisBinEarly, 'test', 'unit'], app, env)
+    run(['bun', basisBinEarly, 'compliance'], app, env)
+
+    writeFileSync(
+      join(app, 'failure.test.ts'),
+      'import { expect, test } from \'bun:test\'\n\ntest(\'native failure propagates\', () => { expect(1).toBe(2) })\n',
+    )
+    const failedTest = runAllowFailure(['bun', basisBinEarly, 'test', 'unit'], app, env)
+    assert(failedTest.exitCode !== 0, 'native test failure propagates through the Basis CLI')
+    rmSync(join(app, 'failure.test.ts'), { force: true })
+
+    run(['git', 'config', 'user.name', 'Basis Fixture'], app, env)
+    run(['git', 'config', 'user.email', 'basis@example.com'], app, env)
+    writeFileSync(
+      join(app, 'src', 'NonCompliant.ts'),
+      'export const launch = (): unknown => Bun.spawn([\'bun\', \'./server.ts\'])\n',
+    )
+    run(['git', 'add', 'src/NonCompliant.ts'], app, env)
+    const failedCommit = runAllowFailure(['git', 'commit', '-m', 'noncompliant source'], app, env)
+    assert(failedCommit.exitCode !== 0, 'noncompliant source fails the pre-commit hook')
+    assert(
+      `${failedCommit.stdout}\n${failedCommit.stderr}`.includes('no-direct-process-spawn'),
+      'pre-commit failure reports the Basis compliance gate',
+    )
+
+    writeFileSync(join(app, 'src', 'NonCompliant.ts'), 'export const value = 1\n')
+    run(['git', 'add', 'src/NonCompliant.ts'], app, env)
+    run(['git', 'commit', '-m', 'compliant source'], app, env)
+
+    writeFileSync(
+      join(app, 'AGENTS.md'),
+      '# Application instructions\n\nKeep this application-specific guidance.\n',
+    )
+    rmSync(hookPath, { force: true })
+    writeFileSync(join(app, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      'doctor fails without mandatory configuration',
+    )
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      'compliance fails without mandatory configuration',
+    )
+
+    run(['bun', 'install', '--force'], app, env)
+    const restoredAgents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
+    assert(
+      restoredAgents.includes('Keep this application-specific guidance.'),
+      'reinstall preserves unrelated agent guidance',
+    )
+    assert(
+      restoredAgents.split('<!-- >>> basis:agent-guidance >>> -->').length === 2,
+      'reinstall does not duplicate the Basis agent-guidance section',
+    )
+    assert(readFileSync(hookPath, 'utf8').includes('bun basis compliance'), 'reinstall restores the pre-commit hook')
+    assert(
+      readFileSync(join(app, 'bunfig.toml'), 'utf8').includes('basis/testing/bun'),
+      'reinstall restores the mandatory test preload',
+    )
+    assertDoctorOk(app, env)
+    run(['bun', basisBinEarly, 'compliance'], app, env)
 
     mkdirSync(join(app, 'emitters'), { recursive: true })
     writeFileSync(join(app, 'graph.ts'), `import { FieldType, Graph } from 'basis/server'
@@ -88,7 +151,6 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
 }])
 `)
 
-    const basisBinEarly = join(app, 'node_modules', '.bin', 'basis')
     run(['bun', basisBinEarly, 'emit'], app, env)
     assert(existsSync(join(app, 'generated', 'typescript', 'index.ts')), 'built-in TypeScript emitter ran')
     assert(existsSync(join(app, 'generated', 'json-schema', 'schemas.json')), 'built-in JSON Schema emitter ran')

@@ -3,8 +3,7 @@ import { run as runProcess } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ensureTestPreloadConfig } from './serve-static'
-import { ensureTestScripts } from './test-scripts'
+import { ensureDevelopmentEnvironment } from './development-environment'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 const TYPESCRIPT_LINTER = join(import.meta.dir, '..', 'libraries', 'linter-typescript', 'index.ts')
@@ -151,7 +150,7 @@ const makeComponentFixture = (options: { config?: string } = {}): string => {
   const { config } = options
   const dir = tempDirectory('basis-cli')
   symlinkSync(join(import.meta.dir, '..', 'node_modules'), join(dir, 'node_modules'), 'dir')
-  const manifest = ensureTestScripts({
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({
     name: 'fixture',
     peerDependencies: {
       'basis': '^1.0.0',
@@ -159,10 +158,10 @@ const makeComponentFixture = (options: { config?: string } = {}): string => {
       'react-dom': '^19.0.0',
     },
     type: 'module',
-  }).manifest
-  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-  writeFileSync(join(dir, 'bunfig.toml'), ensureTestPreloadConfig('').text)
+  }))
   writeTsconfig(dir)
+  runProcess('git', ['init', '--quiet'], { cwd: dir })
+  ensureDevelopmentEnvironment(dir, true)
   if (config) writeFileSync(join(dir, 'eslint.config.mjs'), config)
   return dir
 }

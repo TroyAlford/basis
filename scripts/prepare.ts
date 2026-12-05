@@ -35,6 +35,14 @@ const prepare = (): void => {
     symlinkSync('..', basisLink, 'dir')
   }
 
+  /*
+   * The source checkout has no installed dependency edge that creates the
+   * package bin, so link the local executable for `bun basis ...` development
+   * and CI commands.
+   */
+  const bin = join(root, 'node_modules', '.bin', 'basis')
+  if (!existsSync(bin)) symlinkSync(join('..', '..', 'consumer', 'cli.ts'), bin)
+
   const result = run(process.execPath, [husky], { cwd: root })
   if (result.stdout !== '') process.stdout.write(result.stdout)
   if (result.stderr !== '') process.stderr.write(result.stderr)

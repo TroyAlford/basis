@@ -10,26 +10,22 @@ Snapshot tests pin the rendered output of a component or an application page to 
 
 A test file's suffix selects its lane. Bun's default discovery runs only `.test`; the screenshot and end-to-end lanes stay opt-in and run only when a command names their files explicitly.
 
-| Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command  |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ------------------ |
-| `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`        |
-| `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual-regression contracts via `matchScreenshot`; no application mount             | No                  | `test:screenshots` |
-| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `test:e2e`         |
+| Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command            |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ---------------------------- |
+| `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `bun basis test unit`        |
+| `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual-regression contracts via `matchScreenshot`; no application mount             | No                  | `bun basis test screenshots` |
+| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `bun basis test e2e`         |
 
-The end-to-end suffix is partitioned into a database suite and a browser suite. A `*.e2e.ts` file is not automatically a database test; its lane is the command that names it. The unit and screenshot commands run in one CI job; the temporary database and lifecycle subsets keep their own commands while their callers migrate to `e2e()`.
+The end-to-end suffix is partitioned into a database suite and a browser suite during the current redesign. The canonical CLI selects files and prepares their environment; Bun executes the tests. `bun basis test` without a subcommand runs all three lanes sequentially.
 
-```json
-{
-  "scripts": {
-    "test:unit": "BASIS_TEST_LANE=unit bun test --parallel <all *.test.* files>",
-    "test:screenshots": "BASIS_TEST_LANE=screenshots bun test <screenshot files>",
-    "test:e2e": "BASIS_TEST_LANE=e2e bun test <e2e files>",
-    "test:all": "bun run test:unit && bun run test:screenshots && bun run test:e2e"
-  }
-}
+```sh
+bun basis test
+bun basis test unit
+bun basis test screenshots
+bun basis test e2e
 ```
 
-The command, not the process arguments, selects the lane. The install hook writes these four scripts; each lane runs `find` from the project root by suffix, excluding `node_modules`, `.git`, and `.basis`, so nested and root-level files are included and paths with spaces are preserved. Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. The mandatory `[test] preload = ["basis/testing/bun"]` supplies the shared browser lifecycle and pruning; the install hook inserts it into an existing `[test]` section and rejects a conflicting preload. Basis CI runs unit and screenshots in one job, browser e2e in another, and the temporary database and lifecycle subsets in their own commands. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
+Basis selects every regular file beneath the project root with a `.test`, `.screenshot`, or `.e2e` suffix (ts, tsx, js, jsx), skipping `node_modules`, `.git`, and `.basis`. Nested and root-level files are included, and paths with spaces are preserved. Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. The mandatory `[test] preload = ["basis/testing/bun"]` supplies the shared browser lifecycle and pruning; the install hook inserts it into an existing `[test]` section and rejects a conflicting preload. `BASIS_TEST_LANE` is internal to the Basis CLI and is not a consumer configuration option. Coverage is opt-in with `test:coverage`.
 
 Basis recognizes all three lanes when it resolves the declaring test file, registers a test, and scopes orphan pruning. That recognition never makes a heavy lane a default test: Bun still discovers only `.test`.
 
@@ -82,7 +78,7 @@ The runtime is memoised on `globalThis`, so every test file in the process resol
 
 ## Component captures
 
-`matchScreenshot(<Button>Save</Button>)` renders the element to a standalone document with `react-dom/server`, inlines Basis's component styles and default theme, and loads it into one reused page with `setContent`. Each capture replaces that page's document, so the page — and the browser behind it — is created once. Playwright round-trips are kept to a minimum: one `evaluate` that waits for fonts and measures the element, then one screenshot. Put these captures in `*.screenshot.tsx` and run them with `bun run test:screenshots`.
+`matchScreenshot(<Button>Save</Button>)` renders the element to a standalone document with `react-dom/server`, inlines Basis's component styles and default theme, and loads it into one reused page with `setContent`. Each capture replaces that page's document, so the page — and the browser behind it — is created once. Playwright round-trips are kept to a minimum: one `evaluate` that waits for fonts and measures the element, then one screenshot. Put these captures in `*.screenshot.tsx` and run them with `bun basis test screenshots`.
 
 Components whose meaningful state only exists after mount — the resolved `Await`, a rendered `Mermaid` diagram, a placed `Tooltip` — are captured live through `app.visit` in `visual.live.e2e.ts`. Everything else is a static element capture.
 
@@ -107,7 +103,7 @@ test('renders the application', async () => {
 })
 ```
 
-Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`. Docs highlighting is locally pinned through `shiki` and Mermaid uses the local SSR-capable renderer, so visual journeys do not fetch a CDN. Component appearance belongs in `*.screenshot.tsx` and runs in the screenshot lane; neither lane is part of the default `bun test` discovery.
+Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun basis test e2e`. Docs highlighting is locally pinned through `shiki` and Mermaid uses the local SSR-capable renderer, so visual journeys do not fetch a CDN. Component appearance belongs in `*.screenshot.tsx` and runs in the screenshot lane; neither lane is part of the default `bun test` discovery.
 
 ## Run-scoped cleanup
 
@@ -189,13 +185,13 @@ The first run installs the canonical shared schema once and caches one migrated 
 
 ### Database execution inventory
 
-| Lane                 | Owner of PostgreSQL                               | Connection model                                                     | Destructive container work                     | Concurrency                   | Command                          |
-| -------------------- | ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | -------------------------------- |
-| Unit and screenshots | No PostgreSQL                                     | In-process; Playwright container for screenshots                     | No                                             | Bun `--parallel` file workers | `test:unit` / `test:screenshots` |
-| Database             | One seeded PostgreSQL container per runner/suite  | Reserved connection + transaction; unique schemas for committed work | No                                             | `--concurrent`, max 8         | `test:database`                  |
-| E2E                  | No PostgreSQL                                     | One application server identity; Playwright container                | No                                             | Independent journeys          | `test:e2e`                       |
-| Lifecycle            | Child fixtures own short-lived installation roots | Startup, teardown and interrupted cutover recovery                   | Yes, isolated per proof                        | Files and tests overlap       | `test:lifecycle`                 |
-| Recovery (manual)    | Each case owns its temporary installation/service | Real owner/app roles and public schema                               | Yes: restart, replace, backup/restore, cutover | Sequential destructive proofs | `test:recovery`                  |
+| Lane                 | Owner of PostgreSQL                               | Connection model                                                     | Destructive container work                     | Concurrency                   | Command                                              |
+| -------------------- | ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | ---------------------------------------------------- |
+| Unit and screenshots | No PostgreSQL                                     | In-process; Playwright container for screenshots                     | No                                             | Bun `--parallel` file workers | `bun basis test unit` / `bun basis test screenshots` |
+| Database             | One seeded PostgreSQL container per runner/suite  | Reserved connection + transaction; unique schemas for committed work | No                                             | `--concurrent`, max 8         | `test:database`                                      |
+| E2E                  | No PostgreSQL                                     | One application server identity; Playwright container                | No                                             | Independent journeys          | `bun basis test e2e`                                 |
+| Lifecycle            | Child fixtures own short-lived installation roots | Startup, teardown and interrupted cutover recovery                   | Yes, isolated per proof                        | Files and tests overlap       | `test:lifecycle`                                     |
+| Recovery (manual)    | Each case owns its temporary installation/service | Real owner/app roles and public schema                               | Yes: restart, replace, backup/restore, cutover | Sequential destructive proofs | `test:recovery`                                      |
 
 Every additional ordinary service is a regression. The fixture starts the seeded container once and every ordinary database file shares it.
 
@@ -254,11 +250,11 @@ Removing `./.basis/tmp` also removes every managed container and named volume in
 bun test --update-snapshots
 
 # A visual or end-to-end lane
-bun run test:screenshots --update-snapshots
-bun run test:e2e --update-snapshots
+UPDATE_SNAPSHOTS=1 bun basis test screenshots
+UPDATE_SNAPSHOTS=1 bun basis test e2e
 
 # Or set the environment variable for any lane
-UPDATE_SNAPSHOTS=1 bun run test:screenshots
+UPDATE_SNAPSHOTS=1 bun basis test screenshots
 ```
 
 A committed baseline is only rewritten when the run explicitly updates. A failed or browser-less run never mutates a committed snapshot; a comparison failure writes nothing, and any legacy `.actual` / `.diff` artefacts from an older run are cleared on the next pass. Obsolete snapshots are pruned only while updating, only inside the originating test file's `__screenshots__` directory, and only when every registered test callback in that file completed successfully. Skipped, filtered, focused, or failed callbacks keep the file pending and prevent pruning. That contract is successful completion of registered callbacks; Basis deliberately does not reconstruct Bun's complete run outcome, hooks, retries, or scheduling.
