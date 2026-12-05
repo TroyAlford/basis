@@ -57,7 +57,7 @@ describe('Basis change-impact policy', () => {
 
   test('recovery proofs select the lifecycle lane', () => {
     for (const path of [
-      'libraries/server/source/ReleaseRecovery.e2e.ts',
+      'libraries/server/source/ManagedPostgresService.test.ts',
     ]) {
       const result = decision(path)
       expect(result.suites.lifecycle.needed).toBe(true)

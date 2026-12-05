@@ -33,7 +33,6 @@ const RULE_ALLOWANCES = {
     'libraries/server/source/Mutation.e2e.ts',
   ],
   '@basis/no-custom-database-fixture': [
-    'libraries/server/source/ReleaseRecovery.e2e.ts',
     'libraries/server/testing/DatabaseFixture.ts',
   ],
   '@basis/no-custom-test-lifecycle': [
@@ -44,13 +43,10 @@ const RULE_ALLOWANCES = {
   '@basis/no-custom-test-server': [
     'consumer/test/react-runtime.ts',
     'libraries/server/source/Authorization.e2e.ts',
-    'libraries/server/source/DatabaseFixture.lifecycle.e2e.ts',
-    'libraries/server/source/DatabaseInstall.e2e.ts',
     'libraries/server/source/PostgresOperations.e2e.ts',
     'libraries/server/source/Readiness.e2e.ts',
     'libraries/server/source/RequestContext.e2e.ts',
     'libraries/server/source/Release.e2e.ts',
-    'libraries/server/source/ReleaseRecovery.e2e.ts',
     'libraries/testing/server.ts',
     'testing/components/serve.ts',
     'testing/docs/serve.ts',
@@ -64,8 +60,6 @@ const RULE_ALLOWANCES = {
   ],
   '@basis/no-direct-process-spawn': [
     'consumer/test/react-runtime.ts',
-    'libraries/server/source/DatabaseFixture.lifecycle.e2e.ts',
-    'libraries/testing/application.lifecycle.test.ts',
     'libraries/testing/server.ts',
     'libraries/utilities/functions/run.ts',
   ],

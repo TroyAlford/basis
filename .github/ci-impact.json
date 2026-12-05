@@ -112,17 +112,14 @@
         "libraries/server/source/QueryParity.e2e.ts",
         "libraries/server/source/QueryPlanning.e2e.ts",
         "libraries/server/source/Schema.e2e.ts",
-        "libraries/server/source/DatabaseInstall.e2e.ts",
         "libraries/server/source/Authorization.e2e.ts",
         "libraries/server/source/Readiness.e2e.ts",
         "libraries/server/source/PostgresOperations.e2e.ts",
-        "libraries/server/source/Release.e2e.ts",
-        "libraries/server/source/ReleaseRecovery.e2e.ts"
+        "libraries/server/source/Release.e2e.ts"
       ],
       "sourceGlobs": [
         "libraries/react/**/*.ts",
         "libraries/react/**/*.tsx",
-        "libraries/testing/application.ts",
         "libraries/testing/browser.ts",
         "libraries/testing/matchScreenshot.ts",
         "libraries/testing/network.ts",
@@ -153,7 +150,7 @@
     },
     "lifecycle": {
       "testGlobs": [
-        "libraries/server/source/ReleaseRecovery.e2e.ts"
+        "libraries/server/source/ManagedPostgresService.test.ts"
       ],
       "sourceGlobs": [
         "libraries/server/**/*.ts",
@@ -178,7 +175,6 @@
     },
     "recovery": {
       "testGlobs": [
-        "libraries/server/source/DatabaseInstall.e2e.ts",
         "libraries/server/source/Authorization.e2e.ts",
         "libraries/server/source/Readiness.e2e.ts",
         "libraries/server/source/PostgresOperations.e2e.ts",
