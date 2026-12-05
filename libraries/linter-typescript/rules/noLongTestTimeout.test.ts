@@ -87,6 +87,33 @@ describe('noLongTestTimeout', () => {
       'import { expect } from \'bun:test\'',
       'const TIMEOUT = 150_000',
       'expect(true, TIMEOUT)',
+    ].join('\n'), 'exceeds the 5000ms limit')
+  })
+
+  test('reports a dynamic expect timeout constant', () => {
+    expectsReport([
+      'import { expect } from \'bun:test\'',
+      'const TIMEOUT = readTimeout()',
+      'expect(true, TIMEOUT)',
+    ].join('\n'), 'numeric literals')
+  })
+
+  test('allows a custom expect failure message', () => {
+    expectsNoReport('import { expect } from \'bun:test\'\nexpect(true, result.output)')
+  })
+
+  test('reports a third-position expect timeout', () => {
+    expectsReport(
+      'import { expect } from \'bun:test\'\nexpect(true, \'message\', 30_000)',
+      'exceeds the 5000ms limit',
+    )
+  })
+
+  test('reports a dynamic third-position expect timeout', () => {
+    expectsReport([
+      'import { expect } from \'bun:test\'',
+      'const TIMEOUT = readTimeout()',
+      'expect(true, \'message\', TIMEOUT)',
     ].join('\n'), 'numeric literals')
   })
 

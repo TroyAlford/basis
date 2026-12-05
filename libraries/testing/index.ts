@@ -1,10 +1,10 @@
-export { startApplication, useApplication } from './application'
+export { startServer, withServer } from './server'
 export type {
-  ApplicationHandle,
-  StartApplicationOptions,
+  ServerHandle,
+  StartServerOptions,
   VisitCallback,
   VisitOptions,
-} from './application'
+} from './server'
 export type { StubResponse } from './network'
 export { registerRunCleanup } from './lifecycle'
 export type { RunCleanup } from './lifecycle'

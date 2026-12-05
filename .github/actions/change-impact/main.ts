@@ -342,6 +342,9 @@ interface SuiteGraph {
   tooLarge: boolean,
 }
 
+/** Cached import graphs keyed by analysis inputs. */
+const GRAPH_CACHE = new Map<string, SuiteGraph>()
+
 /**
  * Build the reverse dependency graph for a suite.
  * @param cwd Repository working directory.
@@ -356,6 +359,10 @@ function suiteGraph(
   aliases: Record<string, string>,
   maxFiles: number,
 ): SuiteGraph {
+  const cacheKey = JSON.stringify({ aliases, cwd, maxFiles, roots })
+  const cached = GRAPH_CACHE.get(cacheKey)
+  if (cached) return cached
+
   const dependents = new Map<string, Set<string>>()
   const scanCache = new Map<string, ScannedImports>()
   let dynamic = false
@@ -398,7 +405,9 @@ function suiteGraph(
     if (tooLarge) break
   }
 
-  return { dependents, dynamic, tooLarge }
+  const graph = { dependents, dynamic, tooLarge }
+  GRAPH_CACHE.set(cacheKey, graph)
+  return graph
 }
 
 /**

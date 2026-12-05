@@ -1,10 +1,8 @@
-import { beforeAll, expect, setDefaultTimeout } from 'bun:test'
+import { beforeAll, expect } from 'bun:test'
 import { join } from 'node:path'
-import type { ApplicationHandle } from '../../../testing'
-import { describe, test, useApplication } from '../../../testing'
-import { getBrowser } from '../../../testing/browser'
-
-setDefaultTimeout(30_000)
+import type { ServerHandle } from '../../../testing'
+import { describe, test, withServer } from '../../../testing'
+import { withBrowser } from '../../../testing/browser'
 
 const root = join(import.meta.dir, '..', '..', '..', '..')
 
@@ -16,11 +14,11 @@ const options = {
 }
 
 describe('overlay real browser', () => {
-  let app: ApplicationHandle
+  let app: ServerHandle
 
   beforeAll(async () => {
-    app = await useApplication(options)
-    await getBrowser()
+    app = await withServer(options)
+    await withBrowser()
   })
 
   test('mounts native modal chrome that stays in the viewport while the page scrolls', async () => {

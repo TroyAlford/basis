@@ -101,7 +101,7 @@ const willUnmount = Popup.componentWillUnmount as unknown as (component: MixinCo
  * @returns A promise resolved on the next macrotask.
  */
 function flush(): Promise<void> {
-  return new Promise(resolve => { setTimeout(resolve, 0) })
+  return new Promise(resolve => { setImmediate(resolve) })
 }
 
 /**

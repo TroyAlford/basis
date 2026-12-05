@@ -144,7 +144,7 @@ const publicActions = {
  * One seeded fixture installs this model once; graph tests reserve a transaction
  * and run as the restricted app role.
  */
-const fixtureGraph = new Graph({
+export const fixtureGraph = new Graph({
   entities: JSON.stringify({
     entities: [
       noteDefinition,
@@ -509,6 +509,8 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Entity definitions fixed for this fixture scope. */
   readonly entities: EntityDefinitions,
+  /** Installation whose seeded service is shared with `withServer`. */
+  readonly install: string,
   /** Schema fixed for this fixture scope. */
   readonly schema: string,
   /** Reserved transaction connection already scoped to the app role. */
@@ -551,12 +553,14 @@ function databaseOperations(database: PostgresDatabase): DatabaseOperations {
  * Expose canonical database operations plus fixture-only orchestration.
  * @param database - Canonical database capability.
  * @param schema - Schema fixed for this fixture scope.
+ * @param install - Installation whose seeded service is shared with servers.
  * @param options - Fixture-only owner elevation.
  * @returns The consumer-facing fixture context.
  */
 function fixtureContext(
   database: PostgresDatabase,
   schema: string,
+  install: string,
   options: FixtureContextOptions = {},
 ): DatabaseContext {
   const operations = databaseOperations(database)
@@ -573,6 +577,9 @@ function fixtureContext(
       const entities = database.entities
       if (!entities) throw new Error('No entity definitions are configured for this database')
       return entities
+    },
+    get install() {
+      return install
     },
     query: operations.query,
     get schema() {
@@ -661,6 +668,14 @@ function record(event: string): void {
 }
 
 /**
+ * The stable installation identity shared by the database fixture and servers.
+ * @returns The fixture installation path.
+ */
+export function databaseInstall(): string {
+  return fixtureInstall()
+}
+
+/**
  * Acquire the run-wide ordinary database fixture.
  *
  * The first caller starts one seeded PostgreSQL container. Later callers,
@@ -671,7 +686,7 @@ function record(event: string): void {
  * @returns The shared running fixture.
  * @throws {Error} When called after run cleanup has started.
  */
-export async function useDatabaseFixture(label: string): Promise<DatabaseFixture> {
+async function databaseFixture(label: string): Promise<DatabaseFixture> {
   const scope = registry()
   if (scope.stopped) throw new Error('The database fixture cannot start after run cleanup')
   record(`acquire ${label}`)
@@ -1085,34 +1100,39 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
  * @param options - Custom Graph and owner-run setup.
  * @returns The callback result after rollback.
  */
-export function withDatabase<T>(
-  label: string,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options?: DatabaseTestOptions,
-): Promise<T>
-export function withDatabase<T>(
-  label: string,
+/** Options for the run-scoped database handle. */
+export interface WithDatabaseOptions extends DatabaseTestOptions {
+  /** Verified actor identity for the transaction, or null for anonymous. */
+  readonly actor?: string | null,
+  /** Fixture acquisition label. */
+  readonly label?: string,
+}
+
+interface ActiveDatabase {
+  readonly context: DatabaseContext,
+  readonly done: Promise<void>,
+  readonly release: () => void,
+}
+
+let activeDatabase: ActiveDatabase | null = null
+
+/**
+ * Run work inside the shared fixture transaction.
+ * @param fixture - Running database fixture.
+ * @param actor - Verified actor identity, or null for anonymous.
+ * @param owner - Whether the work runs in the owner role.
+ * @param options - Custom Graph, setup, and internal proof options.
+ * @param work - Work using the fixture context.
+ * @returns The work result after rollback.
+ */
+async function runFixtureTransaction<T>(
+  fixture: DatabaseFixture,
   actor: string | null,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options?: DatabaseTestOptions,
-): Promise<T>
-export async function withDatabase<T>(
-  label: string,
-  actorOrCallback: string | null | ((database: DatabaseContext) => Promise<T>),
-  callbackOrOptions?: ((database: DatabaseContext) => Promise<T>) | DatabaseTestOptions,
-  maybeOptions: DatabaseTestOptions = {},
+  owner: boolean,
+  options: DatabaseTestOptions,
+  work: (database: DatabaseContext) => Promise<T>,
 ): Promise<T> {
-  const inline = typeof actorOrCallback === 'function'
-  const actor = inline ? null : actorOrCallback
-  const callback = inline
-    ? actorOrCallback
-    : callbackOrOptions as (database: DatabaseContext) => Promise<T>
-  const options = inline
-    ? (callbackOrOptions as DatabaseTestOptions | undefined) ?? {}
-    : maybeOptions
-  const owner = inline || options.owner === true || options.commit === true
   const fresh = owner && options.fresh === true
-  const fixture = await useDatabaseFixture(label)
   const appRole = FIXTURE_APP_ROLE
   let entities: EntityDefinitions
   let schema: string
@@ -1147,7 +1167,7 @@ export async function withDatabase<T>(
             transaction,
           })
           const asOwner = async <Result>(
-            work: (owner: OwnerDatabase) => Promise<Result>,
+            ownerWork: (owner: OwnerDatabase) => Promise<Result>,
           ): Promise<Result> => {
             if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
             assertRestricted()
@@ -1159,7 +1179,7 @@ export async function withDatabase<T>(
               })
               let ownerResult: Result
               try {
-                ownerResult = await work(databaseOperations(ownerDatabase))
+                ownerResult = await ownerWork(databaseOperations(ownerDatabase))
               } finally {
                 await ownerDatabase.close()
               }
@@ -1186,7 +1206,7 @@ export async function withDatabase<T>(
               `set local search_path to ${quoteIdentifier(schema)}${owner ? '' : ', public, basis, pg_temp'}`,
             ).simple()
             if (owner) await transaction.unsafe('reset role').simple()
-            const context = fixtureContext(database, schema, { asOwner })
+            const context = fixtureContext(database, schema, fixture.install, { asOwner })
             if (!owner) {
               await options.setup?.(context)
               await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
@@ -1195,8 +1215,8 @@ export async function withDatabase<T>(
             }
             return {
               result: owner && options.commit
-                ? await callback(context)
-                : await (database.sql as DatabaseTransaction).test(() => callback(context)),
+                ? await work(context)
+                : await (database.sql as DatabaseTransaction).test(() => work(context)),
             }
           } finally {
             await database.close()
@@ -1214,6 +1234,94 @@ export async function withDatabase<T>(
       }
     }
   })
+}
+
+/**
+ * Acquire the run-scoped database context for the current test.
+ * @param options - Actor, Graph, and fixture options.
+ * @returns The context bound to the test transaction.
+ */
+async function acquireDatabase(options: WithDatabaseOptions): Promise<DatabaseContext> {
+  if (activeDatabase) return activeDatabase.context
+  const fixture = await databaseFixture(options.label ?? 'withDatabase')
+  let release!: () => void
+  const held = new Promise<void>(settle => { release = settle })
+  let resolveContext!: (context: DatabaseContext) => void
+  let rejectContext!: (error: unknown) => void
+  const ready = new Promise<DatabaseContext>((settle, fail) => {
+    resolveContext = settle
+    rejectContext = fail
+  })
+  const owner = options.owner === true || options.commit === true
+  const done = runFixtureTransaction(fixture, options.actor ?? null, owner, options, async context => {
+    resolveContext(context)
+    await held
+    throw new RollbackSignal()
+  }).then(
+    () => undefined,
+    error => {
+      rejectContext(error)
+      throw error
+    },
+  )
+  const context = await ready
+  activeDatabase = { context, done, release }
+  return context
+}
+
+/**
+ * Roll back the active run-scoped database transaction.
+ * @returns A promise that resolves after the transaction is closed.
+ */
+export async function rollbackDatabase(): Promise<void> {
+  const current = activeDatabase
+  if (current === null) return
+  activeDatabase = null
+  current.release()
+  await current.done
+}
+
+export function withDatabase(options?: WithDatabaseOptions): Promise<DatabaseContext>
+export function withDatabase<T>(
+  label: string,
+  callback: (database: DatabaseContext) => Promise<T>,
+  options?: DatabaseTestOptions,
+): Promise<T>
+export function withDatabase<T>(
+  label: string,
+  actor: string | null,
+  callback: (database: DatabaseContext) => Promise<T>,
+  options?: DatabaseTestOptions,
+): Promise<T>
+/**
+ * Acquire the run-scoped database or run one scoped callback on it.
+ * @param labelOrOptions - Fixture label, or handle options when called directly.
+ * @param actorOrCallback - Verified actor identity or the scoped callback.
+ * @param callbackOrOptions - Scoped callback or callback options.
+ * @param maybeOptions - Options for the actor overload.
+ * @returns The database context or the callback result after rollback.
+ */
+export async function withDatabase<T>(
+  labelOrOptions?: string | WithDatabaseOptions,
+  actorOrCallback?: string | null | ((database: DatabaseContext) => Promise<T>),
+  callbackOrOptions?: ((database: DatabaseContext) => Promise<T>) | DatabaseTestOptions,
+  maybeOptions: DatabaseTestOptions = {},
+): Promise<T | DatabaseContext> {
+  if (typeof labelOrOptions !== 'string') {
+    return await acquireDatabase(labelOrOptions ?? {})
+  }
+  const label = labelOrOptions
+  const inline = typeof actorOrCallback === 'function'
+  const actor = inline ? null : actorOrCallback
+  const callback = inline
+    ? actorOrCallback
+    : callbackOrOptions as (database: DatabaseContext) => Promise<T>
+  const options = inline
+    ? (callbackOrOptions as DatabaseTestOptions | undefined) ?? {}
+    : maybeOptions
+  const owner = inline || options.owner === true || options.commit === true
+  const fixture = await databaseFixture(label)
+  return await runFixtureTransaction(fixture, actor, owner, options, callback)
 }
 
 /**
@@ -1235,7 +1343,7 @@ async function ensureSchema(
   if (appRole !== undefined) await ensureApplicationRole(database, appRole)
   await database.tx(async sql => {
     await sql`
-      SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT(${schema}))
+      SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT('basis.test.schema'))
     `
     const present = await sql<{ present: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS present
@@ -1276,7 +1384,7 @@ async function ensureGraphSchema(database: PostgresDatabase): Promise<string> {
   const schema = FIXTURE_SCHEMA
   await database.tx(async sql => {
     await sql`
-      SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT(${schema}))
+      SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT('basis.test.schema'))
     `
     const present = await sql<{ present: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS present

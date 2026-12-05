@@ -3,13 +3,14 @@ import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync
 import { get } from 'node:http'
 import { join, resolve as resolvePath } from 'node:path'
 import type { Page } from 'playwright'
+import { databaseInstall } from '../server/testing/DatabaseFixture'
 import type { Viewport } from './browser'
 import { withPage } from './browser'
 import type { NetworkOptions } from './network'
 import { installNetwork } from './network'
 
-/** Options for {@link startApplication}. */
-export interface StartApplicationOptions {
+/** Options for {@link startServer}. */
+export interface StartServerOptions {
   /** Working directory for the server process. Defaults to `process.cwd()`. */
   cwd?: string,
   /** Run the development server so Bun owns HMR. Defaults to `false`. */
@@ -18,6 +19,8 @@ export interface StartApplicationOptions {
   entry: string,
   /** Extra environment for the server process. */
   env?: Record<string, string>,
+  /** Decide whether a parsed readiness body means the application is ready. */
+  readyBody?: (body: unknown) => boolean,
   /** HTTP path polled for readiness. Defaults to `/api/health`. */
   readyPath?: string,
   /**
@@ -30,7 +33,7 @@ export interface StartApplicationOptions {
   timeoutMs?: number,
 }
 
-/** Options for {@link ApplicationHandle.visit}. */
+/** Options for {@link ServerHandle.visit}. */
 export interface VisitOptions extends NetworkOptions {
   /** Runs before navigation, for page setup such as `page.addInitScript(...)`. */
   init?: (page: Page) => unknown,
@@ -42,7 +45,7 @@ export interface VisitOptions extends NetworkOptions {
 export type VisitCallback<T> = (page: Page) => Promise<T> | T
 
 /** A running application under test. */
-export interface ApplicationHandle {
+export interface ServerHandle {
   /** Stop the application and return its child exit code; idempotent. */
   stop: () => Promise<number>,
   /** The base URL of the running application. */
@@ -136,15 +139,17 @@ export function reservePort(): PortReservation {
 }
 
 /**
- * Probe a URL for an HTTP status, bypassing any test-global `fetch` shim.
+ * Probe a URL for its HTTP status and body, bypassing any test-global fetch shim.
  * @param url - URL to probe.
- * @returns The response status, or a rejection when the request fails.
+ * @returns The response status and body, or a rejection when the request fails.
  */
-function httpStatus(url: string): Promise<number> {
+function httpProbe(url: string): Promise<{ body: string, status: number }> {
   return new Promise((resolve, reject) => {
     const request = get(url, response => {
-      response.resume()
-      resolve(response.statusCode ?? 0)
+      let body = ''
+      response.setEncoding('utf8')
+      response.on('data', chunk => { body += chunk })
+      response.on('end', () => resolve({ body, status: response.statusCode ?? 0 }))
     })
     request.setTimeout(2_000, () => request.destroy(new Error('probe timeout')))
     request.on('error', reject)
@@ -156,22 +161,22 @@ function httpStatus(url: string): Promise<number> {
  * @param url - URL to poll.
  * @param timeoutMs - Readiness timeout.
  * @param output - Captured process output, included in the failure message.
- * @param ready - Predicate for an acceptable readiness status.
+ * @param ready - Predicate for an acceptable readiness status and body.
  */
 async function waitForReady(
   url: string,
   timeoutMs: number,
   output: () => string,
-  ready: (status: number) => boolean,
+  ready: (status: number, body: string) => boolean,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
   let lastError = 'no response'
 
   while (Date.now() < deadline) {
     try {
-      const status = await httpStatus(url)
-      if (ready(status)) return
-      lastError = `HTTP ${status}`
+      const probe = await httpProbe(url)
+      if (ready(probe.status, probe.body)) return
+      lastError = `HTTP ${probe.status}`
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
     }
@@ -180,7 +185,7 @@ async function waitForReady(
 
   const tail = output().trim().split('\n').slice(-20).join('\n')
   throw new Error(
-    `startApplication: ${url} was not ready within ${timeoutMs}ms (${lastError})` +
+    `startServer: ${url} was not ready within ${timeoutMs}ms (${lastError})` +
       (tail ? `\n--- server output ---\n${tail}` : ''),
   )
 }
@@ -195,14 +200,15 @@ async function waitForReady(
  * @param options - Startup options.
  * @returns A handle with the base URL, an idempotent stop, and `visit`.
  */
-export async function startApplication(
-  options: StartApplicationOptions,
-): Promise<ApplicationHandle> {
+export async function startServer(
+  options: StartServerOptions,
+): Promise<ServerHandle> {
   const {
     cwd = process.cwd(),
     development = false,
     entry,
     env = {},
+    readyBody,
     readyPath = '/api/health',
     readyStatus = status => status >= 200 && status < 400,
     timeoutMs = 30_000,
@@ -247,13 +253,26 @@ export async function startApplication(
   }
 
   try {
-    const ready = waitForReady(`${url}${readyPath}`, timeoutMs, () => output, readyStatus)
+    const ready = waitForReady(
+      `${url}${readyPath}`,
+      timeoutMs,
+      () => output,
+      (status, body) => {
+        if (!readyStatus(status)) return false
+        if (readyBody === undefined) return true
+        try {
+          return readyBody(JSON.parse(body))
+        } catch {
+          return false
+        }
+      },
+    )
     void ready.catch(() => undefined)
     await Promise.race([
       ready,
       exited.then(code => {
         throw new Error(
-          `startApplication: ${url} exited before ready (code ${code})` +
+          `startServer: ${url} exited before ready (code ${code})` +
             (output.trim() ? `\n--- server output ---\n${output.trim()}` : ''),
         )
       }),
@@ -266,7 +285,7 @@ export async function startApplication(
     await Bun.sleep(20)
     if (exitCode !== null) {
       throw new Error(
-        `startApplication: ${url} exited before ready (code ${exitCode})` +
+        `startServer: ${url} exited before ready (code ${exitCode})` +
           (output.trim() ? `\n--- server output ---\n${output.trim()}` : ''),
       )
     }
@@ -283,7 +302,7 @@ export async function startApplication(
  * @param url - Base application URL.
  * @returns The visit function.
  */
-function createVisit(url: string): ApplicationHandle['visit'] {
+function createVisit(url: string): ServerHandle['visit'] {
   return async <T>(
     path: string,
     optionsOrFn: VisitOptions | VisitCallback<T>,
@@ -301,8 +320,8 @@ function createVisit(url: string): ApplicationHandle['visit'] {
   }
 }
 
-/** The normalized identity of one application fixture. */
-interface ApplicationIdentity {
+/** The normalized identity of one server fixture. */
+interface ServerIdentity {
   /** Resolved application working directory. */
   readonly cwd: string,
   /** Effective server development mode. */
@@ -320,11 +339,11 @@ interface ApplicationIdentity {
  * @param entry - Resolved entry.
  * @returns The normalized identity.
  */
-function applicationIdentity(
-  options: StartApplicationOptions,
+function serverIdentity(
+  options: StartServerOptions,
   cwd: string,
   entry: string,
-): ApplicationIdentity {
+): ServerIdentity {
   return {
     cwd,
     development: options.development ?? false,
@@ -334,30 +353,30 @@ function applicationIdentity(
 }
 
 /**
- * Hash one normalized application identity.
+ * Hash one normalized server identity.
  * @param identity - Normalized identity.
  * @returns A stable key.
  */
-function applicationIdentityKey(identity: ApplicationIdentity): string {
+function serverIdentityKey(identity: ServerIdentity): string {
   return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
 }
 
 /*
- * Run-scoped application fixture.
+ * Run-scoped server fixture.
  *
- * `startApplication` is the low-level primitive. `useApplication` memoises one
- * handle per application identity for the whole Bun test process; the testing
+ * `startServer` is the low-level primitive. `withServer` memoises one
+ * handle per server identity for the whole Bun test process; the testing
  * preload stops every handle at teardown, including after failures and
  * `SIGINT`/`SIGTERM`. No application server outlives the run.
  */
 
 /** The `globalThis` property that holds the process-wide application registry. */
-const REGISTRY_PROPERTY = '__basisTestingApplications'
+const REGISTRY_PROPERTY = '__basisTestingServers'
 
 /** The process-local application registry. */
-interface ApplicationRegistry {
-  /** Handles being booted or already running, keyed by application identity. */
-  handles: Map<string, Promise<ApplicationHandle>>,
+interface ServerRegistry {
+  /** Handles being booted or already running, keyed by server identity. */
+  handles: Map<string, Promise<ServerHandle>>,
   /** Whether teardown has run; guards the idempotent stop and post-stop boots. */
   stopped: boolean,
 }
@@ -366,12 +385,12 @@ interface ApplicationRegistry {
  * The process-wide registry, created on first use.
  * @returns The shared registry.
  */
-function registry(): ApplicationRegistry {
+function registry(): ServerRegistry {
   const scope = globalThis as unknown as Record<string, unknown>
-  const existing = scope[REGISTRY_PROPERTY] as ApplicationRegistry | undefined
+  const existing = scope[REGISTRY_PROPERTY] as ServerRegistry | undefined
   if (existing) return existing
 
-  const created: ApplicationRegistry = { handles: new Map(), stopped: false }
+  const created: ServerRegistry = { handles: new Map(), stopped: false }
   scope[REGISTRY_PROPERTY] = created
   return created
 }
@@ -390,35 +409,39 @@ function registry(): ApplicationRegistry {
  *   stopped, so a post-teardown caller cannot create a server the preload will
  *   not own.
  */
-export async function useApplication(
-  options: StartApplicationOptions,
-): Promise<ApplicationHandle> {
+export async function withServer(
+  options: StartServerOptions,
+): Promise<ServerHandle> {
   const { handles, stopped } = registry()
   if (stopped) {
     throw new Error(
-      'useApplication cannot boot after the process-local applications were stopped',
+      'withServer cannot boot after the process-local applications were stopped',
     )
   }
 
   const cwd = resolvePath(options.cwd ?? process.cwd())
   const entry = resolvePath(cwd, options.entry)
-  const identity = applicationIdentity(options, cwd, entry)
-  const key = applicationIdentityKey(identity)
+  const identity = serverIdentity(options, cwd, entry)
+  const key = serverIdentityKey(identity)
   const existing = handles.get(key)
   if (existing) return await existing
 
-  const booting = startApplication({
+  const booting = startServer({
     ...options,
     cwd,
     development: identity.development,
     entry,
+    env: {
+      ...options.env,
+      BASIS_MANAGED_DATABASE_INSTALL: databaseInstall(),
+    },
   }).then(handle => {
     const stop = handle.stop
     handle.stop = async () => {
       const code = await stop()
       /*
-       * A stopped handle must not satisfy a later useApplication call. Test
-       * files commonly share one application identity and can stop it before
+       * A stopped handle must not satisfy a later withServer call. Test
+       * files commonly share one server identity and can stop it before
        * another file asks for it in the same process.
        */
       if (handles.get(key) === booting) handles.delete(key)
@@ -440,7 +463,7 @@ export async function useApplication(
  * Stop every process-local application. Idempotent, so normal end-of-run
  * teardown and interruption handlers cannot double-stop.
  */
-export async function stopApplications(): Promise<void> {
+export async function stopServers(): Promise<void> {
   const scope = registry()
   if (scope.stopped) return
   scope.stopped = true

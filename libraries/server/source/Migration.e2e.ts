@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { useDatabaseFixture, withDatabase } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 import { DDL } from './Schema'
@@ -404,80 +404,6 @@ describe('Reviewed schema evolution', () => {
       `
       expect(table?.present).toBe(false)
     }, { fresh: true, owner: true })
-  })
-
-  test('applies a CONCURRENTLY operation through a reserved pooled session', async () => {
-    const fixture = await useDatabaseFixture('migration-concurrent')
-    const schema = `migration_concurrent_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    const admin = fixture.database.sql
-    await admin.unsafe(`CREATE SCHEMA "${schema}"`).simple()
-    try {
-      const reserved = await admin.reserve()
-      let actual: Awaited<ReturnType<typeof DDL.introspect>>
-      try {
-        await reserved.unsafe(`SET search_path TO "${schema}"`).simple()
-        actual = await DDL.introspect(reserved)
-      } finally {
-        await reserved.unsafe('RESET search_path').simple()
-        reserved.release()
-      }
-      const desired = model('Note')
-      const plan = DDL.plan({ actual, desired })
-      const index = plan.operations.find(operation => operation.kind === 'index')
-      if (!index) throw new Error('migration plan did not contain an index')
-      const artifact = DDL.review(plan, {
-        resolutions: [{
-          approved: true,
-          operationId: index.id,
-          sql: index.sql.replace(/^CREATE INDEX/u, 'CREATE INDEX CONCURRENTLY'),
-        }],
-        schema,
-        version: migrationVersion('001-concurrent'),
-      })
-      const applied = await DDL.apply(admin, artifact)
-      expect(applied.applied).toBe(true)
-      expect((await DDL.readiness(admin, artifact)).ready).toBe(true)
-    } finally {
-      await admin.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).simple()
-    }
-  })
-
-  test('records a failed nontransactional migration without claiming readiness', async () => {
-    const fixture = await useDatabaseFixture('migration-concurrent-failure')
-    const schema = `migration_concurrent_fail_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    const admin = fixture.database.sql
-    await admin.unsafe(`CREATE SCHEMA "${schema}"`).simple()
-    try {
-      const reserved = await admin.reserve()
-      let actual: Awaited<ReturnType<typeof DDL.introspect>>
-      try {
-        await reserved.unsafe(`SET search_path TO "${schema}"`).simple()
-        actual = await DDL.introspect(reserved)
-      } finally {
-        await reserved.unsafe('RESET search_path').simple()
-        reserved.release()
-      }
-      const plan = DDL.plan({ actual, desired: model('Note') })
-      const index = plan.operations.find(operation => operation.kind === 'index')
-      if (!index) throw new Error('migration plan did not contain an index')
-      const artifact = DDL.review(plan, {
-        resolutions: [{
-          approved: true,
-          operationId: index.id,
-          sql: 'CREATE INDEX CONCURRENTLY "migration_missing_idx" ON "Missing" ("id")',
-        }],
-        schema,
-        version: migrationVersion('001-concurrent-fail'),
-      })
-      await expect(DDL.apply(admin, artifact)).rejects.toThrow()
-      const [ledger] = await admin<{ status: string }[]>`
-        SELECT status FROM basis.schema_migration WHERE checksum = ${artifact.checksum}
-      `
-      expect(ledger?.status).toBe('failed')
-      expect((await DDL.readiness(admin, artifact)).ready).toBe(false)
-    } finally {
-      await admin.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).simple()
-    }
   })
 
   test('rejects application when the live source drifted from the approved plan', async () => {

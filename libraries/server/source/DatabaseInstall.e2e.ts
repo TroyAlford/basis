@@ -247,4 +247,4 @@ test('rejects a credential source missing from the Docker daemon view', async ()
     process.chdir(previous)
     expect(removeService(install)).toBe(true)
   }
-}, 120_000)
+})

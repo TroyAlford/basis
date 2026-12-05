@@ -46,7 +46,6 @@ describe('Basis change-impact policy', () => {
       'libraries/server/source/Authorization.e2e.ts',
       'libraries/server/source/PostgresOperations.e2e.ts',
       'libraries/server/source/Release.e2e.ts',
-      'libraries/testing/application.lifecycle.test.ts',
     ]) {
       const result = decision(path)
       expect(result.suites.recovery.needed).toBe(true)
@@ -56,9 +55,8 @@ describe('Basis change-impact policy', () => {
     }
   })
 
-  test('fast fixture and recovery proofs select the lifecycle lane', () => {
+  test('recovery proofs select the lifecycle lane', () => {
     for (const path of [
-      'libraries/server/source/DatabaseFixture.lifecycle.e2e.ts',
       'libraries/server/source/ReleaseRecovery.e2e.ts',
     ]) {
       const result = decision(path)

@@ -74,8 +74,7 @@ describe('AutoComplete', () => {
       await Simulate.change(input, 'tes')
       await Simulate.change(input, 'test')
 
-      // Wait for debounce (250ms)
-      await new Promise(resolve => setTimeout(resolve, 300))
+      await waitFor(() => onSearch.mock.calls.length > 0, { timeout: 500 })
 
       // Should only call onSearch once after debounce with final value
       expect(onSearch).toHaveBeenCalledTimes(1)
@@ -101,16 +100,13 @@ describe('AutoComplete', () => {
       // Type less than minimum
       await Simulate.change(input, 'te')
 
-      // Wait a bit to ensure no search is triggered
-      await new Promise(resolve => setTimeout(resolve, 300))
-
-      // Should not call onSearch
+      // Short queries keep the dropdown closed and do not search.
       expect(onSearch).not.toHaveBeenCalled()
+      expect(input.getAttribute('aria-expanded')).toBe('false')
 
       // Type enough characters
       await Simulate.change(input, 'test')
 
-      // Wait for debounce
       await waitFor(() => onSearch.mock.calls.length > 0, { timeout: 500 })
 
       // Now should call onSearch

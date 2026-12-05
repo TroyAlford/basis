@@ -106,7 +106,7 @@ export class ManagedPostgresService {
    * @param options - Image override.
    */
   constructor(options: ManagedPostgresServiceOptions = {}) {
-    this.installation = resolve(process.cwd())
+    this.installation = resolve(Bun.env.BASIS_MANAGED_DATABASE_INSTALL ?? process.cwd())
     this.identity = managedDatabaseIdentity(this.installation)
     this.containerName = `basis-postgres-${this.identity}`
     this.volumeName = this.containerName

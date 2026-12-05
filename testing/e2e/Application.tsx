@@ -1,7 +1,7 @@
 import * as React from 'react'
 
 /**
- * Minimal application fixture used by the application-level testing lane.
+ * Minimal server fixture used by the application-level testing lane.
  * @returns The application markup.
  */
 export const Application = (): React.ReactNode => React.createElement(

@@ -21,7 +21,7 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ----------------- |
 | `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`       |
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `test:unit`       |
-| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `useApplication().visit()` journeys in a real browser; may capture screenshots        | No                  | `test:e2e`        |
+| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `withServer().visit()` journeys in a real browser; may capture screenshots            | No                  | `test:e2e`        |
 
 The consumer scripts follow the same shape:
 
@@ -33,9 +33,8 @@ The consumer scripts follow the same shape:
     "test:database": "bun test --concurrent --max-concurrency=8 <database e2e files>",
     "test:e2e": "bun test <browser e2e files>",
     "test:lifecycle": "bun test --parallel=2 --concurrent <fixture and recovery proofs>",
-    "test:runtime-lifecycle": "bun test <snapshot runtime lifecycle proof>",
     "test:recovery": "bun test <destructive database proofs>",
-    "test:all": "bun run test:unit && bun run test:database && bun run test:e2e && bun run test:lifecycle && bun run test:runtime-lifecycle && bun run test:recovery"
+    "test:all": "bun run test:unit && bun run test:database && bun run test:e2e && bun run test:lifecycle && bun run test:recovery"
   }
 }
 ```
@@ -128,10 +127,10 @@ Boot the real server **once for the run** and drive it in Chromium:
 
 ```tsx
 // Deck.e2e.ts
-import { matchScreenshot, test, useApplication } from 'basis/testing'
+import { matchScreenshot, test, withServer } from 'basis/testing'
 
 test('renders the application', async () => {
-  const app = await useApplication({ entry: './src/serve.ts' })
+  const app = await withServer({ entry: './src/serve.ts' })
 
   await app.visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
@@ -139,13 +138,13 @@ test('renders the application', async () => {
 })
 ```
 
-Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`, not the default test command. Docs captures and mounted-component journeys run in the same browser lane. `useApplication({ entry })` starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run (concurrent callers await the same boot instead of racing). The preload stops it at run teardown. `startApplication` remains the dedicated per-call primitive.
+Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`, not the default test command. Docs captures and mounted-component journeys run in the same browser lane. `withServer({ entry })` starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run (concurrent callers await the same boot instead of racing). The preload stops it at run teardown. `startServer` remains the dedicated per-call primitive.
 
-`startApplication({ entry })` is the low-level primitive behind it, with the same shape but a dedicated per-call lifecycle (`stop()` is idempotent). Use it only when a test needs a clean server of its own.
+`startServer({ entry })` is the low-level primitive behind it, with the same shape but a dedicated per-call lifecycle (`stop()` is idempotent). Use it only when a test needs a clean server of its own.
 
 ### Eager startup
 
-`useApplication` is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
+`withServer` is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
 
 ```toml
 # bunfig.toml
@@ -155,16 +154,16 @@ preload = ["basis/testing/bun", "./testing/preload.ts"]
 
 ```ts
 // testing/preload.ts
-import { useApplication } from 'basis/testing'
+import { withServer } from 'basis/testing'
 
-await useApplication({ entry: './src/serve.ts' })
+await withServer({ entry: './src/serve.ts' })
 ```
 
-Bun evaluates each preload once before the suite, so the awaited call boots the app up front; a boot failure rejects the preload and the run fails before any test runs. Lazy and eager callers share one handle, so a test that later calls `useApplication` with the same `(cwd, entry)` reuses the booted app.
+Bun evaluates each preload once before the suite, so the awaited call boots the app up front; a boot failure rejects the preload and the run fails before any test runs. Lazy and eager callers share one handle, so a test that later calls `withServer` with the same `(cwd, entry)` reuses the booted app.
 
 ### Isolation
 
-The browser side stays deterministic: `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. **Server-side state is shared across the run**, so a test that needs a clean server must boot its own with `startApplication`.
+The browser side stays deterministic: `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. **Server-side state is shared across the run**, so a test that needs a clean server must boot its own with `startServer`.
 
 ### Run-scoped cleanup
 
@@ -194,7 +193,7 @@ Rasterisation is pinned by the container image, and the default comparison budge
 
 Snapshot capture runs Chromium inside the pinned Playwright container (`mcr.microsoft.com/playwright:v<installed playwright>-noble`). Every run uses a process-unique container and removes it at teardown. The container provides the browser and its operating-system libraries, so no host Chromium or `playwright install-deps` step is needed. Web fonts still load from Google Fonts over the network, as they do everywhere else.
 
-`basis/testing` resolves the installed Playwright version and runs the mounted Playwright package's `run-server` inside the container, publishing it to a random localhost port. It connects once with `chromium.connect`, exposing the client's loopback so the containerised browser can reach the application server. The run-scoped container name includes the process id; the host port is random and the browser connection is process-local. Set `BASIS_SNAPSHOT_ACTIVITY_LOG` to a path to record lifecycle events; `libraries/testing/runtime.lifecycle.e2e.ts`, run through `test:runtime-lifecycle`, uses it to prove one ephemeral container start, one browser connection, and one teardown across several files and dozens of snapshots.
+`basis/testing` resolves the installed Playwright version and runs the mounted Playwright package's `run-server` inside the container, publishing it to a random localhost port. It connects once with `chromium.connect`, exposing the client's loopback so the containerised browser can reach the application server. The run-scoped container name includes the process id; the host port is random and the browser connection is process-local. Set `BASIS_SNAPSHOT_ACTIVITY_LOG` to a path to record lifecycle events while debugging.
 
 The pre-commit hook runs the fast, deterministic checks (lint, typecheck, and build); `bun test` runs the fast lane, and `test:all` is the deliberate full acceptance run.
 

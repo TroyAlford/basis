@@ -1,7 +1,8 @@
-import { afterAll } from 'bun:test'
-import { stopApplications } from './application'
-import { closeRuntime, getBrowser } from './browser'
+import { afterAll, afterEach } from 'bun:test'
+import { rollbackDatabase } from '../server/testing/DatabaseFixture'
+import { closeRuntime, withBrowser } from './browser'
 import { cleanupRun } from './lifecycle'
+import { stopServers } from './server'
 import { cleanupTempDirectories, isolateTempDirectories } from './tempDirectory'
 import { pruneSnapshots } from './test'
 
@@ -16,11 +17,12 @@ import '../react/testing/bun/register'
 isolateTempDirectories()
 
 /* Warm the run-scoped browser during preload when an integration lane opts in. */
-if (Bun.env.BASIS_SNAPSHOT_PRELOAD === '1') void getBrowser().catch(() => undefined)
+if (Bun.env.BASIS_SNAPSHOT_PRELOAD === '1') void withBrowser().catch(() => undefined)
 
+afterEach(rollbackDatabase)
 afterAll(() => { pruneSnapshots() })
 afterAll(cleanupRun)
-afterAll(stopApplications)
+afterAll(stopServers)
 afterAll(closeRuntime)
 afterAll(cleanupTempDirectories)
 
@@ -31,7 +33,7 @@ afterAll(cleanupTempDirectories)
  * @param code - The exit code to report after teardown.
  */
 const onSignal = (code: number): void => {
-  void Promise.allSettled([cleanupRun(), stopApplications(), closeRuntime()])
+  void Promise.allSettled([cleanupRun(), stopServers(), closeRuntime()])
     .finally(() => {
       cleanupTempDirectories()
       process.exit(code)

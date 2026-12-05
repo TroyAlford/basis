@@ -382,7 +382,7 @@ async function ensureRuntime(): Promise<SnapshotRuntime> {
  * The one browser every capture in the run shares.
  * @returns The connected browser.
  */
-export async function getBrowser(): Promise<Browser> {
+export async function withBrowser(): Promise<Browser> {
   return (await ensureRuntime()).browser
 }
 
@@ -471,7 +471,7 @@ export async function withPage<T>(
   fn: (page: Page) => Promise<T>,
   options: PageOptions = {},
 ): Promise<T> {
-  const browser = await getBrowser()
+  const browser = await withBrowser()
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
     ...(options.viewport ? { viewport: options.viewport } : {}),

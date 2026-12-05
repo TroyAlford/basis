@@ -51,6 +51,14 @@ describe('noTestTimeout', () => {
     expectsReport('import { expect } from \'bun:test\'\nexpect(true, 1_000)')
   })
 
+  test('allows a custom expect failure message', () => {
+    expectsNoReport('import { expect } from \'bun:test\'\nexpect(true, result.output)')
+  })
+
+  test('reports a third-position expect timeout', () => {
+    expectsReport('import { expect } from \'bun:test\'\nexpect(true, \'message\', 1_000)')
+  })
+
   test('reports a global test timeout', () => {
     expectsReport('test(\'slow\', () => {}, 1_000)')
   })

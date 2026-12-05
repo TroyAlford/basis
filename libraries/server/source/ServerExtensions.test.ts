@@ -42,7 +42,7 @@ describe('sseResponse', () => {
       .toBe('data: {"data":{"ok":true},"event":"snapshot"}\n\n')
 
     controller.abort()
-    await Bun.sleep(0)
+    await new Promise<void>(resolve => setImmediate(resolve))
     expect(closed).toEqual(['stream-closed'])
     await reader?.cancel()
   })

@@ -1,7 +1,7 @@
 /**
  * Bans direct navigation in browser-backed consumer tests.
  *
- * `useApplication` returns the shared application handle. Browser journeys
+ * `withServer` returns the shared application handle. Browser journeys
  * navigate through `app.visit(path, fn)`; there is no second navigation API.
  */
 
@@ -157,7 +157,7 @@ export const noDirectApplicationNavigation: Rule.RuleModule = {
     messages: {
       noDirectApplicationNavigation: [
         'Direct application navigation through `{{method}}()` is not allowed.',
-        ' Use `useApplication` from `basis/testing` and navigate with `app.visit(path, fn)` instead.',
+        ' Use `withServer` from `basis/testing` and navigate with `app.visit(path, fn)` instead.',
       ].join(''),
     },
     schema: [],

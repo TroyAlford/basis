@@ -3,7 +3,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { withServer } from './server'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -309,7 +309,7 @@ function digest(body: Uint8Array): string {
  */
 async function observe(root: string, entry: string, phase: string, expectedValue = 1, expectedLabel = 'Native vendor', expectedDefault = 'default-live', expectedNamed = 'named-live'): Promise<AssetSnapshot> {
   const started = performance.now()
-  const app = await useApplication({
+  const app = await withServer({
     cwd: root,
     entry,
     env: { NATIVE_PHASE: phase },
@@ -354,7 +354,6 @@ async function observe(root: string, entry: string, phase: string, expectedValue
       expect(await page.textContent('[data-testid="vendor-marker"]')).toBe('vendor-stable-marker')
       firstInteractionMs = performance.now() - started
       await page.click('[data-testid="bump"]')
-      await Bun.sleep(500)
       process.stdout.write(`[native-vendor] post-click ${JSON.stringify({
         errors,
         h1: await page.textContent('h1'),
@@ -412,7 +411,7 @@ test('Experiment A: native Bun HTML production identity', async () => {
   expect(hashes(appChanged, 'app')).not.toEqual(hashes(first, 'app'))
   expect(hashes(dependencyChanged, 'app')).not.toEqual(hashes(appChanged, 'app'))
   process.stdout.write(`[native-vendor] A first=${JSON.stringify(first.chunks)} app=${JSON.stringify(appChanged.chunks)} dependency=${JSON.stringify(dependencyChanged.chunks)}\n`)
-}, 120_000)
+})
 
 test('Experiment B: native Bun startup splitting identity', async () => {
   const root = await fixture()
@@ -440,7 +439,7 @@ test('Experiment B: native Bun startup splitting identity', async () => {
   expect(vendorAfterDependency).not.toEqual(vendorAfterApp)
   expect(hashes(appChanged, 'app')).not.toEqual(hashes(first, 'app'))
   process.stdout.write(`[native-vendor] B first=${JSON.stringify(first.chunks)} app=${JSON.stringify(appChanged.chunks)} dependency=${JSON.stringify(dependencyChanged.chunks)}\n`)
-}, 120_000)
+})
 
 test('Experiment C: explicit vendor entrypoint built with the application', async () => {
   const root = await fixture()
@@ -479,10 +478,10 @@ test('Experiment C: explicit vendor entrypoint built with the application', asyn
   expect(vendorAfterApp).toEqual(vendorFirst)
   expect(vendorAfterDependency).not.toEqual(vendorAfterApp)
   expect(hashes(appChanged, 'app')).not.toEqual(hashes(first, 'app'))
-}, 120_000)
+})
 
 test('Current Basis vendor baseline (existing managed fixture)', async () => {
-  const app = await useApplication({
+  const app = await withServer({
     cwd: repoRoot,
     entry: './testing/server/serve.ts',
     timeoutMs: 20_000,
@@ -503,4 +502,4 @@ test('Current Basis vendor baseline (existing managed fixture)', async () => {
   } finally {
     await app.stop()
   }
-}, 45_000)
+})

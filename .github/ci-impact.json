@@ -39,9 +39,7 @@
         "packages/**/*.test.ts",
         ".github/**/*.test.ts"
       ],
-      "testExcludeGlobs": [
-        "libraries/testing/application.lifecycle.test.ts"
-      ],
+      "testExcludeGlobs": [],
       "sourceGlobs": [
         "libraries/**/*.ts",
         "libraries/**/*.tsx",
@@ -119,11 +117,7 @@
         "libraries/server/source/Readiness.e2e.ts",
         "libraries/server/source/PostgresOperations.e2e.ts",
         "libraries/server/source/Release.e2e.ts",
-        "libraries/server/source/ReleaseRecovery.e2e.ts",
-        "libraries/server/source/DatabaseFixture.lifecycle.e2e.ts",
-        "libraries/testing/runtime.lifecycle.e2e.ts",
-        "libraries/testing/application.lifecycle.test.ts",
-        "libraries/testing/application.hmr.e2e.ts"
+        "libraries/server/source/ReleaseRecovery.e2e.ts"
       ],
       "sourceGlobs": [
         "libraries/react/**/*.ts",
@@ -159,7 +153,6 @@
     },
     "lifecycle": {
       "testGlobs": [
-        "libraries/server/source/DatabaseFixture.lifecycle.e2e.ts",
         "libraries/server/source/ReleaseRecovery.e2e.ts"
       ],
       "sourceGlobs": [
@@ -189,9 +182,7 @@
         "libraries/server/source/Authorization.e2e.ts",
         "libraries/server/source/Readiness.e2e.ts",
         "libraries/server/source/PostgresOperations.e2e.ts",
-        "libraries/server/source/Release.e2e.ts",
-        "libraries/testing/application.lifecycle.test.ts",
-        "libraries/testing/application.hmr.e2e.ts"
+        "libraries/server/source/Release.e2e.ts"
       ],
       "sourceGlobs": [
         "libraries/server/**/*.ts",

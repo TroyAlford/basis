@@ -284,7 +284,7 @@ describe('Dialog keyboard', () => {
     void result.then(() => { resolveCount += 1 })
 
     await Simulate.pressKey(dialog, Keyboard.Escape)
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(await result).toBe(false)
     expect(resolveCount).toBe(1)
@@ -345,7 +345,7 @@ describe('Dialog keyboard', () => {
     void result.then(() => { settled = true })
 
     await Simulate.pressKey(slugInput, Keyboard.Enter)
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(settled).toBe(false)
     expect(dialog.open).toBe(true)
@@ -370,7 +370,7 @@ describe('Dialog keyboard', () => {
     void result.then(() => { settled = true })
 
     await Simulate.pressKey(input, Keyboard.Enter)
-    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     expect(settled).toBe(false)
     expect(dialog.open).toBe(true)

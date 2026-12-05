@@ -4,7 +4,7 @@
  * Renders one mounted component per path (`/await`, `/mermaid`, `/overlay`,
  * `/table`, `/table-tooltip`, `/tooltip`) through Bun's native HTML bundler, so
  * state that only exists after mount is capturable. `HOST`/`PORT` are injected
- * by `startApplication`; `/api/health` is the readiness probe and `/*` falls
+ * by `startServer`; `/api/health` is the readiness probe and `/*` falls
  * back to the bundle for client routes.
  */
 import index from './index.html'

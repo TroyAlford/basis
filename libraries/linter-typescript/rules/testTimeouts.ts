@@ -89,6 +89,29 @@ const numericValue = (node: ESTree.Node): number | null => {
   return null
 }
 
+// Resolve a numeric literal through a local constant initializer.
+const numericConstant = (
+  context: Rule.RuleContext,
+  node: ESTree.Node,
+  seen: Set<unknown>,
+): number | null => {
+  const direct = numericValue(node)
+  if (direct !== null) return direct
+  const expression = unwrapExpression(node) as ESTree.Node | null
+  if (expression?.type !== 'Identifier') return null
+  const variable = context.sourceCode.getScope(expression).set.get(expression.name)
+  if (variable === undefined || seen.has(variable)) return null
+  seen.add(variable)
+  for (const definition of variable.defs) {
+    if (definition.type !== 'Variable') continue
+    const initializer = (definition.node as ESTree.VariableDeclarator).init
+    if (initializer === null || initializer === undefined) continue
+    const value = numericConstant(context, initializer, seen)
+    if (value !== null) return value
+  }
+  return null
+}
+
 // Read the static name of an object property key.
 const propertyName = (key: ESTree.Property['key']): string | null => {
   if (key.type === 'Identifier') return key.name
@@ -121,6 +144,29 @@ const optionTimeout = (node: ESTree.Node | undefined): TestTimeout | null => {
   return timeout(node)
 }
 
+/*
+ * `expect` overloads put the timeout last: with two arguments it is the second,
+ * with three it is the third. A two-argument string or member expression is a
+ * custom failure message; a three-argument timeout position is always strict.
+ */
+const expectTimeout = (
+  context: Rule.RuleContext,
+  args: readonly ESTree.Node[],
+): TestTimeout | null => {
+  const strict = args.length >= 3
+  const node = strict ? args[2] : args[1]
+  if (node === undefined) return null
+  const expression = unwrapExpression(node) as ESTree.Node | null
+  if (expression === null) return null
+  const value = numericConstant(context, expression, new Set())
+  if (value !== null) return { node: expression, value }
+  if (strict) return { node: expression, value: null }
+  if (expression.type === 'Identifier' && /timeout/i.test(expression.name)) {
+    return { node: expression, value: null }
+  }
+  return null
+}
+
 /**
  * Collect the timeout arguments declared by a Bun test call.
  * @param context - The rule context.
@@ -132,7 +178,11 @@ export const testTimeouts = (
   node: ESTree.CallExpression,
 ): TestTimeout[] => {
   const api = calleeApi(context, node.callee)
-  if (api === 'expect' || api === 'hook') {
+  if (api === 'expect') {
+    const entry = expectTimeout(context, node.arguments)
+    return entry === null ? [] : [entry]
+  }
+  if (api === 'hook') {
     return [timeout(node.arguments[1])].filter((entry): entry is TestTimeout => entry !== null)
   }
   if (api === 'setDefaultTimeout') {

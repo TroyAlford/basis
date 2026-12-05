@@ -1,10 +1,10 @@
 /**
  * Bans test-owned application servers.
  *
- * Basis owns the application fixture: it starts the server, waits for
+ * Basis owns the server fixture: it starts the server, waits for
  * readiness, exposes it to the browser, and tears it down after the run. A
  * bounded runner such as `runAsync` does not change that; it is a command
- * runner, not an application fixture.
+ * runner, not an server fixture.
  */
 
 import type { Rule } from 'eslint'
@@ -17,7 +17,7 @@ const SERVER_MODULES: readonly string[] = ['http', 'http2', 'https', 'net', 'tls
 
 const SERVER_EXPORTS: ReadonlySet<string> = new Set(['createSecureServer', 'createServer'])
 
-// Application test lanes own the shared Basis application fixture.
+// Application test lanes own the shared Basis server fixture.
 const APPLICATION_LANE = /\.(?:e2e|screenshot|spec)\.[cm]?[jt]sx?$/i
 
 // Basis's first-party server and managed-database constructors.
@@ -167,7 +167,7 @@ export const noCustomTestServer: Rule.RuleModule = {
       ].join(''),
       noCustomTestServer: [
         'Tests must not start or own an application server.',
-        ' Use `useApplication` from `basis/testing` and drive the app through `visit()` instead.',
+        ' Use `withServer` from `basis/testing` and drive the app through `visit()` instead.',
       ].join(''),
     },
     schema: [],

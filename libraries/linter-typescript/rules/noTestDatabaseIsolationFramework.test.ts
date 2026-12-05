@@ -61,8 +61,8 @@ describe('noTestDatabaseIsolationFramework', () => {
 
   test('allows the internal Basis database fixture', () => {
     expect(lint([
-      'import { useDatabaseFixture, withDatabase } from \'../testing/DatabaseFixture\'',
-      'await useDatabaseFixture(\'test\')',
+      'import { withDatabase } from \'../testing/DatabaseFixture\'',
+      'await withDatabase(\'test\', null, () => undefined)',
       'await withDatabase(\'test\', null, () => undefined, { owner: true })',
     ].join('\n'))).toHaveLength(0)
   })

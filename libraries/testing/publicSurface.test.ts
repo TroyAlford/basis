@@ -5,7 +5,7 @@ describe('basis/testing public database surface', () => {
   test('exports one consumer database fixture', () => {
     expect(typeof testing.withDatabase).toBe('function')
     for (const name of [
-      'useDatabaseFixture',
+      'databaseFixture',
       'withCommittedDatabase',
       'withDurableDatabase',
     ]) {

@@ -1,10 +1,8 @@
 import { withDatabase } from 'basis/testing'
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
 import { queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
-
-setDefaultTimeout(60_000)
 
 const person = '00000000-0000-4000-8000-000000000d01'
 const profile = '00000000-0000-4000-8000-000000000d02'

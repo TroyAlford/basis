@@ -51,7 +51,7 @@ const RULE_ALLOWANCES = {
     'libraries/server/source/RequestContext.e2e.ts',
     'libraries/server/source/Release.e2e.ts',
     'libraries/server/source/ReleaseRecovery.e2e.ts',
-    'libraries/testing/application.ts',
+    'libraries/testing/server.ts',
     'testing/components/serve.ts',
     'testing/docs/serve.ts',
   ],
@@ -60,13 +60,13 @@ const RULE_ALLOWANCES = {
     'libraries/testing/tempDirectory.ts',
   ],
   '@basis/no-direct-application-navigation': [
-    'libraries/testing/application.ts',
+    'libraries/testing/server.ts',
   ],
   '@basis/no-direct-process-spawn': [
     'consumer/test/react-runtime.ts',
     'libraries/server/source/DatabaseFixture.lifecycle.e2e.ts',
     'libraries/testing/application.lifecycle.test.ts',
-    'libraries/testing/application.ts',
+    'libraries/testing/server.ts',
     'libraries/utilities/functions/run.ts',
   ],
   '@basis/no-direct-testing-internals': [

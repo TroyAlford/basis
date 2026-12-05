@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noCustomDatabaseFixture')
-  expect(messages[0]?.message).toContain('useDatabaseFixture')
+  expect(messages[0]?.message).toContain('withDatabase')
 }
 
 describe('noCustomDatabaseFixture', () => {
@@ -53,8 +53,8 @@ describe('noCustomDatabaseFixture', () => {
 
   test('allows the Basis database fixture', () => {
     expect(lint([
-      'import { useDatabaseFixture } from \'basis/testing\'',
-      'await useDatabaseFixture(\'test\')',
+      'import { withDatabase } from \'basis/testing\'',
+      'await withDatabase(\'test\', async () => undefined)',
     ].join('\n'))).toHaveLength(0)
   })
 

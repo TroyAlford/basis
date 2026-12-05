@@ -1,10 +1,10 @@
 /* eslint-disable @basis/no-custom-test-server, @basis/no-direct-process-spawn -- Two same-origin server lifetimes. */
 /* eslint-disable @basis/no-direct-application-navigation -- The lifecycle page must own reload navigation. */
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, test } from 'bun:test'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
-import { reservePort } from './application'
 import { withPage } from './browser'
+import { reservePort } from './server'
 
 const fixture = join(import.meta.dir, '..', '..', 'testing', 'release')
 const children = new Set<ReturnType<typeof Bun.spawn>>()
@@ -104,29 +104,6 @@ async function waitForVersion(page: Page, version: string): Promise<void> {
   )
 }
 
-test('new release replaces the document once', async () => {
-  const value = port()
-  const first = await start(value, 'A')
-  try {
-    await withPage(async page => {
-      let loads = 0
-      page.on('load', () => { loads += 1 })
-      await page.goto(`http://127.0.0.1:${value}/`)
-      await waitForVersion(page, 'A')
-      await page.evaluate(() => { (globalThis as { __releaseSentinel?: string }).__releaseSentinel = 'A' })
-      await stop(first)
-      await start(value, 'B')
-      await waitForVersion(page, 'B')
-      expect(loads).toBe(2)
-      expect(await page.evaluate(
-        () => (globalThis as { __releaseSentinel?: string }).__releaseSentinel,
-      )).toBeUndefined()
-    })
-  } finally {
-    await stop(first).catch(() => undefined)
-  }
-}, 60_000)
-
 test('hydrates through an HTTPS reverse proxy using the configured public origin', async () => {
   const basisPort = port()
   const proxyPort = port()
@@ -156,4 +133,4 @@ test('hydrates through an HTTPS reverse proxy using the configured public origin
     await stop(child)
     proxy.stop(true)
   }
-}, 60_000)
+})

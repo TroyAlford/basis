@@ -2,9 +2,9 @@
  * Shared process-execution classification for compliance rules.
  *
  * The direct-spawn rule bans everything except the Basis runner. The
- * application-fixture rule still has to recognize the allowed runner, because
+ * server-fixture rule still has to recognize the allowed runner, because
  * `runAsync` is a bounded command runner and is not a substitute for
- * `useApplication`.
+ * `withServer`.
  */
 
 import type { ResolvedReference } from './imports'
