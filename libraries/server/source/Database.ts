@@ -76,6 +76,8 @@ export interface ManagedDatabaseOptions extends DatabaseOptions {
   authorization?: boolean,
   /** Canonical entity definitions owned by the application Graph. */
   entities?: EntityDefinitions,
+  /** Already prepared managed service, supplied by the testing preload. */
+  service?: ManagedPostgresService,
 }
 
 /** Options for a root entity query. */
@@ -891,11 +893,17 @@ class ManagedDatabase implements Database {
    * @param entities - Canonical definitions used for entity queries.
    * @param authorization - Whether to provision and use a restricted app role.
    * @param image - Managed PostgreSQL image.
+   * @param service - Already prepared managed service, supplied by the testing preload.
    */
-  constructor(entities?: EntityDefinitions, authorization = false, image?: string) {
+  constructor(
+    entities?: EntityDefinitions,
+    authorization = false,
+    image?: string,
+    service?: ManagedPostgresService,
+  ) {
     this.#authorization = authorization
     this.#entities = entities
-    this.#service = new ManagedPostgresService({ image })
+    this.#service = service ?? new ManagedPostgresService({ image })
   }
 
   /**
@@ -1101,5 +1109,10 @@ class ManagedDatabase implements Database {
  * @returns The managed database capability.
  */
 export function createDatabase(options: ManagedDatabaseOptions = {}): Database {
-  return new ManagedDatabase(options.entities, options.authorization ?? false, options.image)
+  return new ManagedDatabase(
+    options.entities,
+    options.authorization ?? false,
+    options.image,
+    options.service,
+  )
 }

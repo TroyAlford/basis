@@ -27,6 +27,13 @@ describe('managed database identity', () => {
     }
   })
 
+  test('uses an explicit installation root when supplied', () => {
+    const first = new ManagedPostgresService({ installation: '/fake/first' })
+    const second = new ManagedPostgresService({ installation: '/fake/second' })
+    expect(first.installation).toBe('/fake/first')
+    expect(first.containerName).not.toBe(second.containerName)
+  })
+
   test('builds an encoded role URL from the published port', () => {
     const service = new ManagedPostgresService()
     expect(service.databaseUrl('basis_app', 'p@ss', 5432))
