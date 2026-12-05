@@ -43,10 +43,7 @@ const RULE_ALLOWANCES = {
   '@basis/no-custom-test-server': [
     'consumer/test/react-runtime.ts',
     'libraries/server/source/Authorization.e2e.ts',
-    'libraries/server/source/PostgresOperations.e2e.ts',
-    'libraries/server/source/Readiness.e2e.ts',
     'libraries/server/source/RequestContext.e2e.ts',
-    'libraries/server/source/Release.e2e.ts',
     'libraries/testing/server.ts',
     'testing/components/serve.ts',
     'testing/docs/serve.ts',
@@ -69,7 +66,6 @@ const RULE_ALLOWANCES = {
   ],
   '@basis/no-test-database-isolation-framework': [
     'libraries/server/source/Migration.e2e.ts',
-    'libraries/server/source/Release.e2e.ts',
     'libraries/server/testing/DatabaseFixture.ts',
   ],
 }

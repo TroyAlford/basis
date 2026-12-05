@@ -112,10 +112,7 @@
         "libraries/server/source/QueryParity.e2e.ts",
         "libraries/server/source/QueryPlanning.e2e.ts",
         "libraries/server/source/Schema.e2e.ts",
-        "libraries/server/source/Authorization.e2e.ts",
-        "libraries/server/source/Readiness.e2e.ts",
-        "libraries/server/source/PostgresOperations.e2e.ts",
-        "libraries/server/source/Release.e2e.ts"
+        "libraries/server/source/Authorization.e2e.ts"
       ],
       "sourceGlobs": [
         "libraries/react/**/*.ts",
@@ -175,10 +172,7 @@
     },
     "recovery": {
       "testGlobs": [
-        "libraries/server/source/Authorization.e2e.ts",
-        "libraries/server/source/Readiness.e2e.ts",
-        "libraries/server/source/PostgresOperations.e2e.ts",
-        "libraries/server/source/Release.e2e.ts"
+        "libraries/server/source/Authorization.e2e.ts"
       ],
       "sourceGlobs": [
         "libraries/server/**/*.ts",

@@ -44,8 +44,6 @@ describe('Basis change-impact policy', () => {
   test('destructive recovery files select the recovery lane', () => {
     for (const path of [
       'libraries/server/source/Authorization.e2e.ts',
-      'libraries/server/source/PostgresOperations.e2e.ts',
-      'libraries/server/source/Release.e2e.ts',
     ]) {
       const result = decision(path)
       expect(result.suites.recovery.needed).toBe(true)
