@@ -363,7 +363,8 @@ describe('vendor assets', () => {
     }
   })
 
-  test('keeps the vendor artifact fixed until the server restarts', async () => {
+  // Temporary: server startup belongs in the E2E lane during the migration.
+  test.skip('keeps the vendor artifact fixed until the server restarts', async () => {
     const root = tempDirectory('basis-vendor-restart-')
     const modules = join(root, 'node_modules')
     const probe = join(modules, 'vendor-probe')

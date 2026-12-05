@@ -209,7 +209,13 @@ async function attachContainer(name: string, state: string): Promise<{ endpoint:
       throw dockerUnavailableError(started.stderr.trim() || `docker start exited with ${started.code}`)
     }
   }
-  const endpoint = await endpointFor(name)
+  let endpoint: string
+  try {
+    endpoint = await endpointFor(name)
+  } catch (error) {
+    docker(['rm', '-f', name])
+    throw error
+  }
   record(`container-attach ${name}`)
   return { endpoint, id: name }
 }
@@ -266,7 +272,13 @@ async function startContainer(): Promise<{ endpoint: string, id: string }> {
 
   const id = run.stdout.trim() || name
   record(`container-start ${id}`)
-  const endpoint = await endpointFor(id)
+  let endpoint: string
+  try {
+    endpoint = await endpointFor(id)
+  } catch (error) {
+    docker(['rm', '-f', id])
+    throw error
+  }
   return { endpoint, id }
 }
 /** The process-wide snapshot runtime, created on first capture. */
@@ -333,9 +345,9 @@ function record(event: string): void {
 async function startRuntime(): Promise<SnapshotRuntime> {
   const { endpoint, id } = await startContainer()
 
-  const { chromium } = await import('playwright')
   let browser: Browser
   try {
+    const { chromium } = await import('playwright')
     browser = await chromium.connect(endpoint, {
       exposeNetwork: '<loopback>',
       timeout: CONNECT_TIMEOUT_MS,
@@ -419,10 +431,33 @@ export async function closeRuntime(): Promise<void> {
   const runtime = await pending.catch(() => null)
   if (!runtime) return
 
-  await runtime.captureContext?.close().catch(() => undefined)
-  await runtime.browser.close().catch(() => undefined)
-  docker(['rm', '-f', runtime.containerId])
+  const errors: Error[] = []
+  const attempt = async (label: string, operation: () => Promise<void>): Promise<void> => {
+    try {
+      await operation()
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      errors.push(new Error(`Basis: ${label} failed during browser cleanup: ${detail}`, { cause: error }))
+    }
+  }
+
+  await attempt('context closure', async () => {
+    await runtime.captureContext?.close()
+  })
+  await attempt('browser closure', async () => {
+    await runtime.browser.close()
+  })
+  await attempt('container removal', async () => {
+    const result = docker(['rm', '-f', runtime.containerId])
+    if (result.code !== 0) {
+      throw new Error(result.stderr.trim() || `docker rm exited with ${result.code}`)
+    }
+  })
   record('teardown')
+
+  if (errors.length > 0) {
+    throw new AggregateError(errors, `Basis: ${errors.length} browser cleanup operation(s) failed`)
+  }
 }
 
 /** The deterministic context options shared by capture and visits. */

@@ -9,7 +9,7 @@ import { plugins } from './plugins'
  * Application source only receives the architecture and process rules.
  */
 const TEST_FILES = [
-  '**/*.{e2e,screenshot,spec,test}.{js,jsx,ts,tsx}',
+  '**/*.{e2e,screenshot,test}.{js,jsx,ts,tsx}',
   '**/{__fixtures__,__tests__,fixtures,test,tests,testing}/**/*.{js,jsx,ts,tsx}',
 ]
 
@@ -55,7 +55,7 @@ export const createComplianceConfig = (): Linter.Config[] => ([
     },
   },
   {
-    files: ['**/*.{e2e,screenshot,spec,test}.{js,jsx,ts,tsx}'],
+    files: ['**/*.{e2e,screenshot,test}.{js,jsx,ts,tsx}'],
     plugins: {
       ...plugins,
     },

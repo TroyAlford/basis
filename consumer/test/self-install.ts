@@ -101,7 +101,7 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
     )
 
     copyFileSync(join(import.meta.dir, 'fixtures', 'consumer-fixture.ts'), join(app, 'fixture.test.ts'))
-    run(['bun', 'test', 'fixture.test.ts', '--timeout', '120000'], app)
+    run(['bun', 'run', 'test:unit'], app)
 
     // True clean reinstall: drop node_modules and the lockfile, install again.
     rmSync(join(app, 'node_modules'), { force: true, recursive: true })

@@ -10,6 +10,7 @@ import { bunLintUnsupportedReason, runBunLint } from './lint'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
 import { ensureTestPreloadConfig } from './serve-static'
+import { ensureTestScripts } from './test-scripts'
 
 /**
  * The subset of the Basis manifest the CLI inspects.
@@ -169,6 +170,13 @@ const runCompliance = async (): Promise<number> => {
       const existing = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
       if (ensureTestPreloadConfig(existing).changed) {
         logger.error('[basis] bunfig.toml is missing the mandatory test preload; run bun install.')
+        return 1
+      }
+
+      const manifestPath = join(root, 'package.json')
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+      if (ensureTestScripts(manifest).changed) {
+        logger.error('[basis] package.json is missing the canonical test scripts; run bun install.')
         return 1
       }
     } catch (error) {

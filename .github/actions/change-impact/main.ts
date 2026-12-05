@@ -436,7 +436,7 @@ function expandGlobs(cwd: string, globs: string[]): string[] {
  * @returns True for a supported test filename.
  */
 function isTestFile(path: string): boolean {
-  return /(^|\/)[^/]+\.(test|spec|screenshot|e2e)\.[^/]+$/.test(path)
+  return /(^|\/)[^/]+\.(test|screenshot|e2e)\.[^/]+$/.test(path)
 }
 
 /**

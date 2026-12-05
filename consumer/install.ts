@@ -6,6 +6,7 @@ import { requireHostDependencies } from './host-dependencies'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
 import { ensureServeStaticConfig, ensureTestPreloadConfig } from './serve-static'
+import { ensureTestScripts } from './test-scripts'
 
 /**
  * Register Basis's development-server plugin in the consuming app's
@@ -31,8 +32,9 @@ const configureDevelopmentHMR = (rootDir: string, basisDir: string): void => {
 }
 
 /**
- * Register the mandatory Basis test preload in a consuming app. The Basis
- * monorepo configures its own `bunfig.toml` directly, so this is a no-op there.
+ * Register the mandatory Basis test preload and canonical test scripts in a
+ * consuming app. The Basis monorepo configures its own test lifecycle directly,
+ * so this is a no-op there.
  * @param rootDir - The consuming project root.
  * @param basisDir - The installed Basis package root.
  */
@@ -42,10 +44,18 @@ const configureTestEnvironment = (rootDir: string, basisDir: string): void => {
   const bunfig = join(rootDir, 'bunfig.toml')
   const existing = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
   const preload = ensureTestPreloadConfig(existing)
-  if (!preload.changed) return
+  if (preload.changed) {
+    writeFileSync(bunfig, preload.text)
+    process.stdout.write('[basis] registered the mandatory test preload in bunfig.toml\n')
+  }
 
-  writeFileSync(bunfig, preload.text)
-  process.stdout.write('[basis] registered the mandatory test preload in bunfig.toml\n')
+  const manifestPath = join(rootDir, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+  const scripts = ensureTestScripts(manifest)
+  if (scripts.changed) {
+    writeFileSync(manifestPath, `${JSON.stringify(scripts.manifest, null, 2)}\n`)
+    process.stdout.write('[basis] installed the canonical test scripts in package.json\n')
+  }
 }
 
 /**

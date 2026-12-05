@@ -28,7 +28,6 @@ The consumer scripts follow the same shape:
 ```json
 {
   "scripts": {
-    "test": "bun run test:unit",
     "test:unit": "BASIS_TEST_LANE=unit bun test --parallel <all *.test.* files>",
     "test:screenshots": "BASIS_TEST_LANE=screenshots bun test <screenshot files>",
     "test:e2e": "BASIS_TEST_LANE=e2e bun test <e2e files>",
@@ -37,7 +36,7 @@ The consumer scripts follow the same shape:
 }
 ```
 
-The command, not the process arguments, selects the lane. Shell-expanded `*` globs work when a lane lives in a flat directory; for a nested tree, pass the files explicitly (Basis's own lane scripts collect them with `find`). Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. The mandatory `[test] preload = ["basis/testing/bun"]` supplies the shared browser lifecycle and pruning; the install hook adds it to an existing `[test]` section and fails on a conflicting preload. Basis CI runs unit and screenshots in one job, browser e2e in another, and the temporary database and lifecycle subsets in their own commands. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
+The command, not the process arguments, selects the lane. The install hook writes these four scripts; each lane runs `find` from the project root by suffix, excluding `node_modules`, `.git`, and `.basis`, so nested and root-level files are included and paths with spaces are preserved. Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. The mandatory `[test] preload = ["basis/testing/bun"]` supplies the shared browser lifecycle and pruning; the install hook inserts it into an existing `[test]` section and fails on a conflicting preload. Basis CI runs unit and screenshots in one job, browser e2e in another, and the temporary database and lifecycle subsets in their own commands. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
 
 Visual snapshots assert appearance; mounted component tests assert behavior; end-to-end journeys validate actual browser and integration boundaries.
 

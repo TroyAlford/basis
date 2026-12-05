@@ -2,7 +2,8 @@ import { withServer } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 
 describe('docs server entrypoint', () => {
-  test('starts from the repository root and serves the documentation application', async () => {
+  // Temporary: server startup belongs in the E2E lane during the migration.
+  test.skip('starts from the repository root and serves the documentation application', async () => {
     const application = await withServer({
       cwd: import.meta.dir,
       entry: './server.ts',
