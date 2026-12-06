@@ -223,25 +223,25 @@ Visual runs start and remove one run-scoped container. Set `BASIS_SNAPSHOT_ACTIV
 
 ## Temp directories
 
-The testing preload points `TMPDIR` / `TMP` / `TEMP` at `./.basis/tmp`, so `os.tmpdir()` — and therefore `mkdtemp`, any dependency, or any spawned child that uses it — writes inside the project. Nothing lands in the host's `/tmp`, and one checkout's temp tree is physically separate from another's.
+The testing preload keeps `./.basis/tmp` as a stable project-local parent, then allocates one unique private root for each native preload/worker process, for example `./.basis/tmp/run-1234-a1b2c3`. `TMPDIR` / `TMP` / `TEMP` point at that private root, so `os.tmpdir()` — and therefore `mkdtemp`, any dependency, or any spawned child that uses it — writes inside this process's root. Nothing lands in the host's `/tmp`, and parallel workers never share disposable paths.
 
-A fixture asks for a named directory with `tempDirectory(prefix)` from `basis/testing`. The name is deterministic, normally the test's own name:
+A fixture asks for a named directory with `tempDirectory(prefix)` from `basis/testing`. Names are deterministic inside the process's private root, normally the test's own name:
 
 ```ts
 import { tempDirectory } from 'basis/testing'
 
-const directory = tempDirectory('my-test') // ./.basis/tmp/my-test
+const directory = tempDirectory('my-test') // ./.basis/tmp/run-<pid>-<random>/my-test
 ```
 
-Reusing a name clears the previous contents, including any managed PostgreSQL container installed there. A second use of the same name in one process gets a numeric suffix (`my-test-2`) so independent fixtures never share a directory. Plain `mkdtemp(os.tmpdir())` is captured under the same root.
+A second use of the same name in one process gets a numeric suffix (`my-test-2`). The stable parent and sibling process roots are never modified.
 
-The run removes `./.basis/tmp` when it ends — success, failure, thrown error, or `SIGINT` / `SIGTERM`. Sibling test processes share the tree, so it is removed only by the last live owner; `.basis/tmp/.owners/<pid>` records each owner and a marker from a dead process is discarded. A `SIGKILL`ed run therefore leaves its tree behind, but the next run in the same checkout reuses the deterministic paths and, as the last owner, removes the tree and its containers. Another checkout is never in scope.
+The run removes only this process's private root when it ends — success, failure, thrown error, or `SIGINT` / `SIGTERM` — after its child operations have settled. Container and volume cleanup is scoped to that exact root. The stable project parent remains, and an abandoned root is reclaimed only when its owning process is demonstrably gone; active sibling roots are never swept. Another checkout is never in scope.
 
 ## Managed PostgreSQL in tests
 
-Every Basis-managed PostgreSQL container and its named volume is labeled with the installation root that owns it (`basis.install`). Because that root now lives under `./.basis/tmp/<test>`, every container belongs to exactly one checkout and one test name.
+Every Basis-managed PostgreSQL container and its named volume is labeled with the installation root that owns it (`basis.install`). That root lives under this process's private temp root, so every container belongs to exactly one process and one test fixture.
 
-Removing `./.basis/tmp` also removes every managed container and named volume installed below it, including named volumes (`docker rm -v` only removes anonymous ones). Teardown and the per-name reset in `tempDirectory` both use that same scoped sweep, so a reaped installation is always one the current checkout owned.
+Teardown and abandoned-root reclamation use the same scoped `reapInstallRoots` sweep. A reaped installation is always one whose owning process and resource lifetime are over.
 
 ## Updating snapshots
 

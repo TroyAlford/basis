@@ -1,5 +1,4 @@
 import { DatabaseRelease, ManagedPostgresOperations } from 'basis/server'
-import type { ApplicationModel } from '../libraries/server/source/ApplicationModel'
 import { loadApplicationModel } from '../libraries/server/source/ApplicationModel'
 
 /** Database operator command names. */
@@ -11,9 +10,6 @@ enum DatabaseCommand {
   Rollback = 'rollback',
   Upgrade = 'upgrade',
 }
-
-/** One resolved application database context. */
-type DatabaseContext = ApplicationModel
 
 /**
  * Print the database command usage.
@@ -40,14 +36,6 @@ function imageOption(args: readonly string[]): string | undefined {
     throw new Error('--image requires a value')
   }
   return image
-}
-
-/**
- * Resolve the application Graph and current reviewed migration from the working directory.
- * @returns The database context.
- */
-async function loadContext(): Promise<DatabaseContext> {
-  return await loadApplicationModel(process.cwd())
 }
 
 /**
@@ -81,7 +69,7 @@ export async function runDatabase(args: readonly string[]): Promise<number> {
       throw new Error(`db ${command} does not accept arguments`)
     }
 
-    const context = await loadContext()
+    const context = await loadApplicationModel(process.cwd())
     const release = new DatabaseRelease({
       graph: context.graph,
       migrations: context.migrations,

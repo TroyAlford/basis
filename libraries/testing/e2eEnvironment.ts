@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadApplicationModel } from '../server/source/ApplicationModel'
@@ -51,7 +50,7 @@ function assertNotDisposed(): void {
  * @returns The prepared environment.
  */
 async function prepare(): Promise<E2EEnvironment> {
-  const installation = tempDirectory(`e2e-${process.pid}-${randomUUID()}`)
+  const installation = tempDirectory('e2e')
   const current: E2EState = {
     database: null,
     installation,
@@ -145,12 +144,7 @@ async function prepare(): Promise<E2EEnvironment> {
 export async function prepareE2E(): Promise<E2EEnvironment> {
   if (environment !== null) return environment
   if (disposed) throw new Error('Basis: E2E environment was already disposed')
-  if (preparing === null) {
-    preparing = prepare()
-    void preparing.catch(() => {
-      preparing = null
-    })
-  }
+  if (preparing === null) preparing = prepare()
   return await preparing
 }
 
