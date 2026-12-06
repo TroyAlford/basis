@@ -76,9 +76,11 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
 
     const basisBinEarly = join(app, 'node_modules', '.bin', 'basis')
     assertDoctorOk(app, env)
-    const unitOutput = run(['bun', 'basis', 'test', 'unit'], app, env)
+    const unitResult = runAllowFailure(['bun', 'basis', 'test', 'unit'], app, env)
+    assert(unitResult.exitCode === 0, 'canonical command executes the unit lane')
     assert(
-      unitOutput.includes('basis test unit executes ordinary tests in a spaced directory'),
+      `${unitResult.stdout}\n${unitResult.stderr}`
+        .includes('basis test unit executes ordinary tests in a spaced directory'),
       'canonical command executes a nested test path containing a space',
     )
     run(['bun', 'basis', 'compliance'], app, env)
