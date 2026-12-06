@@ -1,6 +1,7 @@
 {
   "migrations": [
-    "0001-initial.json"
+    "0001-initial.json",
+    "0002-release.json"
   ],
-  "version": "fixture-e2e-v1"
+  "version": "fixture-e2e-v2"
 }

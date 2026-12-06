@@ -1,8 +1,8 @@
 import { afterAll } from 'bun:test'
 import { closeRuntime, prepareBrowser } from './browser'
-import { prepareE2E } from './e2eEnvironment'
+import { disposeE2E, prepareE2E } from './e2eEnvironment'
 import { preparedLane } from './lane'
-import { cleanupRun } from './lifecycle'
+import { cleanupRun, cleanupStep } from './lifecycle'
 import { stopServers } from './server'
 import { cleanupTempDirectories, isolateTempDirectories } from './tempDirectory'
 import { pruneSnapshots } from './test'
@@ -14,25 +14,6 @@ import { pruneSnapshots } from './test'
  */
 
 const lane = preparedLane()
-
-/**
- * Turn one teardown failure into a reported error without stopping later cleanup.
- * @param label - The cleanup operation that failed.
- * @param operation - The cleanup operation.
- * @param errors - Collected failures.
- */
-async function cleanupStep(
-  label: string,
-  operation: () => void | Promise<void>,
-  errors: Error[],
-): Promise<void> {
-  try {
-    await operation()
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    errors.push(new Error(`Basis: ${label} failed during teardown: ${detail}`, { cause: error }))
-  }
-}
 
 let teardownRun: Promise<void> | null = null
 
@@ -51,6 +32,7 @@ const teardown = (): Promise<void> => {
     await cleanupStep('snapshot pruning', pruneSnapshots, errors)
     await cleanupStep('browser shutdown', closeRuntime, errors)
     await cleanupStep('server shutdown', stopServers, errors)
+    await cleanupStep('E2E environment shutdown', disposeE2E, errors)
     await cleanupStep('registered run cleanup', cleanupRun, errors)
     await cleanupStep('temporary directory cleanup', cleanupTempDirectories, errors)
     if (errors.length > 0) {

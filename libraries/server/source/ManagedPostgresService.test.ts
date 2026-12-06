@@ -32,6 +32,7 @@ describe('managed database identity', () => {
     const second = new ManagedPostgresService({ installation: '/fake/second' })
     expect(first.installation).toBe('/fake/first')
     expect(first.containerName).not.toBe(second.containerName)
+    expect(first.volumeName).not.toBe(second.volumeName)
   })
 
   test('builds an encoded role URL from the published port', () => {

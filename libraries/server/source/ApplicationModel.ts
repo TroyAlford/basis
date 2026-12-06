@@ -2,17 +2,20 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Graph } from './Graph'
+import type { LoadedRelease } from './Release'
 import { loadRelease } from './Release'
 import type { MigrationArtifact } from './Schema'
 
 /** One resolved application database model. */
 export interface ApplicationModel {
-  /** Current reviewed migration artifact. */
+  /** Final reviewed migration artifact, used for readiness and CLI operations. */
   readonly artifact: MigrationArtifact,
   /** Application physical model. */
   readonly graph: Graph,
   /** Checked-in migrations directory. */
   readonly migrations: string,
+  /** Complete ordered reviewed release. */
+  readonly release: LoadedRelease,
 }
 
 /**
@@ -44,5 +47,5 @@ export async function loadApplicationModel(root: string): Promise<ApplicationMod
   const release = await loadRelease(migrations, graph as Graph)
   const artifact = release.migrations.at(-1)
   if (artifact === undefined) throw new Error('No reviewed database migrations exist')
-  return { artifact, graph: graph as Graph, migrations }
+  return { artifact, graph: graph as Graph, migrations, release }
 }

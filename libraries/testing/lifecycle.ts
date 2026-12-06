@@ -62,3 +62,22 @@ export async function cleanupRun(): Promise<void> {
   scope.callbacks.clear()
   await Promise.allSettled(callbacks.map(cleanup => Promise.resolve().then(cleanup)))
 }
+
+/**
+ * Run one cleanup operation and collect its failure without stopping later cleanup.
+ * @param label - Operation label used in the reported failure.
+ * @param operation - Cleanup operation.
+ * @param errors - Collected failures.
+ */
+export async function cleanupStep(
+  label: string,
+  operation: () => void | Promise<void>,
+  errors: Error[],
+): Promise<void> {
+  try {
+    await operation()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    errors.push(new Error(`Basis: ${label} failed during cleanup: ${detail}`, { cause: error }))
+  }
+}

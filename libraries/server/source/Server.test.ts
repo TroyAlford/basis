@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
 import { Builder } from './Builder'
+import { NullDatabase } from './Database'
 import { Graph } from './Graph'
-import { Server } from './Server'
+import type { MigrationArtifact } from './Schema'
+import { bindServerDatabase, Server } from './Server'
 
 /*
  * The happy-dom test preload replaces `globalThis.fetch` with a browser fetch
@@ -510,6 +512,74 @@ describe('Server graph configuration', () => {
     }
 
     expect(server.db.closed).toBe(true)
+  })
+
+  test('does not install process signal handlers for embedded startup', async () => {
+    const sigint = process.listenerCount('SIGINT')
+    const sigterm = process.listenerCount('SIGTERM')
+    const server = new Server()
+      .start({
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+        signals: false,
+      })
+
+    try {
+      expect(process.listenerCount('SIGINT')).toBe(sigint)
+      expect(process.listenerCount('SIGTERM')).toBe(sigterm)
+    } finally {
+      await server.shutdown()
+    }
+  })
+
+  test('rejects a prepared database without a configured Graph', () => {
+    const server = new Server()
+    bindServerDatabase(server, {
+      artifact: {
+        appRole: 'basis_app',
+        checksum: 'fixture',
+        superuser: true,
+        targetHash: 'fixture',
+      } as MigrationArtifact,
+      database: new NullDatabase(),
+      graph: new Graph({ entities: [], schema: 'public' }),
+    })
+
+    expect(() => server.start({
+      hostname: '127.0.0.1',
+      logger: new Logger({ silent: true }),
+      port: 0,
+      signals: false,
+    })).toThrow('requires the application Graph')
+  })
+
+  test('rejects a prepared artifact that disagrees with the configured Graph', () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const server = new Server()
+      .root(fixtureRoot)
+      .main('./Application.tsx')
+      .graph(graph)
+    bindServerDatabase(server, {
+      artifact: {
+        appRole: 'basis_app',
+        checksum: 'fixture',
+        superuser: true,
+        targetHash: 'not-the-graph',
+      } as MigrationArtifact,
+      database: new NullDatabase(),
+      graph,
+    })
+
+    expect(() => server.start({
+      hostname: '127.0.0.1',
+      logger: new Logger({ silent: true }),
+      port: 0,
+      signals: false,
+    })).toThrow('does not match the configured application Graph')
   })
 })
 

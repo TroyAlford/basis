@@ -423,7 +423,7 @@ const main = async (): Promise<void> => {
       process.exit(1)
     }
     const { runTest } = await import('./testing-command')
-    process.exit(await runTest(args, root))
+    process.exit(await runTest(args, root, root === basisDir()))
   }
 
   if (command === Command.Database) {

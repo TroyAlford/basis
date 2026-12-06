@@ -411,6 +411,14 @@ export const fixtureGraph = new Graph({
           [Action.Update]: { where: '$me != null' },
         },
       },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'code', type: 'String', unique: true },
+        ],
+        name: 'MigrationProbe',
+        security: publicActions,
+      },
     ],
     relationships: [
       {

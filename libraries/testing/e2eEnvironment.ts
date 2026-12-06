@@ -1,9 +1,9 @@
-import { existsSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadApplicationModel } from '../server/source/ApplicationModel'
 import type { Database } from '../server/source/Database'
-import { createDatabase } from '../server/source/Database'
+import { createDatabase, PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { ManagedPostgresService } from '../server/source/ManagedPostgresService'
 import type { MigrationArtifact } from '../server/source/Schema'
@@ -11,12 +11,12 @@ import { DDL } from '../server/source/Schema'
 import type { Server } from '../server/source/Server'
 import { bindServerDatabase } from '../server/source/Server'
 import { prepareBrowser } from './browser'
-import { registerRunCleanup } from './lifecycle'
+import { cleanupStep } from './lifecycle'
 import { tempDirectory } from './tempDirectory'
 
 /** The prepared E2E environment shared by every E2E test in the run. */
 export interface E2EEnvironment {
-  /** The reviewed artifact already applied to the disposable database. */
+  /** The final reviewed artifact used for readiness and application binding. */
   readonly artifact: MigrationArtifact,
   /** The canonical database capability bound to the server. */
   readonly database: Database,
@@ -29,44 +29,21 @@ export interface E2EEnvironment {
 }
 
 interface E2EState {
-  database?: Database,
+  database: Database | null,
   readonly installation: string,
-  server?: Server,
+  server: Server | null,
+  service: ManagedPostgresService | null,
 }
 
 let environment: E2EEnvironment | null = null
 let preparing: Promise<E2EEnvironment> | null = null
+let disposing: Promise<void> | null = null
+let disposed = false
+let state: E2EState | null = null
 
-/**
- * Resolve the canonical application composition root.
- *
- * Basis's own E2E fixture lives at `testing/e2e`; a consumer application uses
- * its project root. The fixture path is detected by its canonical server
- * composition, never by source contents.
- * @returns The application root.
- */
-function applicationRoot(): string {
-  const fixture = join(process.cwd(), 'testing', 'e2e')
-  return existsSync(join(fixture, 'src', 'serve.ts')) ? fixture : process.cwd()
-}
-
-/**
- * Collect cleanup failures without stopping later cleanup.
- * @param label - Operation label.
- * @param operation - Cleanup operation.
- * @param errors - Collected failures.
- */
-async function cleanupStep(
-  label: string,
-  operation: () => void | Promise<void>,
-  errors: Error[],
-): Promise<void> {
-  try {
-    await operation()
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    errors.push(new Error(`Basis: ${label} failed during E2E cleanup: ${detail}`, { cause: error }))
-  }
+/** Stop further acquisition after teardown begins. */
+function assertNotDisposed(): void {
+  if (disposed) throw new Error('Basis: E2E environment was disposed during preparation')
 }
 
 /**
@@ -74,58 +51,62 @@ async function cleanupStep(
  * @returns The prepared environment.
  */
 async function prepare(): Promise<E2EEnvironment> {
-  const installation = tempDirectory('e2e-')
-  const state: E2EState = { installation }
+  const installation = tempDirectory(`e2e-${process.pid}-${randomUUID()}`)
+  const current: E2EState = {
+    database: null,
+    installation,
+    server: null,
+    service: null,
+  }
+  state = current
+  assertNotDisposed()
 
-  registerRunCleanup(async () => {
-    const errors: Error[] = []
-    await cleanupStep('server shutdown', async () => {
-      state.server?.stop()
-      await state.server?.shutdown()
-    }, errors)
-    await cleanupStep('database shutdown', async () => {
-      await state.database?.close()
-    }, errors)
-    await cleanupStep('managed PostgreSQL container removal', async () => {
-      const service = new ManagedPostgresService({ installation })
-      await service.removeContainer()
-    }, errors)
-    await cleanupStep('managed PostgreSQL volume removal', async () => {
-      const service = new ManagedPostgresService({ installation })
-      await service.removeVolume()
-    }, errors)
-    await cleanupStep('installation removal', () => {
-      rmSync(installation, { force: true, recursive: true })
-    }, errors)
-    if (errors.length > 0) {
-      throw new AggregateError(errors, `Basis: ${errors.length} E2E cleanup operation(s) failed`)
-    }
-  })
-
-  const root = applicationRoot()
+  const root = process.cwd()
   const model = await loadApplicationModel(root)
+  assertNotDisposed()
+
   const service = new ManagedPostgresService({ installation })
+  current.service = service
+  const connection = await service.ensure(true)
+  const ownerDatabase = new PostgresDatabase(connection.ownerUrl)
+  try {
+    await ownerDatabase.connect()
+    const appRole = model.artifact.appRole
+    const schema = model.artifact.schema
+    if (appRole !== undefined && schema !== undefined) {
+      const quotedRole = `"${appRole.replaceAll('"', '""')}"`
+      const quotedSchema = `"${schema.replaceAll('"', '""')}"`
+      // The single E2E preload owns the canonical application schema search path.
+      // eslint-disable-next-line @basis/no-test-database-isolation-framework
+      await ownerDatabase.sql.unsafe(
+        `ALTER ROLE ${quotedRole} SET search_path TO ${quotedSchema}, public, basis, pg_temp`,
+      ).simple()
+    }
+  } finally {
+    await ownerDatabase.close()
+  }
   const database = createDatabase({
     authorization: true,
     entities: model.graph.definitions,
     service,
   })
-  state.database = database
+  current.database = database
   await database.connect()
+  assertNotDisposed()
 
   await database.asOwner(async owner => {
-    const schema = model.artifact.schema
-    if (schema !== undefined) {
-      // The single E2E preload owns the canonical application schema from its reviewed artifact.
-      // eslint-disable-next-line @basis/no-test-database-isolation-framework
-      await owner.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "${schema.replaceAll('"', '""')}"`).simple()
-    }
-    await DDL.apply(owner.sql, model.artifact)
-    const readiness = await DDL.readiness(owner.sql, model.artifact)
-    if (!readiness.ready) {
-      throw new Error(`Basis: E2E schema readiness failed: ${readiness.discrepancies.join('; ')}`)
+    for (const artifact of model.release.migrations) {
+      await DDL.apply(owner.sql, artifact)
+      const readiness = await DDL.readiness(owner.sql, artifact)
+      if (!readiness.ready) {
+        throw new Error(
+          `Basis: E2E schema readiness failed for ${artifact.version}: ` +
+            readiness.discrepancies.join('; '),
+        )
+      }
     }
   })
+  assertNotDisposed()
 
   const module = await import(pathToFileURL(join(root, 'src', 'serve.ts')).href) as {
     server?: Server,
@@ -133,14 +114,16 @@ async function prepare(): Promise<E2EEnvironment> {
   if (module.server === undefined) {
     throw new Error(`Basis: expected ${join(root, 'src', 'serve.ts')} to export a Server`)
   }
+
   const server = module.server
+  current.server = server
   bindServerDatabase(server, {
     artifact: model.artifact,
     database,
     graph: model.graph,
   })
-  server.start({ hmr: false, hostname: '127.0.0.1', port: 0 })
-  state.server = server
+  server.start({ hmr: false, hostname: '127.0.0.1', port: 0, signals: false })
+  assertNotDisposed()
   await server.ready()
   await prepareBrowser()
 
@@ -161,6 +144,7 @@ async function prepare(): Promise<E2EEnvironment> {
  */
 export async function prepareE2E(): Promise<E2EEnvironment> {
   if (environment !== null) return environment
+  if (disposed) throw new Error('Basis: E2E environment was already disposed')
   if (preparing === null) {
     preparing = prepare()
     void preparing.catch(() => {
@@ -168,6 +152,52 @@ export async function prepareE2E(): Promise<E2EEnvironment> {
     })
   }
   return await preparing
+}
+
+/**
+ * Dispose the run-owned E2E environment exactly once.
+ *
+ * Preparation is allowed to settle before disposal so a partial server is
+ * recorded and stopped. Every cleanup operation is attempted; the exact
+ * service instance, container, and volume are removed even after failures.
+ * Temp-directory ownership removes the installation files.
+ * @returns A promise that settles when disposal finishes.
+ */
+export function disposeE2E(): Promise<void> {
+  if (disposing !== null) return disposing
+  disposed = true
+  disposing = (async () => {
+    const pending = preparing
+    if (pending !== null) await pending.catch(() => undefined)
+    const current = state
+    if (current === null) return
+
+    const errors: Error[] = []
+    if (current.server !== null) {
+      await cleanupStep('server shutdown', () => current.server?.shutdown(), errors)
+    } else if (current.database !== null) {
+      await cleanupStep('database shutdown', () => current.database?.close(), errors)
+    }
+    if (current.service !== null) {
+      await cleanupStep(
+        'managed PostgreSQL container removal',
+        () => current.service?.removeContainer(),
+        errors,
+      )
+      await cleanupStep(
+        'managed PostgreSQL volume removal',
+        () => current.service?.removeVolume(),
+        errors,
+      )
+    }
+
+    environment = null
+    state = null
+    if (errors.length > 0) {
+      throw new AggregateError(errors, `Basis: ${errors.length} E2E cleanup operation(s) failed`)
+    }
+  })()
+  return disposing
 }
 
 /**

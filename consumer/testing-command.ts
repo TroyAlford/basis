@@ -1,6 +1,6 @@
 import { runAsync } from 'basis/utilities'
 import { readdirSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 // The CLI owns file selection and must reuse the canonical internal classifier.
 // eslint-disable-next-line @basis/no-direct-testing-internals
 import type { TestLane } from '../libraries/testing/caller'
@@ -49,18 +49,18 @@ function requestedLanes(args: readonly string[]): readonly TestLane[] | null {
 
 /**
  * Run native Bun tests for one selected lane.
- * @param root - Project root.
+ * @param cwd - Application root used as the native process working directory.
  * @param lane - Lane to execute.
- * @param files - Relative test files selected for the lane.
+ * @param files - Absolute test files selected for the lane.
  * @returns Bun's exit status.
  */
-async function runLane(root: string, lane: TestLane, files: readonly string[]): Promise<number> {
+async function runLane(cwd: string, lane: TestLane, files: readonly string[]): Promise<number> {
   const result = await runAsync(process.execPath, [
     'test',
     ...(lane === 'unit' ? ['--parallel'] : []),
-    ...files.map(file => (file.startsWith('.') ? file : `./${file}`)),
+    ...files,
   ], {
-    cwd: root,
+    cwd,
     env: { BASIS_TEST_LANE: lane },
     stdio: 'inherit',
   })
@@ -70,10 +70,11 @@ async function runLane(root: string, lane: TestLane, files: readonly string[]): 
 /**
  * Execute the canonical Basis test command.
  * @param args - Arguments after `test`.
- * @param root - Project root used by selection and execution.
+ * @param root - Project root used by selection.
+ * @param source - Whether this is the Basis source checkout.
  * @returns The process exit code.
  */
-export async function runTest(args: readonly string[], root: string): Promise<number> {
+export async function runTest(args: readonly string[], root: string, source: boolean): Promise<number> {
   const lanes = requestedLanes(args)
   if (lanes === null) {
     process.stderr.write('usage: bun basis test [unit|screenshots|e2e]\n')
@@ -87,8 +88,10 @@ export async function runTest(args: readonly string[], root: string): Promise<nu
       process.stdout.write(`[basis] no ${lane} test files found.\n`)
       continue
     }
+    const cwd = source && lane === 'e2e' ? join(root, 'testing', 'e2e') : root
+    const absolute = selected.map(file => resolve(root, file))
     try {
-      const code = await runLane(root, lane, selected)
+      const code = await runLane(cwd, lane, absolute)
       if (code !== 0) return code
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)

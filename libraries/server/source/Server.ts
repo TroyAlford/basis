@@ -149,6 +149,8 @@ export interface ServerOptions {
    * `PUBLIC_ORIGIN`, then the incoming request origin.
    */
   publicOrigin?: string,
+  /** Whether `start` installs process SIGINT/SIGTERM handlers. Defaults to true. */
+  signals?: boolean,
   /**
    * Release version reported by `/api/health` and embedded as runtime context.
    * Defaults to `VERSION`, then `development`. Alforge supplies this as the
@@ -1018,6 +1020,7 @@ export class Server<
    * @param options.idleTimeout - HTTP idle timeout in seconds (`idleTimeout` for `Bun.serve`).
    * @param options.logger - Log sink for lifecycle output.
    * @param options.port - The port to bind.
+   * @param options.signals - Whether to install process signal handlers; defaults to true.
    * @param options.publicOrigin - Trusted public origin for vendor scripts.
    * @param options.version - The release version reported by `/api/health`.
    * @returns The server.
@@ -1029,6 +1032,7 @@ export class Server<
     logger,
     port = Number(Bun.env.PORT ?? 80),
     publicOrigin = nonEmpty(Bun.env.PUBLIC_ORIGIN) ?? undefined,
+    signals = true,
     version = Bun.env.VERSION ?? 'development',
   }: ServerOptions = {}): this => {
     assertBasisServerCompatible()
@@ -1082,13 +1086,27 @@ export class Server<
 
     const binding = (this as unknown as BoundServer)[DATABASE_BINDING]
     if (binding) {
+      if (!this.#graph) {
+        throw new Error(
+          'Server: a prepared database binding requires the application Graph configured on the server',
+        )
+      }
+      const expected = physicalHash(
+        this.#graph.physicalSchema(binding.artifact.appRole, binding.artifact.superuser),
+      )
+      if (expected !== binding.artifact.targetHash) {
+        throw new Error(
+          'Server: the prepared migration artifact does not match the configured application Graph',
+        )
+      }
+      if (
+        this.#schemaExpectation !== null
+        && this.#schemaExpectation.checksum !== binding.artifact.checksum
+      ) {
+        throw new Error('Server: the prepared migration artifact conflicts with the configured migration')
+      }
       this.#database = binding.database
-      this.#graph = binding.graph
       this.#schemaExpectation = binding.artifact
-      this.#authorization = new Authorization({
-        database: this.#database,
-        graph: binding.graph,
-      })
     } else {
       let databaseOptions: ManagedDatabaseOptions = this.#databaseOptions ?? {}
       if (this.#graph) {
@@ -1100,13 +1118,13 @@ export class Server<
       }
       if (this.#databaseOptions || this.#graph) {
         this.#database = createDatabase(databaseOptions)
-        if (this.#graph) {
-          this.#authorization = new Authorization({
-            database: this.#database,
-            graph: this.#graph,
-          })
-        }
       }
+    }
+    if (this.#graph) {
+      this.#authorization = new Authorization({
+        database: this.#database,
+        graph: this.#graph,
+      })
     }
     const databaseReady = this.#databaseReady()
 
@@ -1141,8 +1159,10 @@ export class Server<
       },
     } as Bun.Serve.Options<SocketData>)
 
-    process.on('SIGINT', this.#handleSignal)
-    process.on('SIGTERM', this.#handleSignal)
+    if (signals) {
+      process.on('SIGINT', this.#handleSignal)
+      process.on('SIGTERM', this.#handleSignal)
+    }
 
     // The Bun dev shell builds lazily; prove one build before reporting healthy.
     this.#warmShell(databaseReady, watcherReady, vendorReady)

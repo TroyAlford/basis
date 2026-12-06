@@ -326,7 +326,7 @@ export class Graph {
           id: role.id,
           name: role.name,
         })),
-      schemas: [],
+      schemas: this.#schema === 'public' ? [] : [this.#schema],
       tables,
     }
   }
@@ -2036,7 +2036,7 @@ export class Graph {
         })
       }
     }
-    for (const schema of ['public', 'basis']) {
+    for (const schema of new Set(['public', 'basis', this.#schema])) {
       const grantName = `grant:${appRole}:schema:${schema}:USAGE`
       grants.push({
         grantName,
