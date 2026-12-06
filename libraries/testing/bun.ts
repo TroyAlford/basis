@@ -1,5 +1,6 @@
 import { afterAll } from 'bun:test'
 import { closeRuntime, prepareBrowser } from './browser'
+import { prepareE2E } from './e2eEnvironment'
 import { preparedLane } from './lane'
 import { cleanupRun } from './lifecycle'
 import { stopServers } from './server'
@@ -74,16 +75,15 @@ const onSignal = (code: number): void => {
 process.once('SIGINT', () => onSignal(130))
 process.once('SIGTERM', () => onSignal(143))
 
-/*
- * Stage 1 keeps the browser-only environment for E2E registration tests.
- * Stage 2 replaces this branch with the complete PostgreSQL, Server and browser
- * preparation and removes happy-dom from the E2E lane.
- */
 const preparation = (async () => {
   isolateTempDirectories()
+  if (lane === 'e2e') {
+    await prepareE2E()
+    return
+  }
   await import('./happydom')
   await import('../react/testing/bun/register')
-  if (lane === 'screenshots' || lane === 'e2e') await prepareBrowser()
+  if (lane === 'screenshots') await prepareBrowser()
 })()
 
 try {

@@ -159,6 +159,36 @@ export interface ServerOptions {
   version?: string,
 }
 
+/** Internal run-owned database binding attached by the testing preload. */
+const DATABASE_BINDING = Symbol('basis.server.databaseBinding')
+
+/** One prepared database, Graph, and reviewed migration artifact. */
+export interface ServerDatabaseBinding {
+  /** The reviewed migration artifact already applied to the database. */
+  readonly artifact: MigrationArtifact,
+  /** The already connected canonical database capability. */
+  readonly database: Database,
+  /** The canonical application Graph bound to the database. */
+  readonly graph: Graph,
+}
+
+/** A server carrying the internal run-owned binding. */
+interface BoundServer {
+  /** The prepared binding, when the testing preload installed it. */
+  [DATABASE_BINDING]?: ServerDatabaseBinding,
+}
+
+/**
+ * Bind one prepared database to a server before starting it.
+ * This is internal to the testing preload and is not exported from the public
+ * server barrel.
+ * @param server - The configured, unstarted server.
+ * @param binding - Prepared database, Graph, and artifact.
+ */
+export function bindServerDatabase(server: Server, binding: ServerDatabaseBinding): void {
+  (server as unknown as BoundServer)[DATABASE_BINDING] = binding
+}
+
 /**
  * A server for building, serving, and (in development) hot reloading React
  * applications.
@@ -1050,21 +1080,32 @@ export class Server<
       this.#assets ? [this.#assets] : [],
     )
 
-    let databaseOptions: ManagedDatabaseOptions = this.#databaseOptions ?? {}
-    if (this.#graph) {
-      databaseOptions = {
-        ...databaseOptions,
-        authorization: true,
-        entities: this.#graph.definitions,
-      }
-    }
-    if (this.#databaseOptions || this.#graph) {
-      this.#database = createDatabase(databaseOptions)
+    const binding = (this as unknown as BoundServer)[DATABASE_BINDING]
+    if (binding) {
+      this.#database = binding.database
+      this.#graph = binding.graph
+      this.#schemaExpectation = binding.artifact
+      this.#authorization = new Authorization({
+        database: this.#database,
+        graph: binding.graph,
+      })
+    } else {
+      let databaseOptions: ManagedDatabaseOptions = this.#databaseOptions ?? {}
       if (this.#graph) {
-        this.#authorization = new Authorization({
-          database: this.#database,
-          graph: this.#graph,
-        })
+        databaseOptions = {
+          ...databaseOptions,
+          authorization: true,
+          entities: this.#graph.definitions,
+        }
+      }
+      if (this.#databaseOptions || this.#graph) {
+        this.#database = createDatabase(databaseOptions)
+        if (this.#graph) {
+          this.#authorization = new Authorization({
+            database: this.#database,
+            graph: this.#graph,
+          })
+        }
       }
     }
     const databaseReady = this.#databaseReady()

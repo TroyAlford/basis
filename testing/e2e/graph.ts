@@ -1,0 +1,451 @@
+import { Action, Constraint, Graph, Security } from 'basis/server'
+
+export const noteDefinition = {
+  fields: [
+    { field: 'id', format: 'UUID' },
+    { field: 'title', type: 'String' },
+    { field: 'active', type: 'Boolean' },
+    { field: 'score', type: 'Number' },
+    { field: 'dueOn', type: 'Date' },
+    { field: 'publishedAt', type: 'Timestamp' },
+  ],
+  name: 'Note',
+}
+
+/** The Account entity fixture used by ordinary database tests. */
+export const accountDefinition = {
+  fields: [
+    { field: 'id', format: 'Snowflake' },
+    { field: 'label', type: 'String' },
+  ],
+  name: 'Account',
+}
+
+/** The NumberRow entity fixture used by ordinary database tests. */
+export const numberRowDefinition = {
+  fields: [
+    { field: 'id', format: 'UUID' },
+    { field: 'value', type: 'Number' },
+  ],
+  name: 'NumberRow',
+}
+
+/** The nullable QueryRow entity fixture used by predicate tests. */
+export const queryRowDefinition = {
+  fields: [
+    { field: 'id', format: 'UUID' },
+    { field: 'active', type: 'Boolean' },
+    { field: 'externalId', type: 'Number' },
+    { field: 'rank', type: 'Number' },
+    { field: 'score', type: 'Number' },
+    { field: 'title', type: 'String' },
+  ],
+  name: 'QueryRow',
+}
+
+/** The User entity used by reference-field query tests. */
+export const userDefinition = {
+  fields: [
+    { field: 'id', format: 'UUID' },
+    { field: 'label', type: 'String' },
+  ],
+  name: 'User',
+}
+
+/** The Article entity used by reference-field query tests. */
+export const articleDefinition = {
+  fields: [
+    { field: 'id', format: 'UUID' },
+    { field: 'title', type: 'String' },
+    { field: 'owner', target: 'User', type: 'Entity' },
+  ],
+  name: 'Article',
+}
+
+/** Restricted role used by fixture graph policies. */
+export const FIXTURE_APP_ROLE = 'basis_app'
+/** Single schema owned by the one fixture graph. */
+export const FIXTURE_SCHEMA = 'basis_fixture_v2'
+
+/** Deterministic identities and rows seeded into the one fixture graph. */
+export const fixtureRows = {
+  account: '1001',
+  alice: '00000000-0000-4000-8000-000000000101',
+  anonymousNote: '00000000-0000-4000-8000-000000000102',
+  article: '00000000-0000-4000-8000-000000000125',
+  bob: '00000000-0000-4000-8000-000000000103',
+  editorWorkspace: '00000000-0000-4000-8000-000000000126',
+  guardedWorkspace: '00000000-0000-4000-8000-000000000113',
+  hiddenWorkspace: '00000000-0000-4000-8000-000000000112',
+  invalidChildDocument: '00000000-0000-4000-8000-000000000114',
+  invalidParentDocument: '00000000-0000-4000-8000-000000000115',
+  linkedNote: '00000000-0000-4000-8000-000000000104',
+  memberNote: '00000000-0000-4000-8000-000000000105',
+  note: '00000000-0000-4000-8000-000000000122',
+  numberRow: '00000000-0000-4000-8000-000000000123',
+  openTask: '00000000-0000-4000-8000-000000000106',
+  orphanDocument: '00000000-0000-4000-8000-000000000116',
+  orphanRevision: '00000000-0000-4000-8000-000000000117',
+  otherTask: '00000000-0000-4000-8000-000000000107',
+  ownerA: '00000000-0000-4000-8000-000000000118',
+  ownerB: '00000000-0000-4000-8000-000000000119',
+  project: '00000000-0000-4000-8000-000000000108',
+  queryRow: '00000000-0000-4000-8000-000000000124',
+  revisionA: '00000000-0000-4000-8000-000000000120',
+  secondProject: '00000000-0000-4000-8000-000000000109',
+  thirdProject: '00000000-0000-4000-8000-000000000110',
+  validDocument: '00000000-0000-4000-8000-000000000121',
+  viewerWorkspace: '00000000-0000-4000-8000-000000000127',
+  visibleWorkspace: '00000000-0000-4000-8000-000000000111',
+} as const
+
+/** Explicit public access for validation fixture entities. */
+const publicActions = {
+  [Action.Create]: Security.Public,
+  [Action.Delete]: Security.Public,
+  [Action.Read]: Security.Public,
+  [Action.Update]: Security.Public,
+} as const
+
+/**
+ * The one canonical fixture graph.
+ *
+ * One seeded fixture installs this model once; graph tests reserve a transaction
+ * and run as the restricted app role.
+ */
+export const fixtureGraph = new Graph({
+  entities: JSON.stringify({
+    entities: [
+      noteDefinition,
+      accountDefinition,
+      numberRowDefinition,
+      queryRowDefinition,
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'label', type: 'String' },
+          { field: 'email', type: 'String' },
+        ],
+        name: 'User',
+        security: { [Action.Read]: Security.Public },
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'title', type: 'String' },
+          { field: 'owner', target: 'User', type: 'Entity' },
+        ],
+        name: 'Article',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'label', type: 'String' },
+          { field: 'email', type: 'String' },
+          { field: 'favorite', target: 'Entity', type: 'Entity' },
+          { field: 'manager', target: 'User', type: 'Entity' },
+          { field: 'permissions', type: 'String' },
+        ],
+        name: 'SystemUser',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'label', type: 'String' },
+          { field: 'email', type: 'String' },
+          { field: 'company', type: 'String' },
+        ],
+        name: 'Client',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'label', type: 'String' },
+          { field: 'email', type: 'String' },
+        ],
+        name: 'MtiUser',
+      },
+      {
+        extends: 'MtiUser',
+        fields: [
+          { field: 'favorite', target: 'Entity', type: 'Entity' },
+          { field: 'manager', target: 'MtiUser', type: 'Entity' },
+          { field: 'permissions', type: 'String' },
+        ],
+        name: 'MtiSystemUser',
+      },
+      {
+        extends: 'MtiUser',
+        fields: [{ field: 'company', type: 'String' }],
+        name: 'MtiClient',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'Snowflake' },
+          { field: 'title', type: 'String' },
+        ],
+        name: 'Book',
+      },
+      {
+        extends: 'Book',
+        fields: [{ field: 'genre', type: 'String' }],
+        name: 'Novel',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'car', target: 'CycleCar', type: 'Entity' },
+        ],
+        name: 'CycleUser',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'user', target: 'CycleUser', type: 'Entity' },
+        ],
+        name: 'CycleCar',
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'parent', target: 'TreeNode', type: 'Entity' },
+        ],
+        name: 'TreeNode',
+      },
+      {
+        fields: [{ field: 'title', type: 'String' }],
+        name: 'AnonymousNote',
+        security: { [Action.Read]: { where: '$me = null' } },
+      },
+      {
+        fields: [{ field: 'title', type: 'String' }],
+        name: 'MemberNote',
+        security: { [Action.Read]: { where: '$me != null' } },
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'workspace', inverse: 'projects', target: 'Workspace', type: 'Entity' },
+          {
+            cardinality: 'Many',
+            field: 'tasks',
+            inverse: 'project',
+            target: 'Task',
+            type: 'Inverse',
+          },
+        ],
+        name: 'Project',
+        security: { [Action.Read]: Security.Public },
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'project', inverse: 'tasks', target: 'Project', type: 'Entity' },
+        ],
+        name: 'Task',
+        security: { [Action.Read]: { where: 'project.workspace.members $contains (id = $me)' } },
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          {
+            cardinality: 'Many',
+            field: 'projects',
+            inverse: 'workspace',
+            target: 'Project',
+            type: 'Inverse',
+          },
+        ],
+        name: 'Workspace',
+        security: {
+          [Action.Read]: {
+            where: "$me != null $and projects $contains (title = 'visible' AND tasks $contains (title = 'open'))",
+          },
+        },
+      },
+      {
+        fields: [{ field: 'label', type: 'String' }],
+        name: 'Owner',
+        security: publicActions,
+      },
+      {
+        fields: [{ field: 'owner', nullable: true, target: 'Owner', type: 'Entity' }],
+        name: 'Revision',
+        security: publicActions,
+      },
+      {
+        constraints: [{
+          description: 'A record must remain ok.',
+          name: 'recordStatus',
+          type: Constraint.Validation,
+          where: "status = 'ok'",
+        }],
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'status', type: 'String' },
+        ],
+        name: 'Record',
+        security: publicActions,
+      },
+      {
+        constraints: [{
+          description: 'A document must stay flagged.',
+          name: 'documentFlag',
+          type: Constraint.Validation,
+          where: 'flag = true',
+        }, {
+          description: 'An optional revision belongs to the document owner.',
+          name: 'consistentRevisionOwner',
+          type: Constraint.Validation,
+          where: 'revision = null OR owner = revision.owner',
+        }],
+        extends: 'Record',
+        fields: [
+          { field: 'flag', type: 'Boolean' },
+          { field: 'note', type: 'String' },
+          { field: 'owner', target: 'Owner', type: 'Entity' },
+          { field: 'revision', nullable: true, target: 'Revision', type: 'Entity' },
+        ],
+        name: 'Document',
+      },
+      {
+        fields: [
+          { field: 'document', nullable: true, target: 'Document', type: 'Entity' },
+          { field: 'title', type: 'String' },
+        ],
+        name: 'Section',
+        security: publicActions,
+      },
+      {
+        constraints: [{
+          description: 'A section document belongs to the asset owner.',
+          name: 'consistentSectionOwner',
+          type: Constraint.Validation,
+          where: 'section = null OR section.document.owner = owner',
+        }],
+        fields: [
+          { field: 'owner', target: 'Owner', type: 'Entity' },
+          { field: 'section', nullable: true, target: 'Section', type: 'Entity' },
+        ],
+        name: 'Asset',
+        security: publicActions,
+      },
+      {
+        constraints: [{
+          description: 'An optional asset belongs to the piece owner.',
+          name: 'consistentAssetOwner',
+          type: Constraint.Validation,
+          where: 'asset = null OR asset.owner = owner',
+        }],
+        fields: [
+          { field: 'asset', nullable: true, target: 'Asset', type: 'Entity' },
+          { field: 'owner', target: 'Owner', type: 'Entity' },
+        ],
+        name: 'Piece',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'workspace', target: 'Workspace', type: 'Entity' },
+        ],
+        name: 'Resource',
+        security: {
+          [Action.Create]: [{
+            where: "workspace.members $contains (id = $me $and workspaceMembership.role = 'Owner')",
+          }, {
+            where: "workspace.members $contains (id = $me $and workspaceMembership.role = 'Editor')",
+          }],
+          [Action.Read]: Security.Public,
+        },
+      },
+      {
+        fields: [{ field: 'scores', items: { type: 'Number' }, type: 'Array' }],
+        name: 'ArrayResource',
+        security: {
+          [Action.Create]: { where: 'scores $contains (@ >= 2)' },
+          [Action.Read]: Security.Public,
+        },
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'workspace', target: 'Workspace', type: 'Entity' },
+        ],
+        name: 'CreateRoot',
+        security: {
+          [Action.Create]: [{
+            where: "workspace.members $contains (id = $me $and workspaceMembership.role = 'Owner')",
+          }, {
+            where: "workspace.members $contains (id = $me $and workspaceMembership.role = 'Editor')",
+          }],
+          [Action.Read]: Security.Public,
+        },
+      },
+      {
+        extends: 'CreateRoot',
+        fields: [],
+        name: 'CreateLeaf',
+      },
+      {
+        extends: 'CreateRoot',
+        fields: [],
+        name: 'CreateSibling',
+      },
+      {
+        constraints: [{
+          description: 'A guarded workspace must remain flagged.',
+          name: 'guardedFlag',
+          type: Constraint.Validation,
+          where: 'flag = true',
+        }],
+        fields: [
+          { field: 'flag', type: 'Boolean' },
+          { field: 'title', type: 'String' },
+        ],
+        name: 'GuardedWorkspace',
+        security: {
+          [Action.Create]: { where: '$me != null' },
+          [Action.Delete]: { where: '$me = null' },
+          [Action.Read]: { where: '$me != null $and members $contains (id = $me)' },
+          [Action.Update]: { where: '$me != null' },
+        },
+      },
+    ],
+    relationships: [
+      {
+        between: [
+          { field: 'workspace', inverse: 'members', target: 'GuardedWorkspace' },
+          { field: 'user', inverse: 'guardedWorkspaces', target: 'User' },
+        ],
+        fields: [],
+        name: 'GuardedMembership',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'note', inverse: 'links', target: 'MemberNote' },
+          { field: 'related', inverse: 'relatedLinks', target: 'MemberNote' },
+        ],
+        fields: [],
+        name: 'ActorLink',
+        security: { [Action.Read]: { where: '$me != null' } },
+      },
+      {
+        between: [
+          { field: 'workspace', inverse: 'members', target: 'Workspace' },
+          { field: 'user', inverse: 'workspaces', target: 'User' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'WorkspaceMembership',
+        security: { [Action.Read]: { role: 'admin' } },
+      },
+    ],
+  }),
+  schema: FIXTURE_SCHEMA,
+})
+
+/** The one canonical fixture model. */
+export const sharedEntities = fixtureGraph.definitions
+
+export default fixtureGraph
