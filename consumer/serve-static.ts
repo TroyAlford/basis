@@ -50,35 +50,68 @@ export interface TestPreloadConfig {
  */
 export function ensureServeStaticConfig(existing: string): ServeStaticConfig {
   const current = existing.trim().length === 0 ? '' : `${existing.trimEnd()}\n`
+  const starts = count(current, START_MARKER)
+  const ends = count(current, END_MARKER)
+
+  if (starts !== ends || starts > 1) {
+    throw new Error('bunfig.toml has an unmatched or duplicated Basis development-server marker')
+  }
 
   const start = current.indexOf(START_MARKER)
   const end = current.indexOf(END_MARKER)
-
-  if ((start === -1) !== (end === -1)) {
-    throw new Error(`bunfig.toml has one ${START_MARKER} marker without its ${END_MARKER} pair`)
+  if (start !== -1 && end !== -1 && end < start) {
+    throw new Error('bunfig.toml has its Basis development-server closing marker before the opening marker')
   }
 
+  const plugins = serveStaticPlugins(current)
   if (start !== -1 && end !== -1) {
     /*
-     * A fenced block is consumer-owned after creation. Leave it intact so a
-     * custom plugin composition (for example a vendor-aware serve plugin that
-     * composes Basis's loaders) survives reinstall.
+     * A non-empty fenced composition is consumer-owned after creation. Leave it
+     * intact so a vendor-aware serve plugin that composes Basis's loaders
+     * survives reinstall. An empty or missing plugin list is not a configured
+     * development server.
      */
-    return { changed: false, text: current }
+    if (plugins !== undefined && plugins.length > 0) {
+      return { changed: false, text: current }
+    }
+    const updated = `${current.slice(0, start)}${BLOCK}${current.slice(end + END_MARKER.length).replace(/^\n/, '')}`
+    return validate(updated, true)
   }
 
-  if (current.includes(SERVE_STATIC_PLUGIN)) return { changed: false, text: current }
+  if (plugins !== undefined) {
+    if (plugins.length === 0) {
+      throw new Error(
+        'bunfig.toml [serve.static] plugins is empty. ' +
+          'Add a non-empty Basis serve composition or remove the section before reinstalling.',
+      )
+    }
+    if (plugins.includes(SERVE_STATIC_PLUGIN)) return { changed: false, text: current }
+    throw new Error(
+      `bunfig.toml defines [serve.static] plugins without ${JSON.stringify(SERVE_STATIC_PLUGIN)}. ` +
+        'Merge the Basis development server plugin into that composition before reinstalling.',
+    )
+  }
 
   const separator = current.length === 0 ? '' : '\n'
   return validate(`${current}${separator}${BLOCK}`, true)
 }
 
 /**
- * Read the parsed `[test]` table from a bunfig document.
- * @param text - The TOML document.
- * @returns The table, or undefined when it is absent.
+ * Count occurrences of one marker.
+ * @param text - Document to search.
+ * @param marker - Marker to count.
+ * @returns The occurrence count.
  */
-function testSection(text: string): Record<string, unknown> | undefined {
+function count(text: string, marker: string): number {
+  return text.split(marker).length - 1
+}
+
+/**
+ * Parse a bunfig document.
+ * @param text - TOML document.
+ * @returns The parsed top-level table.
+ */
+function parsedConfig(text: string): Record<string, unknown> {
   let parsed: unknown
   try {
     parsed = Bun.TOML.parse(text)
@@ -89,7 +122,40 @@ function testSection(text: string): Record<string, unknown> | undefined {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('bunfig.toml must contain a TOML table')
   }
-  const test = (parsed as Record<string, unknown>).test
+  return parsed as Record<string, unknown>
+}
+
+/**
+ * Read the parsed development-server plugin composition.
+ * @param text - TOML document.
+ * @returns The plugin list, or undefined when serve.static.plugins is absent.
+ */
+function serveStaticPlugins(text: string): string[] | undefined {
+  const serve = parsedConfig(text).serve
+  if (serve === undefined) return undefined
+  if (typeof serve !== 'object' || serve === null || Array.isArray(serve)) {
+    throw new Error('bunfig.toml serve must be a table')
+  }
+  const staticTable = (serve as Record<string, unknown>).static
+  if (staticTable === undefined) return undefined
+  if (typeof staticTable !== 'object' || staticTable === null || Array.isArray(staticTable)) {
+    throw new Error('bunfig.toml serve.static must be a table')
+  }
+  const plugins = (staticTable as Record<string, unknown>).plugins
+  if (plugins === undefined) return undefined
+  if (!Array.isArray(plugins) || !plugins.every(item => typeof item === 'string')) {
+    throw new Error('bunfig.toml serve.static.plugins must be an array of strings')
+  }
+  return plugins
+}
+
+/**
+ * Read the parsed `[test]` table from a bunfig document.
+ * @param text - The TOML document.
+ * @returns The table, or undefined when it is absent.
+ */
+function testSection(text: string): Record<string, unknown> | undefined {
+  const test = parsedConfig(text).test
   if (test === undefined) return undefined
   if (typeof test !== 'object' || test === null || Array.isArray(test)) {
     throw new Error('bunfig.toml [test] must be a table, not an inline value')
@@ -169,6 +235,9 @@ export function ensureTestPreloadConfig(existing: string): TestPreloadConfig {
  * @returns The validated result.
  */
 function validate(text: string, changed: boolean): ServeStaticConfig {
-  Bun.TOML.parse(text)
+  const plugins = serveStaticPlugins(text)
+  if (plugins === undefined || plugins.length === 0) {
+    throw new Error('Basis development server configuration is missing serve.static.plugins')
+  }
   return { changed, text }
 }

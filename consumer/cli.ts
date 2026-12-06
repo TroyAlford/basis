@@ -157,6 +157,22 @@ const runLint = async (fix: boolean): Promise<number> => {
 }
 
 /**
+ * Inspect mandatory consumer configuration without repairing it.
+ * @param root - Project root to inspect.
+ * @returns Actionable failure descriptions, empty when configuration is complete.
+ */
+const consumerEnvironmentFailures = (root: string): string[] => {
+  if (root === basisDir()) return []
+  try {
+    return ensureDevelopmentEnvironment(root, false).checks
+      .filter(check => !check.ok)
+      .map(check => `${check.name}: ${check.detail}`)
+  } catch (error) {
+    return [error instanceof Error ? error.message : String(error)]
+  }
+}
+
+/**
  * Runs the authoritative, report-only Basis paradigm policy.
  *
  * Compliance always uses the Basis-owned configuration so the check is
@@ -166,21 +182,10 @@ const runLint = async (fix: boolean): Promise<number> => {
  * @returns The child process exit code.
  */
 const runCompliance = async (): Promise<number> => {
-  const root = resolveInstallRoot(basisDir())
-  if (root !== basisDir()) {
-    try {
-      const environment = ensureDevelopmentEnvironment(root, false)
-      const failures = environment.checks.filter(check => !check.ok)
-      if (failures.length > 0) {
-        for (const failure of failures) {
-          logger.error(`[basis] ${failure.name}: ${failure.detail}`)
-        }
-        return 1
-      }
-    } catch (error) {
-      logger.error(`[basis] ${error instanceof Error ? error.message : String(error)}`)
-      return 1
-    }
+  const failures = consumerEnvironmentFailures(resolveInstallRoot(basisDir()))
+  if (failures.length > 0) {
+    for (const failure of failures) logger.error(`[basis] ${failure}`)
+    return 1
   }
   return runBunLint(false, join(basisDir(), 'eslint.compliance.config.mjs'))
 }
@@ -369,6 +374,10 @@ const doctor = (): number => {
   } else {
     const environment = ensureDevelopmentEnvironment(installRoot, false)
     for (const check of environment.checks) {
+      if (check.name === 'Git pre-commit hook' && check.detail.startsWith('not a Git work tree')) {
+        logger.info('[basis] Git pre-commit hook: not applicable (not a Git work tree)')
+        continue
+      }
       if (!check.ok) failures += 1
       logger.info(`[basis] ${check.name}: ${check.ok ? 'ok' : check.detail}`)
     }
@@ -407,8 +416,14 @@ const main = async (): Promise<void> => {
   }
 
   if (command === Command.Test) {
+    const root = resolveInstallRoot(basisDir())
+    const failures = consumerEnvironmentFailures(root)
+    if (failures.length > 0) {
+      for (const failure of failures) logger.error(`[basis] ${failure}`)
+      process.exit(1)
+    }
     const { runTest } = await import('./testing-command')
-    process.exit(await runTest(args))
+    process.exit(await runTest(args, root))
   }
 
   if (command === Command.Database) {

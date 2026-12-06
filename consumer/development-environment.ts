@@ -90,11 +90,14 @@ export function ensureDevelopmentEnvironment(
     const existing = read(bunfigPath)
     const serve = ensureServeStaticConfig(existing)
     const preload = ensureTestPreloadConfig(serve.text)
-    if (write && preload.changed) {
+    if (write && (serve.changed || preload.changed)) {
       writeFileSync(bunfigPath, preload.text)
       changed = true
       if (serve.changed) changes.push('registered the development server plugin in bunfig.toml')
-      if (!serve.changed || preload.changed) changes.push('registered the mandatory test preload in bunfig.toml')
+      if (preload.changed) changes.push('registered the mandatory test preload in bunfig.toml')
+    }
+    if (ensureTestPreloadConfig(preload.text).changed) {
+      throw new Error('Failed to establish the mandatory [test] preload in bunfig.toml')
     }
     if (serve.changed) {
       checks.push(fail(

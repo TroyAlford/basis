@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { assert, assertDoctorOk, assertEslintSurface, assertMarkdownSurface, assertNodeFree, assertPatchesActive, assertStylelintSurface, initApp, makeTempDir, makeToolPath, run, runAllowFailure } from './harness'
 
@@ -47,10 +47,11 @@ const main = (): void => {
       join(app, 'AGENTS.md'),
       '# Application instructions\n\nKeep this application-specific guidance.\n',
     )
-    writeFileSync(join(app, 'ordinary.test.ts'), `import { checksum } from 'basis/utilities'
+    mkdirSync(join(app, 'tests with space'), { recursive: true })
+    writeFileSync(join(app, 'tests with space', 'ordinary.test.ts'), `import { checksum } from 'basis/utilities'
 import { expect, test } from 'bun:test'
 
-test('basis test unit executes ordinary tests', () => {
+test('basis test unit executes ordinary tests in a spaced directory', () => {
   expect(checksum('consumer')).toHaveLength(64)
 })
 `)
@@ -67,18 +68,30 @@ test('basis test unit executes ordinary tests', () => {
     )
     const hookPath = resolve(app, run(['git', 'rev-parse', '--git-path', 'hooks/pre-commit'], app, env).trim())
     assert(existsSync(hookPath), 'Basis pre-commit hook installed')
-    assert(readFileSync(hookPath, 'utf8').includes('bun basis compliance'), 'pre-commit invokes Basis compliance')
+    assert(
+      readFileSync(hookPath, 'utf8').includes('exec bun ./node_modules/.bin/basis compliance'),
+      'pre-commit invokes the installed Basis executable directly',
+    )
+    assert((statSync(hookPath).mode & 0o111) !== 0, 'Basis pre-commit hook is executable')
 
     const basisBinEarly = join(app, 'node_modules', '.bin', 'basis')
     assertDoctorOk(app, env)
-    run(['bun', basisBinEarly, 'test', 'unit'], app, env)
-    run(['bun', basisBinEarly, 'compliance'], app, env)
+    const unitOutput = run(['bun', 'basis', 'test', 'unit'], app, env)
+    assert(
+      unitOutput.includes('basis test unit executes ordinary tests in a spaced directory'),
+      'canonical command executes a nested test path containing a space',
+    )
+    run(['bun', 'basis', 'compliance'], app, env)
+    assert(
+      runAllowFailure(['bun', 'basis', 'test', 'nope'], app, env).exitCode !== 0,
+      'invalid test subcommand fails',
+    )
 
     writeFileSync(
       join(app, 'failure.test.ts'),
       'import { expect, test } from \'bun:test\'\n\ntest(\'native failure propagates\', () => { expect(1).toBe(2) })\n',
     )
-    const failedTest = runAllowFailure(['bun', basisBinEarly, 'test', 'unit'], app, env)
+    const failedTest = runAllowFailure(['bun', 'basis', 'test', 'unit'], app, env)
     assert(failedTest.exitCode !== 0, 'native test failure propagates through the Basis CLI')
     rmSync(join(app, 'failure.test.ts'), { force: true })
 
@@ -105,21 +118,123 @@ test('basis test unit executes ordinary tests', () => {
     run(['git', 'add', 'src/NonCompliant.ts'], app, env)
     run(['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'compliant source'], app, env)
 
+    const manifestPath = join(app, 'package.json')
+    const shadowManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      scripts?: Record<string, string>,
+    }
+    shadowManifest.scripts = { ...(shadowManifest.scripts ?? {}), basis: 'true' }
+    writeFileSync(manifestPath, `${JSON.stringify(shadowManifest, null, 2)}\n`)
+    writeFileSync(join(app, 'src', 'Shadow.ts'), 'export const shadow = 1\n')
+    run(['git', 'add', 'package.json', 'src/Shadow.ts'], app, env)
+    const shadowCommit = runAllowFailure(
+      ['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'shadowing basis script'],
+      app,
+      env,
+    )
+    assert(shadowCommit.exitCode !== 0, 'a basis package script cannot shadow the compliance hook')
+    assert(
+      `${shadowCommit.stdout}\n${shadowCommit.stderr}`.includes('script named "basis"'),
+      'shadowing script is reported by the actual Basis executable',
+    )
+    delete shadowManifest.scripts.basis
+    writeFileSync(manifestPath, `${JSON.stringify(shadowManifest, null, 2)}\n`)
+    run(['git', 'add', 'package.json'], app, env)
+    run(['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'remove shadowing script'], app, env)
+
+    chmodSync(hookPath, 0o644)
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      'doctor rejects a nonexecutable pre-commit hook',
+    )
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      'compliance rejects a nonexecutable pre-commit hook',
+    )
+    run(['bun', 'install', '--force'], app, env)
+    assert((statSync(hookPath).mode & 0o111) !== 0, 'reinstall restores executable hook permissions')
+    assertDoctorOk(app, env)
+
+    const canonicalHook = readFileSync(hookPath, 'utf8')
+    writeFileSync(
+      hookPath,
+      canonicalHook.replace('# >>> basis:pre-commit >>>', 'exit 0\n# >>> basis:pre-commit >>>'),
+    )
+    chmodSync(hookPath, 0o755)
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      'doctor rejects executable content before the Basis hook block',
+    )
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      'compliance rejects executable content before the Basis hook block',
+    )
+    rmSync(hookPath, { force: true })
+    run(['bun', 'install', '--force'], app, env)
+    assert(
+      !readFileSync(hookPath, 'utf8').includes('exit 0'),
+      'reinstall restores the canonical Basis hook',
+    )
+
+    writeFileSync(join(app, 'bunfig.toml'), '[test]\npreload = ["basis/testing/bun"]\n')
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      'doctor rejects a missing development server configuration',
+    )
+    assert(
+      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      'compliance rejects a missing development server configuration',
+    )
+    run(['bun', 'install', '--force'], app, env)
+    assert(
+      readFileSync(join(app, 'bunfig.toml'), 'utf8').includes('basis/serve'),
+      'reinstall restores the development server plugin',
+    )
+
+    const marker = join(app, 'native-ran.txt')
+    writeFileSync(
+      join(app, 'guard.test.ts'),
+      [
+        'import { writeFileSync } from \'node:fs\'',
+        'import { test } from \'bun:test\'',
+        '',
+        `test('must not run', () => { writeFileSync(${JSON.stringify(marker)}, 'ran') })`,
+        '',
+      ].join('\n'),
+    )
+    writeFileSync(join(app, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
+    const missingPreload = runAllowFailure(['bun', 'basis', 'test', 'unit'], app, env)
+    assert(missingPreload.exitCode !== 0, 'canonical test command rejects a missing preload')
+    assert(!existsSync(marker), 'native test callback did not run without the mandatory preload')
+    rmSync(join(app, 'guard.test.ts'), { force: true })
+    run(['bun', 'install', '--force'], app, env)
+    assert(
+      readFileSync(join(app, 'bunfig.toml'), 'utf8').includes('basis/testing/bun'),
+      'reinstall restores the mandatory test preload',
+    )
+
+    const reversedAgents = [
+      '# Application instructions',
+      '',
+      'Keep this application-specific guidance.',
+      '',
+      '<!-- <<< basis:agent-guidance <<< -->',
+      'old basis section',
+      '<!-- >>> basis:agent-guidance >>> -->',
+      '',
+    ].join('\n')
+    writeFileSync(join(app, 'AGENTS.md'), reversedAgents)
+    assert(
+      runAllowFailure(['bun', 'install', '--force'], app, env).exitCode !== 0,
+      'installation rejects reversed agent-guidance markers',
+    )
+    assert(
+      readFileSync(join(app, 'AGENTS.md'), 'utf8') === reversedAgents,
+      'reversed agent-guidance markers do not corrupt unrelated instructions',
+    )
     writeFileSync(
       join(app, 'AGENTS.md'),
       '# Application instructions\n\nKeep this application-specific guidance.\n',
     )
-    rmSync(hookPath, { force: true })
-    writeFileSync(join(app, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
-    assert(
-      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
-      'doctor fails without mandatory configuration',
-    )
-    assert(
-      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
-      'compliance fails without mandatory configuration',
-    )
-
     run(['bun', 'install', '--force'], app, env)
     const restoredAgents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
     assert(
@@ -130,13 +245,16 @@ test('basis test unit executes ordinary tests', () => {
       restoredAgents.split('<!-- >>> basis:agent-guidance >>> -->').length === 2,
       'reinstall does not duplicate the Basis agent-guidance section',
     )
-    assert(readFileSync(hookPath, 'utf8').includes('bun basis compliance'), 'reinstall restores the pre-commit hook')
+    assert(
+      readFileSync(hookPath, 'utf8').includes('exec bun ./node_modules/.bin/basis compliance'),
+      'reinstall restores the canonical pre-commit hook',
+    )
     assert(
       readFileSync(join(app, 'bunfig.toml'), 'utf8').includes('basis/testing/bun'),
       'reinstall restores the mandatory test preload',
     )
     assertDoctorOk(app, env)
-    run(['bun', basisBinEarly, 'compliance'], app, env)
+    run(['bun', 'basis', 'compliance'], app, env)
 
     mkdirSync(join(app, 'emitters'), { recursive: true })
     writeFileSync(join(app, 'graph.ts'), `import { FieldType, Graph } from 'basis/server'
@@ -208,6 +326,22 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
     assertStylelintSurface(isolated, env)
     assertPatchesActive(isolated)
     assertDoctorOk(isolated, env)
+
+    /*
+     * A Basis installation below an existing Git root cannot own the effective
+     * hook. Installation must fail instead of reporting a partial environment.
+     */
+    const parent = join(workspace, 'git-parent')
+    initApp(parent, spec)
+    const nested = join(parent, 'nested-app')
+    initApp(nested, spec)
+    rmSync(join(nested, '.git'), { force: true, recursive: true })
+    const nestedFailure = runAllowFailure(['bun', 'install'], nested, env)
+    assert(nestedFailure.exitCode !== 0, 'non-root Git installation fails')
+    assert(
+      `${nestedFailure.stdout}\n${nestedFailure.stderr}`.includes('Git repository root'),
+      'non-root Git installation names the required remediation',
+    )
 
     /*
      * A consumer that declares a host capability the machine cannot provide

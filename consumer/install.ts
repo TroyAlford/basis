@@ -69,7 +69,13 @@ const main = (): void => {
     for (const change of environment.changes) {
       process.stdout.write(`[basis] ${change}\n`)
     }
-    const hook = environment.checks.find(check => check.name === 'Git pre-commit hook')
+
+    const verified = ensureDevelopmentEnvironment(rootDir, false)
+    const failures = verified.checks.filter(check => !check.ok)
+    if (failures.length > 0) {
+      throw new Error(failures.map(check => `${check.name}: ${check.detail}`).join('\n'))
+    }
+    const hook = verified.checks.find(check => check.name === 'Git pre-commit hook')
     if (hook?.detail.startsWith('not a Git work tree') === true) {
       process.stdout.write('[basis] Git pre-commit enforcement is not installed for this non-Git project\n')
     }

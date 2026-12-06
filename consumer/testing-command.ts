@@ -1,21 +1,17 @@
-import type { TestLane } from 'basis/testing'
-import { testLane } from 'basis/testing'
 import { runAsync } from 'basis/utilities'
 import { readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
+// The CLI owns file selection and must reuse the canonical internal classifier.
+// eslint-disable-next-line @basis/no-direct-testing-internals
+import type { TestLane } from '../libraries/testing/caller'
+// eslint-disable-next-line @basis/no-direct-testing-internals
+import { testLane } from '../libraries/testing/caller'
 
 /** Directories Basis never descends into while selecting tests. */
 const SKIPPED_DIRECTORIES = new Set(['.basis', '.git', 'node_modules'])
 
 /** The lane execution order for a bare `basis test`. */
 const LANES: readonly TestLane[] = ['unit', 'screenshots', 'e2e']
-
-/** The supported subcommands after `basis test`. */
-const SUBCOMMANDS: Readonly<Record<string, TestLane>> = {
-  e2e: 'e2e',
-  screenshots: 'screenshots',
-  unit: 'unit',
-}
 
 /**
  * Recursively collect regular test files beneath one directory.
@@ -47,7 +43,7 @@ function collect(root: string, directory: string): string[] {
 function requestedLanes(args: readonly string[]): readonly TestLane[] | null {
   if (args.length === 0) return LANES
   if (args.length !== 1) return null
-  const lane = SUBCOMMANDS[args[0] as string]
+  const lane = LANES.find(candidate => candidate === args[0])
   return lane === undefined ? null : [lane]
 }
 
@@ -74,20 +70,23 @@ async function runLane(root: string, lane: TestLane, files: readonly string[]): 
 /**
  * Execute the canonical Basis test command.
  * @param args - Arguments after `test`.
+ * @param root - Project root used by selection and execution.
  * @returns The process exit code.
  */
-export async function runTest(args: readonly string[]): Promise<number> {
+export async function runTest(args: readonly string[], root: string): Promise<number> {
   const lanes = requestedLanes(args)
   if (lanes === null) {
     process.stderr.write('usage: bun basis test [unit|screenshots|e2e]\n')
     return 1
   }
 
-  const root = process.cwd()
   const files = collect(root, root).sort()
   for (const lane of lanes) {
     const selected = files.filter(file => testLane(file) === lane)
-    if (selected.length === 0) continue
+    if (selected.length === 0) {
+      process.stdout.write(`[basis] no ${lane} test files found.\n`)
+      continue
+    }
     try {
       const code = await runLane(root, lane, selected)
       if (code !== 0) return code

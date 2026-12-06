@@ -1,5 +1,5 @@
 import { run } from 'basis/utilities'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 
 /** Marker that starts the Basis-owned pre-commit block. */
@@ -8,13 +8,15 @@ const START_MARKER = '# >>> basis:pre-commit >>>'
 /** Marker that ends the Basis-owned pre-commit block. */
 const END_MARKER = '# <<< basis:pre-commit <<<'
 
-/** The Basis-owned hook block. */
-const BLOCK = [
+/** The complete canonical Basis pre-commit hook. */
+const CANONICAL_HOOK = [
+  '#!/bin/sh',
   START_MARKER,
   'root="$(git rev-parse --show-toplevel)" || exit 1',
   'cd "$root" || exit 1',
-  'exec bun basis compliance',
+  'exec bun ./node_modules/.bin/basis compliance',
   END_MARKER,
+  '',
 ].join('\n')
 
 /** The recognized pre-commit hook status. */
@@ -24,7 +26,7 @@ export type GitHookStatus = 'conflict' | 'installed' | 'missing' | 'not-git'
 export interface GitHookResult {
   /** Whether the hook file changed. */
   changed: boolean,
-  /** Conflict or remediation detail, when applicable. */
+  /** Conflict, missing, or non-applicable detail. */
   detail?: string,
   /** Effective hook path, when the root is a Git repository. */
   path?: string,
@@ -50,6 +52,40 @@ function git(root: string, args: readonly string[]): ReturnType<typeof run> {
  */
 function count(text: string, marker: string): number {
   return text.split(marker).length - 1
+}
+
+/**
+ * Detect whether any executable permission bit is set.
+ * @param mode - File mode.
+ * @returns Whether the file is executable.
+ */
+function executable(mode: number): boolean {
+  return (mode & 0o111) !== 0
+}
+
+/**
+ * Classify one existing hook document as canonical, upgradable, or unrelated.
+ * @param existing - Hook contents.
+ * @returns The classification.
+ */
+function classify(existing: string): 'canonical' | 'conflict' | 'upgradable' {
+  const starts = count(existing, START_MARKER)
+  const ends = count(existing, END_MARKER)
+  if (starts === 0 && ends === 0) return 'conflict'
+  if (starts !== 1 || ends !== 1) return 'conflict'
+
+  const start = existing.indexOf(START_MARKER)
+  const end = existing.indexOf(END_MARKER)
+  if (end < start) return 'conflict'
+
+  const before = existing.slice(0, start)
+  const after = existing.slice(end + END_MARKER.length)
+  const beforeLines = before.split('\n').filter(line => line.trim().length > 0)
+  if (beforeLines.length > 1) return 'conflict'
+  if (beforeLines.length === 1 && !beforeLines[0].startsWith('#!')) return 'conflict'
+  if (after.trim().length > 0) return 'conflict'
+
+  return existing === CANONICAL_HOOK ? 'canonical' : 'upgradable'
 }
 
 /**
@@ -87,34 +123,25 @@ function hookPath(root: string): { path?: string, result?: GitHookResult } {
 }
 
 /**
- * Build the desired hook document, preserving unrelated lines when updating.
- * @param existing - Current hook contents, when the hook exists.
- * @returns The desired hook contents.
- */
-function desiredHook(existing?: string): string {
-  if (existing === undefined) return `#!/bin/sh\n${BLOCK}\n`
-  const start = existing.indexOf(START_MARKER)
-  const end = existing.indexOf(END_MARKER) + END_MARKER.length
-  const replaced = `${existing.slice(0, start)}${BLOCK}${existing.slice(end)}`
-  return replaced.startsWith('#!') ? replaced : `#!/bin/sh\n${replaced}`
-}
-
-/**
  * Inspect or install the mandatory Basis pre-commit hook.
  *
- * A non-Git directory is reported as `not-git` and is not an installation
- * failure. An unrelated existing hook or `core.hooksPath` configuration is a
- * conflict and is never overwritten. A recognized Basis block is updated in
- * place, so reinstalling does not duplicate it.
+ * The hook is entirely Basis-owned: unrelated executable content, reversed or
+ * duplicated markers, symbolic links, and nonregular files are conflicts. A
+ * complete older Basis-owned hook is upgraded in place. A missing file or mode
+ * is written only when `write` is true, and conflicts always throw in that mode.
  * @param root - Consumer project root.
- * @param write - Whether a missing or outdated hook may be written.
+ * @param write - Whether the hook may be written or repaired.
  * @returns The hook status, effective path, and change state.
  * @throws {Error} When a conflict is found and `write` is true.
  */
 export function ensureGitHook(root: string, write: boolean): GitHookResult {
   const top = git(root, ['rev-parse', '--show-toplevel'])
   if (top.exitCode !== 0) {
-    return { changed: false, detail: 'not a Git work tree', status: 'not-git' }
+    const detail = top.stderr.trim() || 'git rev-parse --show-toplevel failed'
+    if (/not a git repository/i.test(detail)) {
+      return { changed: false, detail: 'not a Git work tree', status: 'not-git' }
+    }
+    return { changed: false, detail, status: 'conflict' }
   }
   if (resolve(top.stdout.trim()) !== resolve(root)) {
     return {
@@ -135,26 +162,68 @@ export function ensureGitHook(root: string, write: boolean): GitHookResult {
   }
 
   const path = located.path as string
-  const existing = existsSync(path) ? readFileSync(path, 'utf8') : undefined
-  if (existing !== undefined) {
-    const starts = count(existing, START_MARKER)
-    const ends = count(existing, END_MARKER)
-    if (starts !== 1 || ends !== 1) {
-      const detail =
-        `Existing pre-commit hook ${path} is not a recognized Basis hook. ` +
-        'Move or merge its behavior into the Basis hook before reinstalling.'
-      if (write) throw new Error(detail)
+  let state
+  try {
+    state = lstatSync(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT') {
+      const detail = error instanceof Error ? error.message : String(error)
+      if (write) throw new Error(detail, { cause: error })
       return { changed: false, detail, path, status: 'conflict' }
     }
   }
 
-  const desired = desiredHook(existing)
-  const changed = existing !== desired
-  if (changed && write) {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, desired)
-    chmodSync(path, 0o755)
+  if (state !== undefined && state.isSymbolicLink()) {
+    const detail =
+      `Existing pre-commit hook ${path} is a symbolic link; ` +
+      'replace it with a regular Basis-owned hook file.'
+    if (write) throw new Error(detail)
+    return { changed: false, detail, path, status: 'conflict' }
+  }
+  if (state !== undefined && !state.isFile()) {
+    const detail =
+      `Existing pre-commit hook ${path} is not a regular file; ` +
+      'replace it with a regular Basis-owned hook file.'
+    if (write) throw new Error(detail)
+    return { changed: false, detail, path, status: 'conflict' }
   }
 
-  return { changed, path, status: changed ? 'missing' : 'installed' }
+  const existing = state === undefined ? undefined : readFileSync(path, 'utf8')
+  if (existing !== undefined && classify(existing) === 'conflict') {
+    const detail =
+      `Existing pre-commit hook ${path} is not a complete Basis-owned hook. ` +
+      'Remove its executable content before reinstalling Basis.'
+    if (write) throw new Error(detail)
+    return { changed: false, detail, path, status: 'conflict' }
+  }
+
+  const needsContent = existing !== CANONICAL_HOOK
+  const needsMode = state !== undefined && !executable(state.mode)
+  if (!write) {
+    if (needsContent) {
+      return {
+        changed: true,
+        detail: 'the effective Git pre-commit hook is missing or outdated; run bun install.',
+        path,
+        status: 'missing',
+      }
+    }
+    if (needsMode) {
+      return {
+        changed: false,
+        detail: 'the effective Git pre-commit hook is not executable; run bun install.',
+        path,
+        status: 'missing',
+      }
+    }
+    return { changed: false, path, status: 'installed' }
+  }
+
+  if (needsContent) {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, CANONICAL_HOOK)
+  }
+  if (needsContent || needsMode) chmodSync(path, 0o755)
+  return { changed: needsContent || needsMode, path, status: 'installed' }
 }

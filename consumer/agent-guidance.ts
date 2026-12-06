@@ -76,7 +76,11 @@ export function ensureAgentGuidance(existing: string): AgentGuidanceConfig {
 
   if (starts === 1) {
     const start = existing.indexOf(AGENT_GUIDANCE_START)
-    const end = existing.indexOf(AGENT_GUIDANCE_END) + AGENT_GUIDANCE_END.length
+    const endMarker = existing.indexOf(AGENT_GUIDANCE_END)
+    if (endMarker < start) {
+      throw new Error('AGENTS.md has its Basis agent-guidance closing marker before the opening marker')
+    }
+    const end = endMarker + AGENT_GUIDANCE_END.length
     const text = `${existing.slice(0, start)}${AGENT_GUIDANCE_SECTION}${existing.slice(end)}`
     return { changed: text !== existing, text }
   }
