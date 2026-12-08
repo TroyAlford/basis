@@ -120,19 +120,19 @@ Application journeys use the transactional `e2e()` registration. Basis prepares 
 
 ```tsx
 // Deck.e2e.ts
+import { expect } from 'bun:test'
 import { e2e, matchScreenshot } from 'basis/testing'
 
-e2e('renders the application', async ({ database, request, visit }) => {
-  await request('/api/deck')
-  await visit('/deck', async page => {
+e2e('renders the application', async ({ browser, database, server }) => {
+  await database.create('Note', { title: 'Draft' })
+  expect((await server.request('/api/notes')).status).toBe(200)
+  await browser.visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
   })
-  // Direct database work runs in this test's rollback transaction.
-  await database.query('Note', { fields: ['id'] })
 })
 ```
 
-`e2e(label, callback, options?)` supports `actor` to bind the test transaction to a verified actor. `request(path, init?)` requests the shared application over HTTP, and `visit(path, options?, fn)` opens a fresh browser context with the deterministic network policy. The browser and HTTP requests see committed application state; only the callback's `database` is transaction-scoped, and every write through it rolls back. The registration only accepts `.e2e` files and the E2E lane.
+`e2e(label, callback, options?)` exposes only `database`, `server`, and `browser`; database-only destructuring is valid. `database` is the canonical restricted app-role capability bound to the test transaction. `server.request(path, init?)` and `browser.visit(path, options?, fn)` carry an opaque execution association into the same borrowed transaction, so direct writes, HTTP responses, and browser pages observe one another. Every write rolls back when the callback settles. `actor` binds direct database work to a verified actor; it never overrides a verified request identity. WebSocket and SSE execution are unsupported in this mode and fail closed.
 
 The legacy child-process `withServer({ entry })` fixture remains during the migration. It starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run. New journeys should use `e2e()`.
 
@@ -157,7 +157,7 @@ Bun evaluates each preload once before the suite, so the awaited call boots the 
 
 ### Isolation
 
-The browser side stays deterministic: the E2E context's `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. Server state is shared across the run. Use the test's transaction-scoped `database` for direct state changes; those writes roll back when the test ends.
+The browser side stays deterministic: the E2E context's `browser.visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to the shared application, runs `fn`, then disposes the page. Server and browser work share the test transaction; writes roll back when the test ends.
 
 ### Run-scoped cleanup
 

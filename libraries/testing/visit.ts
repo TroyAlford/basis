@@ -2,6 +2,7 @@ import type { Page } from 'playwright'
 import type { Viewport } from './browser'
 import { withPage } from './browser'
 import type { NetworkOptions } from './network'
+import type { NetworkExecution } from './network'
 import { installNetwork } from './network'
 
 /** Options for one deterministic application visit. */
@@ -15,6 +16,12 @@ export interface VisitOptions extends NetworkOptions {
 /** A visit callback receiving the navigated page. */
 export type VisitCallback<T> = (page: Page) => Promise<T> | T
 
+/** Internal execution association carried by a transactional E2E visit. */
+export interface VisitExecution {
+  /** Opaque association token. */
+  readonly token: string,
+}
+
 /** One deterministic page visitor for a running application. */
 export interface Visit {
   <T>(path: string, fn: VisitCallback<T>): Promise<T>,
@@ -24,9 +31,10 @@ export interface Visit {
 /**
  * Build the deterministic page visitor for one running application.
  * @param url - Base application URL.
+ * @param execution - Optional transactional E2E association.
  * @returns The visit function.
  */
-export function createVisit(url: string): Visit {
+export function createVisit(url: string, execution?: VisitExecution): Visit {
   return async <T>(
     path: string,
     optionsOrFn: VisitOptions | VisitCallback<T>,
@@ -36,7 +44,10 @@ export function createVisit(url: string): Visit {
     const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
 
     return await withPage(async page => {
-      await installNetwork(page, visitOptions)
+      const networkExecution: NetworkExecution | undefined = execution === undefined
+        ? undefined
+        : { origin: url, token: execution.token }
+      await installNetwork(page, visitOptions, networkExecution)
       if (visitOptions.init) await visitOptions.init(page)
       await page.goto(`${url}${path}`, { waitUntil: 'load' })
       return await callback(page)

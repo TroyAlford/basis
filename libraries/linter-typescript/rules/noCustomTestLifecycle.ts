@@ -70,7 +70,7 @@ export const noCustomTestLifecycle: Rule.RuleModule = {
       noCustomTestLifecycle: [
         'Manual shared-fixture start/stop orchestration is not allowed.',
         ' Add `basis/testing/bun` to the `[test] preload` list in `bunfig.toml`',
-        ' and acquire fixtures per test with `withServer` and `withDatabase`.',
+        ' and acquire fixtures per test with `e2e()`, `withServer`, and `withDatabase`.',
       ].join(''),
     },
     schema: [],

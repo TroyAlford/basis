@@ -8,6 +8,8 @@ import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
 import { Builder } from './Builder'
 import { NullDatabase } from './Database'
+import type { ExecutionAssociation } from './ExecutionAssociation'
+import { EXECUTION_HEADER, registerExecution, removeExecution } from './ExecutionAssociation'
 import { Graph } from './Graph'
 import type { MigrationArtifact } from './Schema'
 import { physicalHash } from './Schema'
@@ -579,6 +581,61 @@ describe('Server graph configuration', () => {
       signals: false,
     }, { artifact, database })).toThrow('does not match the configured application Graph')
     expect(close).not.toHaveBeenCalled()
+  })
+
+  test('fails closed when a prepared execution association is missing or stale', async () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'fixture',
+      superuser: true,
+      targetHash: physicalHash(graph.physicalSchema('basis_app', true)),
+    } as MigrationArtifact
+    const token = 'execution-association-test'
+    registerExecution({
+      asOwner: async () => { throw new Error('unused') },
+      database: {} as never,
+      end: () => undefined,
+      openAdmin: async () => { throw new Error('unused') },
+      runRequest: async work => await work(),
+      settle: async () => undefined,
+      token,
+      withActor: async (_actor, work) => await work(),
+    } as ExecutionAssociation)
+    const server = new Server()
+      .graph(graph)
+      .sse('events', () => undefined)
+      .start({
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+        signals: false,
+      }, { artifact, database: new NullDatabase(), execution: true })
+
+    try {
+      const missing = await server.handle(new Request('http://127.0.0.1/api/ping'))
+      expect(missing?.status).toBe(409)
+      const stale = await server.handle(new Request('http://127.0.0.1/api/ping', {
+        headers: { [EXECUTION_HEADER]: 'stale' },
+      }))
+      expect(stale?.status).toBe(409)
+      const socketRequest = new Request('http://127.0.0.1/socket', {
+        headers: { [EXECUTION_HEADER]: token, upgrade: 'websocket' },
+      })
+      socketRequest.headers.set('upgrade', 'websocket')
+      const socket = await server.handle(socketRequest)
+      expect(socket?.status).toBe(501)
+      const events = await server.handle(new Request('http://127.0.0.1/api/events', {
+        headers: { [EXECUTION_HEADER]: token },
+      }))
+      expect(events?.status).toBe(409)
+    } finally {
+      removeExecution(token)
+      await server.shutdown()
+    }
   })
 
   test('rejects a prepared artifact that conflicts with the configured migration', () => {

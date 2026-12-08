@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadApplicationModel } from '../server/source/ApplicationModel'
 import type { Database } from '../server/source/Database'
-import { createDatabase } from '../server/source/Database'
+import { createDatabase, PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { ManagedPostgresService } from '../server/source/ManagedPostgresService'
 import type { MigrationArtifact } from '../server/source/Schema'
@@ -20,6 +20,8 @@ export interface E2EEnvironment {
   readonly database: Database,
   /** The canonical application Graph. */
   readonly graph: Graph,
+  /** The owner-role pool used to open one rollback transaction per E2E test. */
+  readonly ownerDatabase: PostgresDatabase,
   /** The in-process application server. */
   readonly server: Server,
   /** The one managed service instance owned by this run. */
@@ -30,6 +32,7 @@ export interface E2EEnvironment {
 
 interface E2EState {
   database: Database | null,
+  ownerDatabase: PostgresDatabase | null,
   server: Server | null,
   service: ManagedPostgresService | null,
 }
@@ -53,6 +56,7 @@ async function prepare(): Promise<E2EEnvironment> {
   const installation = tempDirectory('e2e')
   const current: E2EState = {
     database: null,
+    ownerDatabase: null,
     server: null,
     service: null,
   }
@@ -73,6 +77,9 @@ async function prepare(): Promise<E2EEnvironment> {
   })
   current.database = database
   await database.connect()
+  const ownerDatabase = new PostgresDatabase(await service.ownerUrl(), model.graph.definitions)
+  current.ownerDatabase = ownerDatabase
+  await ownerDatabase.connect()
   assertNotDisposed()
 
   await database.asOwner(async owner => {
@@ -100,7 +107,7 @@ async function prepare(): Promise<E2EEnvironment> {
   current.server = server
   server.start(
     { hmr: false, hostname: '127.0.0.1', port: 0, signals: false },
-    { artifact: model.artifact, database },
+    { artifact: model.artifact, database, execution: true },
   )
   assertNotDisposed()
   await server.ready()
@@ -111,6 +118,7 @@ async function prepare(): Promise<E2EEnvironment> {
     artifact: model.artifact,
     database,
     graph: model.graph,
+    ownerDatabase,
     server,
     service,
     url,
@@ -154,6 +162,9 @@ export function disposeE2E(): Promise<void> {
     }
     if (current.database !== null && !ownsDatabase) {
       await cleanupStep('database shutdown', () => current.database?.close(), errors)
+    }
+    if (current.ownerDatabase !== null) {
+      await cleanupStep('owner database shutdown', () => current.ownerDatabase?.close(), errors)
     }
     if (current.service !== null) {
       await cleanupStep(

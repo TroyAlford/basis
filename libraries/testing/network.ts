@@ -1,4 +1,5 @@
 import type { Page } from 'playwright'
+import { EXECUTION_HEADER } from '../server/source/ExecutionAssociation'
 
 /** A response a {@link NetworkOptions.stubs} entry fulfils with. */
 export interface StubResponse {
@@ -6,6 +7,14 @@ export interface StubResponse {
   body: string,
   /** Response content type. Defaults to `text/javascript`. */
   contentType?: string,
+}
+
+/** One transactional E2E execution association applied only to its application origin. */
+export interface NetworkExecution {
+  /** Application origin whose requests carry the association. */
+  readonly origin: string,
+  /** Opaque association token. */
+  readonly token: string,
 }
 
 /** Network policy for a page. */
@@ -58,8 +67,13 @@ export const isRequestAllowed = (url: string, options: NetworkOptions = {}): boo
  * so a later stub wins for the URLs it matches.
  * @param page - The page to constrain.
  * @param options - Allowed hosts and stubs.
+ * @param execution - Optional same-origin transactional execution association.
  */
-export async function installNetwork(page: Page, options: NetworkOptions = {}): Promise<void> {
+export async function installNetwork(
+  page: Page,
+  options: NetworkOptions = {},
+  execution?: NetworkExecution,
+): Promise<void> {
   await page.route('**', route => (
     isRequestAllowed(route.request().url(), options) ? route.continue() : route.abort()
   ))
@@ -70,6 +84,16 @@ export async function installNetwork(page: Page, options: NetworkOptions = {}): 
       body: stub.body,
       contentType: stub.contentType ?? 'text/javascript',
       status: 200,
+    }))
+  }
+
+  if (execution) {
+    const origin = execution.origin.replace(/\/$/, '')
+    await page.route(`${origin}/**`, route => route.continue({
+      headers: {
+        ...route.request().headers(),
+        [EXECUTION_HEADER]: execution.token,
+      },
     }))
   }
 }

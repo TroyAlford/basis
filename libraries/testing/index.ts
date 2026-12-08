@@ -19,7 +19,7 @@ export { comparePng } from './snapshots'
 export type { ScreenshotComparison, ScreenshotOptions } from './snapshots'
 
 export { e2e } from './e2e'
-export type { E2EBody, E2EContext, E2EDatabase, E2EOptions, E2ERegistration } from './e2e'
+export type { E2EBody, E2EBrowser, E2EContext, E2EOptions, E2ERegistration, E2EServer } from './e2e'
 
 export { withDatabase } from './withDatabase'
 export type { WithDatabaseContext, WithDatabaseOptions } from './withDatabase'

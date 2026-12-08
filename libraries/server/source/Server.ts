@@ -24,7 +24,7 @@ import type { RouteContext } from '../types/RouteContext'
 import type { RouteRegistrar } from '../types/RouteRegistrar'
 import type { Socket, SocketHandlers } from '../types/Socket'
 import type { SseHandler } from '../types/SseChannel'
-import { runAsActor } from './ActorContext'
+import { runAsRequestActor } from './ActorContext'
 import { Authorization } from './Authorization'
 import type { ControllerClass } from './Controller'
 import type { ComposedRoute } from './ControllerRoutes'
@@ -34,6 +34,7 @@ import { Cookies, serializeCookie } from './Cookies'
 import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
 import { createDatabase, databaseOperations, NullDatabase, openAdmin } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
+import { EXECUTION_HEADER, runWithExecution } from './ExecutionAssociation'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
 import type { Graph } from './Graph'
@@ -167,6 +168,8 @@ export interface PreparedServerInput {
   readonly artifact: MigrationArtifact,
   /** The already connected canonical database capability. */
   readonly database: Database,
+  /** Whether to require transactional E2E request associations. */
+  readonly execution?: boolean,
 }
 
 /**
@@ -198,6 +201,7 @@ export class Server<
   #closing: Promise<void> | null = null
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
+  #executionEnabled = false
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
   #lifecycleStartup: LifecycleHandler[] = []
@@ -351,6 +355,18 @@ export class Server<
   }
 
   /**
+   * Resolve the verified request identity without inheriting a test actor.
+   * @param request - The incoming request.
+   * @returns The canonical verified user id, or null.
+   */
+  async #resolveRequestIdentity(request: Request): Promise<string | null> {
+    const verified = this.#identity?.get(request) ?? null
+    if (!this.#authorization) return verified
+    const authorization = this.#authorization
+    return await runAsRequestActor({ id: null }, () => authorization.resolve(verified))
+  }
+
+  /**
    * Resolves the application context once for a request.
    * @param request - The incoming request.
    * @param identity - The verified canonical user id, or null.
@@ -423,20 +439,19 @@ export class Server<
     if (!match) return null
 
     if (!match.route.requiresContext) {
-      return match.route.handler(match.params, {
-        context: {} as AppContext,
-        db: this.#database,
-        identity: null,
-        logger: this.#logger,
-        request,
-      })
+      return await runAsRequestActor({ id: null }, async () => (
+        match.route.handler(match.params, {
+          context: {} as AppContext,
+          db: this.#database,
+          identity: null,
+          logger: this.#logger,
+          request,
+        })
+      ))
     }
 
-    const verified = this.#identity?.get(request) ?? null
-    const identity = this.#authorization
-      ? await this.#authorization.resolve(verified)
-      : verified
-    return runAsActor({ id: identity }, async () => {
+    const identity = await this.#resolveRequestIdentity(request)
+    return await runAsRequestActor({ id: identity }, async () => {
       const resolved = await this.#resolveContext(request, identity)
       const context: RouteContext<AppContext> = {
         context: resolved.context,
@@ -478,6 +493,9 @@ export class Server<
       for (const [template, handler] of this.#sse.entries()) {
         const params = parseTemplateURI(target, template)
         if (!params) continue
+        if (this.#executionEnabled) {
+          throw new Error('Basis: SSE is not supported in transactional E2E execution')
+        }
         if (request.method !== 'GET') {
           return new Response(null, {
             headers: { allow: 'GET' },
@@ -485,11 +503,8 @@ export class Server<
             statusText: 'Method Not Allowed',
           })
         }
-        const verified = this.#identity?.get(request) ?? null
-        const identity = this.#authorization
-          ? await this.#authorization.resolve(verified)
-          : verified
-        return runAsActor({ id: identity }, async () => {
+        const identity = await this.#resolveRequestIdentity(request)
+        return await runAsRequestActor({ id: identity }, async () => {
           const resolved = await this.#resolveContext(request, identity)
           const context = {
             context: resolved.context,
@@ -648,11 +663,10 @@ export class Server<
    * @returns The UI response.
    */
   async handleUI(request?: Request): Promise<Response> {
-    const verified = request && this.#identity ? this.#identity.get(request) : null
-    const identity = this.#authorization ? await this.#authorization.resolve(verified) : verified
+    const identity = request ? await this.#resolveRequestIdentity(request) : null
     const runtime: BasisRuntime = { ...this.runtime, identity }
 
-    return runAsActor({ id: identity }, async () => {
+    return await runAsRequestActor({ id: identity }, async () => {
       const resolved = request
         ? await this.#resolveContext(request, identity)
         : { context: {} as AppContext, cookies: [], headers: new Headers() }
@@ -1016,6 +1030,7 @@ export class Server<
       version = Bun.env.VERSION ?? 'development',
     } = options
     if (prepared) this.#assertPreparedArtifact(prepared.artifact)
+    this.#executionEnabled = prepared?.execution ?? false
     assertBasisServerCompatible()
     this.#lifecycleStartupRun = null
     this.#lifecycleShutdownRun = null
@@ -1237,7 +1252,7 @@ export class Server<
         }
         const enrolled = await this.#authorization.enrollIdentity(provider, subject, profile)
         if (enrolled === null || onEnrolled === undefined) return enrolled
-        await runAsActor({ id: enrolled }, async () => {
+        await runAsRequestActor({ id: enrolled }, async () => {
           await onEnrolled({ db: databaseOperations(this.#database), id: enrolled })
         })
         return enrolled
@@ -1709,13 +1724,19 @@ export class Server<
   }
 
   /**
-   * Handles an incoming request across both modes.
+   * Dispatch one already-associated request across both modes.
    * @param request - The incoming request.
    * @returns The response, or `undefined` when a WebSocket upgrade is handled.
    */
-  handle = async (request: Request): Promise<Response | undefined> => {
+  #dispatch = async (request: Request): Promise<Response | undefined> => {
     // Every WebSocket upgrade is dispatched to a registered socket route.
     if (request.headers.get('upgrade') === 'websocket') {
+      if (this.#executionEnabled) {
+        return new Response(
+          'Basis: WebSocket execution is not supported in transactional E2E',
+          { status: 501 },
+        )
+      }
       const uri = parseURI(request.url)
       const match = this.#matchSocket(uri.path)
       if (match === null) {
@@ -1762,6 +1783,31 @@ export class Server<
       case 'api': return Server.BadRequest
       case 'assets': return this.handleAsset(uri, request)
       default: return this.handleUI(request)
+    }
+  }
+
+  /**
+   * Handle one incoming request, enforcing the prepared transactional association.
+   * @param request - The incoming request.
+   * @returns The response, or `undefined` when a WebSocket upgrade is handled.
+   */
+  handle = async (request: Request): Promise<Response | undefined> => {
+    if (!this.#executionEnabled) return await this.#dispatch(request)
+
+    const token = request.headers.get(EXECUTION_HEADER)
+    if (!token) {
+      return new Response(
+        'Basis: transactional E2E request is missing its execution association',
+        { status: 409 },
+      )
+    }
+    try {
+      return await runWithExecution(token, () => this.#dispatch(request))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      return new Response(`Basis: transactional E2E request rejected: ${detail}`, {
+        status: 409,
+      })
     }
   }
 

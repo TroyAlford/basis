@@ -2,8 +2,11 @@ import { runAsync } from 'basis/utilities'
 import type { TransactionSQL } from 'bun'
 import { SQL } from 'bun'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { currentActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
+import type { ExecutionAssociation } from './ExecutionAssociation'
+import { currentExecution, registerExecution, removeExecution, runInExecution } from './ExecutionAssociation'
 import { ManagedPostgresService } from './ManagedPostgresService'
 import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
 import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
@@ -738,6 +741,211 @@ export function transactionWithMutations(
   return proxy
 }
 
+/** Options for one canonical owner-rooted E2E execution transaction. */
+export interface ExecutionTransactionOptions {
+  /** Actor bound to direct test work, or null for anonymous. */
+  readonly actor: string | null,
+  /** Restricted application role selected for ordinary work. */
+  readonly appRole: string,
+  /** Canonical entity definitions used by bound Graph operations. */
+  readonly entities?: EntityDefinitions,
+  /** Application schema selected for the transaction search path. */
+  readonly schema: string,
+}
+
+/**
+ * Quote one PostgreSQL identifier.
+ * @param identifier - Role or schema name.
+ * @returns The quoted identifier.
+ */
+function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`
+}
+
+/**
+ * Run one E2E callback inside one owner-rooted, rollback-only transaction.
+ *
+ * Ordinary work uses the restricted application role; trusted administrative
+ * work switches to the owner role through an explicitly guarded scope on the
+ * same native transaction. The association resolves associated HTTP requests
+ * and the stable server database to this borrowed transaction.
+ * @param owner - Connected owner-role database capability.
+ * @param options - Actor, role, schema, and canonical definitions.
+ * @param work - Work receiving the live execution association.
+ * @returns The callback result after rollback.
+ */
+export async function withExecutionTransaction<T>(
+  owner: OwnerDatabase,
+  options: ExecutionTransactionOptions,
+  work: (association: ExecutionAssociation) => T | Promise<T>,
+): Promise<T> {
+  const token = randomUUID()
+  return await owner.tx(async transaction => (
+    transaction.test(async () => {
+      await transaction.unsafe(
+        `set local search_path to ${quoteIdentifier(options.schema)}, public, basis, pg_temp`,
+      ).simple()
+      await transaction.unsafe(`set local role ${quoteIdentifier(options.appRole)}`).simple()
+
+      let adminActive = false
+      let actorId = options.actor
+      let active = true
+      let accepting = true
+      let queue: Promise<void> = Promise.resolve()
+
+      const applyActor = async (id: string | null): Promise<void> => {
+        await transaction`SELECT set_config('actor.id', ${id ?? ''}, TRUE)`
+      }
+      const restoreRole = async (): Promise<void> => {
+        await transaction.unsafe(`set local role ${quoteIdentifier(options.appRole)}`).simple()
+      }
+      const restricted = new PostgresDatabase({
+        entities: options.entities,
+        guard: () => {
+          if (adminActive) {
+            throw new Error('Basis: ordinary E2E database access is unavailable during an admin scope')
+          }
+        },
+        transaction,
+      })
+      const database = databaseOperations(restricted)
+
+      const runRequest = <Result>(requestWork: () => Promise<Result>): Promise<Result> => {
+        if (!active || !accepting) {
+          return Promise.reject(new Error('Basis: transactional E2E execution has ended'))
+        }
+        const operation = queue.then(async () => {
+          if (!active) throw new Error('Basis: transactional E2E execution has ended')
+          return await requestWork()
+        })
+        queue = operation.then(() => undefined, () => undefined)
+        return operation
+      }
+
+      const openAdminScope = async (): Promise<AdminConnection> => {
+        if (adminActive) throw new Error('Basis: an E2E administrative scope is already active')
+        adminActive = true
+        try {
+          await transaction.unsafe('reset role').simple()
+        } catch (error) {
+          adminActive = false
+          throw error
+        }
+        let closed = false
+        const adminSql = new Proxy(transaction, {
+          apply: (target, _thisArg, args) => Reflect.apply(target, target, args),
+          get: (target, property) => {
+            if (property === 'begin') {
+              return async <Result>(
+                adminWork: (sql: TransactionSQL) => Result | Promise<Result>,
+              ): Promise<Result> => await runSavepoint(
+                target as unknown as TransactionSQL,
+                () => adminWork(target),
+              )
+            }
+            const value = Reflect.get(target, property, target)
+            if (typeof value !== 'function') return value
+            return (...args: unknown[]) => Reflect.apply(value, target, args)
+          },
+        }) as unknown as SQL
+        return {
+          close: async () => {
+            if (closed) return
+            closed = true
+            try {
+              await restoreRole()
+            } finally {
+              adminActive = false
+            }
+          },
+          sql: adminSql,
+        }
+      }
+
+      const asOwner = async <Result>(
+        ownerWork: (owner: OwnerDatabase) => Promise<Result>,
+      ): Promise<Result> => {
+        const admin = await openAdminScope()
+        const ownerDatabase = new PostgresDatabase({
+          entities: options.entities,
+          transaction,
+        })
+        try {
+          await ownerDatabase.connect()
+          return await ownerWork(databaseOperations(ownerDatabase))
+        } finally {
+          await ownerDatabase.close()
+          await admin.close()
+        }
+      }
+
+      const withActor = async <Result>(
+        requestActor: string | null,
+        requestWork: () => Result | Promise<Result>,
+      ): Promise<Result> => {
+        const previous = actorId
+        await applyActor(requestActor)
+        actorId = requestActor
+        let failed = false
+        let failure: unknown
+        let result: Result | undefined
+        try {
+          result = await requestWork()
+        } catch (error) {
+          failed = true
+          failure = error
+        }
+        let restoreFailed = false
+        let restoreFailure: unknown
+        try {
+          await applyActor(previous)
+          actorId = previous
+        } catch (error) {
+          restoreFailed = true
+          restoreFailure = error
+        }
+        if (failed && restoreFailed) {
+          throw new AggregateError(
+            [failure, restoreFailure],
+            'Basis: E2E actor restoration failed after request work',
+          )
+        }
+        if (failed) throw failure
+        if (restoreFailed) throw restoreFailure
+        return result as Result
+      }
+
+      const association: ExecutionAssociation = {
+        asOwner,
+        database,
+        end: () => {
+          if (!active) return
+          accepting = false
+          active = false
+          removeExecution(token)
+        },
+        openAdmin: openAdminScope,
+        runRequest,
+        settle: async () => {
+          accepting = false
+          await queue
+        },
+        token,
+        withActor,
+      }
+      registerExecution(association)
+      try {
+        await restricted.connect()
+        return await runInExecution(association, () => work(association))
+      } finally {
+        await association.settle()
+        association.end()
+        await restricted.close()
+      }
+    })
+  ))
+}
+
 /** The database capability used when a server has no database configured. */
 export class NullDatabase implements Database {
   #closed = false
@@ -921,13 +1129,22 @@ class ManagedDatabase implements Database {
   }
 
   /**
+   * The capability ordinary operations resolve to at this instant.
+   * @returns The active execution database, the managed pool, or null.
+   */
+  #capability(): OwnerDatabase | null {
+    return currentExecution()?.database ?? this.#database
+  }
+
+  /**
    * The pooled Bun SQL tagged-template API.
-   * @returns The connected pool's Bun SQL instance.
+   * @returns The connected pool's Bun SQL instance or the active borrowed transaction.
    * @throws {Error} Before the managed database is connected or after close.
    */
   get sql(): SQL {
-    if (!this.#database) throw new Error('Managed database is not connected')
-    return this.#database.sql
+    const database = this.#capability()
+    if (!database) throw new Error('Managed database is not connected')
+    return database.sql
   }
 
   /**
@@ -940,8 +1157,9 @@ class ManagedDatabase implements Database {
     target: string,
     values: MutationValues | Iterable<MutationValues>,
   ): Promise<RecordShape | CreateResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.create(target, values)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.create(target, values as MutationValues) as Promise<RecordShape | CreateResult>
   }
 
   /**
@@ -956,8 +1174,9 @@ class ManagedDatabase implements Database {
     filter: MutationFilter,
     options?: DeleteOptions,
   ): Promise<DeleteResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.delete(entity, filter, options)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.delete(entity, filter, options)
   }
 
   /**
@@ -968,8 +1187,9 @@ class ManagedDatabase implements Database {
    * @returns The edited count.
    */
   edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.edit(entity, filter, changes)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.edit(entity, filter, changes)
   }
 
   /**
@@ -980,8 +1200,9 @@ class ManagedDatabase implements Database {
    * @throws {Error} When the managed pool is not connected or the query is invalid.
    */
   query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.query<T>(entity, options)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.query<T>(entity, options)
   }
 
   /**
@@ -991,8 +1212,9 @@ class ManagedDatabase implements Database {
    * @throws {Error} When the managed pool is not connected or the callback fails.
    */
   tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.tx(callback)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.tx(callback)
   }
 
   /**
@@ -1003,8 +1225,9 @@ class ManagedDatabase implements Database {
    * @returns Which branch ran.
    */
   upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.upsert(entity, filter, values)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.upsert(entity, filter, values)
   }
 
   /**
@@ -1042,6 +1265,8 @@ class ManagedDatabase implements Database {
    * @returns The callback result.
    */
   async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
+    const execution = currentExecution()
+    if (execution) return await execution.asOwner(work)
     if (!this.#database || this.#ownerUrl === null) {
       throw new Error('Managed database is not connected')
     }
@@ -1059,6 +1284,8 @@ class ManagedDatabase implements Database {
     const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization, this.#schema)
     this.#ownerUrl = ownerUrl
     ADMIN_CONNECTIONS.set(this, async () => {
+      const execution = currentExecution()
+      if (execution) return await execution.openAdmin()
       const pool = new PostgresDatabase(ownerUrl)
       await pool.connect()
       return { close: () => pool.close(), sql: pool.sql }

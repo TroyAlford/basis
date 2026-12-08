@@ -20,7 +20,8 @@ export const AGENT_GUIDANCE = [
   '- Ordinary tests use `.test` files.',
   '- Standalone component screenshots use `.screenshot` files.',
   '- Application journeys use `.e2e` files and the canonical `e2e()` registration from `basis/testing`. ' +
-    'Basis prepares the shared application, database, and browser; each test runs in one rollback transaction.',
+    'Basis prepares the shared application, database, and browser; each test runs in one rollback transaction. ' +
+    'Use the provided `database`, `server`, and `browser` capabilities; do not start your own infrastructure.',
   '- Do not manage application, database, or browser test infrastructure yourself. ' +
     'Basis prepares and tears down the environment.',
   '- Use `bun basis test`, `bun basis test unit`, `bun basis test screenshots`, and ' +
