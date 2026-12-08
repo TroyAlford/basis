@@ -51,8 +51,6 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Entity definitions fixed for this fixture scope. */
   readonly entities: EntityDefinitions,
-  /** Installation whose managed service is shared with the run. */
-  readonly install: string,
   /** Schema fixed for this fixture scope. */
   readonly schema: string,
   /** Reserved transaction connection already scoped to the app role. */
@@ -95,14 +93,12 @@ function databaseOperations(database: PostgresDatabase): DatabaseOperations {
  * Expose canonical database operations plus fixture-only orchestration.
  * @param database - Canonical database capability.
  * @param schema - Schema fixed for this fixture scope.
- * @param install - Installation whose managed service is shared with the run.
  * @param options - Fixture-only owner elevation.
  * @returns The consumer-facing fixture context.
  */
 function fixtureContext(
   database: PostgresDatabase,
   schema: string,
-  install: string,
   options: FixtureContextOptions = {},
 ): DatabaseContext {
   const operations = databaseOperations(database)
@@ -119,9 +115,6 @@ function fixtureContext(
       const entities = database.entities
       if (!entities) throw new Error('No entity definitions are configured for this database')
       return entities
-    },
-    get install() {
-      return install
     },
     query: operations.query,
     get schema() {
@@ -144,12 +137,8 @@ export interface DatabaseFixture {
   readonly entities: EntityDefinitions,
   /** Fixture schema installed once by the canonical migrations. */
   readonly fixtureSchema: string,
-  /** Installation whose managed service is shared. */
-  readonly install: string,
   /** Resolve or create the schema for one exact entity definition set. */
   readonly schemaFor: (entities: EntityDefinitions, options?: FixtureSchemaOptions) => Promise<string>,
-  /** Managed service name used for activity evidence. */
-  readonly service: string,
 }
 
 /** Cached fixture backed by the canonical prepared E2E service. */
@@ -157,20 +146,18 @@ let sharedFixture: Promise<DatabaseFixture> | null = null
 
 /**
  * Acquire the run-wide database fixture over the canonical prepared service.
- * @param label - Short caller label retained for diagnostics.
  * @returns The shared running fixture.
  */
-async function databaseFixture(label: string): Promise<DatabaseFixture> {
-  if (!sharedFixture) sharedFixture = startSharedFixture(label)
+async function databaseFixture(): Promise<DatabaseFixture> {
+  if (!sharedFixture) sharedFixture = startSharedFixture()
   return await sharedFixture
 }
 
 /**
  * Build the fixture projection over the canonical prepared E2E service.
- * @param label - Short caller label retained for diagnostics.
  * @returns The shared fixture projection.
  */
-async function startSharedFixture(label: string): Promise<DatabaseFixture> {
+async function startSharedFixture(): Promise<DatabaseFixture> {
   const environment = preparedE2E()
   const database = environment.ownerDatabase
   const schemas = new Map<string, Promise<string>>()
@@ -191,12 +178,9 @@ async function startSharedFixture(label: string): Promise<DatabaseFixture> {
     database,
     entities: sharedEntities,
     fixtureSchema: FIXTURE_SCHEMA,
-    install: environment.service.installation,
     schemaFor,
-    service: environment.service.containerName,
   }
   await fixture.schemaFor(sharedEntities)
-  void label
   return fixture
 }
 
@@ -268,7 +252,7 @@ async function runFixtureTransaction<T>(
               `set local search_path to ${quoteIdentifier(schema)}${owner ? '' : ', public, basis, pg_temp'}`,
             ).simple()
             if (owner) await transaction.unsafe('reset role').simple()
-            const context = fixtureContext(database, schema, fixture.install, { asOwner })
+            const context = fixtureContext(database, schema, { asOwner })
             if (!owner) {
               await options.setup?.(context)
               await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
@@ -332,7 +316,7 @@ export async function withDatabase<T>(
     ? (callbackOrOptions as DatabaseTestOptions | undefined) ?? {}
     : maybeOptions
   const owner = inline || options.owner === true || options.commit === true
-  const fixture = await databaseFixture(label)
+  const fixture = await databaseFixture()
   return await runFixtureTransaction(fixture, actor, owner, options, callback)
 }
 

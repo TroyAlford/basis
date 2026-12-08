@@ -10,8 +10,8 @@ import { Operator } from './Operator'
 
 /*
  * The deterministic query-plan dataset is loaded into the canonical run-owned
- * service during E2E preparation. This proof selects the seeded schema
- * transaction-locally on that same service; it never starts a second container.
+ * service by this proof. It selects the seeded schema transaction-locally on
+ * that same service; it never starts a second container.
  */
 
 e2e('queries prebuilt polymorphic descendants with indexed names', async () => {

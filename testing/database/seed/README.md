@@ -1,6 +1,6 @@
 # Seeded PostgreSQL data
 
-The canonical E2E service loads a deterministic query-plan dataset from `seed.sql` during preparation.
+The Basis query-plan E2E proof loads a deterministic dataset from `seed.sql` into the run-owned service on demand.
 
 - `generate.ts` emits the deterministic SQL.
 - `seed.sql` is the committed generated SQL and is loaded once into the run-owned managed service.

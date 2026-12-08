@@ -133,11 +133,15 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
       (${row.validDocument}, TRUE, 'note', ${row.ownerA}, ${row.revisionA}),
       (${row.invalidChildDocument}, FALSE, 'note', ${row.ownerA}, ${row.revisionA}),
       (${row.invalidParentDocument}, TRUE, 'note', ${row.ownerA}, ${row.revisionA}),
-      (${row.orphanDocument}, TRUE, 'note', ${row.ownerA}, ${null})
+      (${row.orphanDocument}, TRUE, 'note', ${row.ownerA}, ${row.orphanRevision})
   `
   await sql`
     INSERT INTO "GuardedWorkspace" ("id", "flag", "title")
     VALUES (${row.guardedWorkspace}, TRUE, 'Guarded workspace')
+  `
+  await sql`
+    INSERT INTO "GuardedMembership" ("workspace.id", "user.id")
+    VALUES (${row.guardedWorkspace}, ${row.alice})
   `
 }
 

@@ -121,7 +121,7 @@ const rows = await database.sql.unsafe(compiled.sql, compiled.values)
 
 ## Database-only internal proofs
 
-Application journeys use `e2e()` and destructure `database` from the shared registered context. Basis's database-only proofs use the internal transaction projection over the same prepared service; they are not public consumer APIs. The deterministic query-plan dataset is loaded into that same service during preparation, not into a second container.
+Application journeys use `e2e()` and destructure `database` from the shared registered context. The generic E2E preload applies only the application's reviewed migrations and starts its application. Basis's own fixture root adds a second preload that seeds its deterministic fixture rows; the query-plan proof loads its committed dataset into that same service on demand. Neither is part of the generic consumer preload.
 
 ## Database isolation
 
@@ -131,7 +131,7 @@ Database E2E files run in the canonical `bun basis test e2e` lane from the fixtu
 bun basis test e2e
 ```
 
-The committed `testing/database/seed/seed.sql` dataset is loaded into the run-owned managed service during preparation. The query-plan proof selects the seeded schema transaction-locally on that same service and never starts a second container. The dataset is sized to exercise the polymorphic compiler and its trigram index, not to benchmark PostgreSQL scale.
+Basis's fixture preload seeds the deterministic rows used by its database-only tests. The committed `testing/database/seed/seed.sql` query-plan dataset is loaded only by that proof into the same run-owned managed service. The dataset is sized to exercise the polymorphic compiler and its trigram index, not to benchmark PostgreSQL scale.
 
 The first run installs the canonical shared schema once and caches one migrated schema per exact entity-definition set. It also installs the single authorization schema and its deterministic seed rows; authorization tests reserve one transaction, switch to the restricted app role, and roll back, so no test starts a second server or database. Runs are run-scoped by default: the fixture makes exactly one cleanup decision and removes the container and its anonymous volume at the end; no test volume exists. Ordinary tests run inside one reserved transaction, set the cached schema transaction-locally, use savepoints for expected failures, and roll everything back whether the test succeeds or fails. DDL, data, `db.sql`, and entity-rooted `db.query` share that transaction. Basis's internal committed-transaction proofs may use a disposable unique schema and drop it in cleanup; ordinary E2E tests use `e2e()` and always roll back. Reserved connections used outside a transaction reset `search_path` before they return to the pool.
 
