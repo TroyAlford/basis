@@ -73,6 +73,10 @@ export const fixtureRows = {
   alice: '00000000-0000-4000-8000-000000000101',
   anonymousNote: '00000000-0000-4000-8000-000000000102',
   article: '00000000-0000-4000-8000-000000000125',
+  auditActorA: '00000000-0000-4000-8000-000000000201',
+  auditActorB: '00000000-0000-4000-8000-000000000202',
+  auditActorC: '00000000-0000-4000-8000-000000000203',
+  auditIdentity: '00000000-0000-4000-8000-000000000204',
   batchBadgeA: '00000000-0000-4000-8000-000000000131',
   batchBadgeB: '00000000-0000-4000-8000-000000000132',
   batchGroup: '00000000-0000-4000-8000-000000000128',
@@ -130,6 +134,12 @@ export const fixtureGraph = new Graph({
       numberRowDefinition,
       queryRowDefinition,
       {
+        constraints: [{
+          description: 'Blocked identities cannot be deactivated.',
+          name: 'activeBlocked',
+          type: Constraint.Validation,
+          where: "deletedAt = null or label != 'Blocked'",
+        }],
         fields: [
           { field: 'id', format: 'UUID' },
           { field: 'label', type: 'String' },

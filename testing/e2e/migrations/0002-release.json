@@ -1,6 +1,6 @@
 {
   "appRole": "basis_app",
-  "checksum": "ea2a942e985ce37dbc14310ccbd3627c59e10187267cd40f5a999aa4aa67cf16",
+  "checksum": "10190a384cb7b517039fa8dfa54c109037067eddac721af9ce00a5c2e63b1547",
   "expected": {
     "constraints": [
       {
@@ -1321,6 +1321,18 @@
         "securityDefiner": true,
         "signature": "root_id text",
         "sql": "\n      CREATE OR REPLACE FUNCTION basis_fixture_v2.policy_1b2d8a0ca072f429(root_id text)\n      RETURNS boolean\n      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = basis_fixture_v2, public, basis, pg_temp AS $basis$\n        SELECT EXISTS (\n          SELECT 1\n          FROM \"GuardedWorkspace\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND (((NOT COALESCE((nullif(current_setting('actor.id', true), '') IS NULL), FALSE)) AND ((TRUE AND EXISTS (SELECT 1 FROM \"GuardedMembership\" \"__policy_0_members_rel\" JOIN \"User\" \"__policy_0_members_target\" ON \"__policy_0_members_target\".\"id\" = \"__policy_0_members_rel\".\"user.id\" JOIN \"Entity\" \"__policy_0_members_root\" ON \"__policy_0_members_root\".\"id\" = \"__policy_0_members_target\".\"id\" WHERE \"__policy_0_members_rel\".\"workspace.id\" = __row.\"id\" AND (\"__policy_0_members_target\".\"id\" IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), '')))))))\n        )\n      $basis$;\n    "
+      },
+      {
+        "body": "SELECT EXISTS (\n          SELECT 1\n          FROM \"User\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND EXISTS (\n            SELECT 1\n            FROM \"Entity\" AS \"__written\"\n            WHERE \"__written\".\"id\" = \"__row\".\"id\"\n              AND (\n                \"__written\".xmin = pg_current_xact_id()::xid\n                OR pg_xact_status(\"__written\".xmin::text::xid8) = 'in progress'\n              )\n          )\n            AND ((__row.\"deletedAt\" IS NULL OR (NOT COALESCE((__row.\"label\" IS NOT DISTINCT FROM 'Blocked'), FALSE))))\n        )",
+        "lifecycle": false,
+        "name": "validate_fb6bf7d819937944",
+        "required": [
+          "validate_fb6bf7d819937944"
+        ],
+        "searchPath": "basis_fixture_v2, public, basis, pg_temp",
+        "securityDefiner": true,
+        "signature": "root_id text",
+        "sql": "\n      CREATE OR REPLACE FUNCTION basis_fixture_v2.validate_fb6bf7d819937944(root_id text)\n      RETURNS boolean\n      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = basis_fixture_v2, public, basis, pg_temp AS $basis$\n        SELECT EXISTS (\n          SELECT 1\n          FROM \"User\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND EXISTS (\n            SELECT 1\n            FROM \"Entity\" AS \"__written\"\n            WHERE \"__written\".\"id\" = \"__row\".\"id\"\n              AND (\n                \"__written\".xmin = pg_current_xact_id()::xid\n                OR pg_xact_status(\"__written\".xmin::text::xid8) = 'in progress'\n              )\n          )\n            AND ((__row.\"deletedAt\" IS NULL OR (NOT COALESCE((__row.\"label\" IS NOT DISTINCT FROM 'Blocked'), FALSE))))\n        )\n      $basis$;\n    "
       },
       {
         "body": "SELECT EXISTS (\n          SELECT 1\n          FROM \"Record\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND EXISTS (\n            SELECT 1\n            FROM \"Entity\" AS \"__written\"\n            WHERE \"__written\".\"id\" = \"__row\".\"id\"\n              AND (\n                \"__written\".xmin = pg_current_xact_id()::xid\n                OR pg_xact_status(\"__written\".xmin::text::xid8) = 'in progress'\n              )\n          )\n            AND (__row.\"status\" IS NOT DISTINCT FROM 'ok')\n        )",
@@ -11428,6 +11440,26 @@
         "sql": "REVOKE ALL ON FUNCTION basis_fixture_v2.policy_1b2d8a0ca072f429(root_id text) FROM PUBLIC"
       },
       {
+        "function": "validate_fb6bf7d819937944",
+        "grantName": "grant:basis_app:function:validate_fb6bf7d819937944:EXECUTE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:function:validate_fb6bf7d819937944:EXECUTE",
+        "object": "function",
+        "privilege": "EXECUTE",
+        "sql": "GRANT EXECUTE ON FUNCTION basis_fixture_v2.validate_fb6bf7d819937944(root_id text) TO \"basis_app\""
+      },
+      {
+        "function": "validate_fb6bf7d819937944",
+        "grantName": "grant:PUBLIC:function:validate_fb6bf7d819937944:EXECUTE",
+        "grantee": "PUBLIC",
+        "kind": "revoke",
+        "name": "revoke:grant:PUBLIC:function:validate_fb6bf7d819937944:EXECUTE",
+        "object": "function",
+        "privilege": "EXECUTE",
+        "sql": "REVOKE ALL ON FUNCTION basis_fixture_v2.validate_fb6bf7d819937944(root_id text) FROM PUBLIC"
+      },
+      {
         "function": "validate_0b8b1322aaaaf237",
         "grantName": "grant:basis_app:function:validate_0b8b1322aaaaf237:EXECUTE",
         "grantee": "basis_app",
@@ -12337,8 +12369,8 @@
   ],
   "planHash": "d0b0747897f6ff70c7d8a3abd7c5b386298d39417af406098f893d4575d34803",
   "schema": "basis_fixture_v2",
-  "sourceHash": "14860fe34c992a58bd3b16361eec8c4a672b33eabf8daec088d9b110b0c3d9be",
-  "targetHash": "a74fe51bd468e86f42d01a78dc8ed26815b47284586f291ae8343ced5d4caf9d",
+  "sourceHash": "6e4b973c1d3b5c927e61550b69c33db89f92e60d048e2a4aed9aeeb7503e4826",
+  "targetHash": "7044b400eaa7263bda3816f17eb436a4dd26016eedf9f289984b9ef220d8cb3e",
   "version": "0002-release",
   "superuser": true
 }

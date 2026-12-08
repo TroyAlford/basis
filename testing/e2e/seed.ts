@@ -1,5 +1,6 @@
 import type { SQL as BunSQL } from 'bun'
 import { quoteIdentifier } from '../../libraries/server/source/Database'
+import { ADMIN_ROLE_ID } from '../../libraries/server/source/Graph'
 import { preparedE2E } from '../../libraries/testing/e2eEnvironment'
 import { fixtureRows } from './graph'
 
@@ -194,6 +195,29 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
   await sql`
     INSERT INTO "GuardedMembership" ("workspace.id", "user.id")
     VALUES (${row.guardedWorkspace}, ${row.alice})
+  `
+  await sql`
+    INSERT INTO "Entity" ("id", "name", "entity")
+    VALUES
+      (${row.auditActorA}, 'Actor A', 'User'),
+      (${row.auditActorB}, 'Actor B', 'User'),
+      (${row.auditActorC}, 'Actor C', 'User'),
+      (${row.auditIdentity}, 'test:actor-a', 'ExternalIdentity')
+  `
+  await sql`
+    INSERT INTO "User" ("id", "label", "email")
+    VALUES
+      (${row.auditActorA}, 'Actor A', 'actor-a@example.com'),
+      (${row.auditActorB}, 'Actor B', 'actor-b@example.com'),
+      (${row.auditActorC}, 'Actor C', 'actor-c@example.com')
+  `
+  await sql`
+    INSERT INTO "UserRole" ("user.id", "role.id")
+    VALUES (${row.auditActorC}, ${ADMIN_ROLE_ID})
+  `
+  await sql`
+    INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
+    VALUES (${row.auditIdentity}, 'test', 'actor-a', FALSE, ${row.auditActorA})
   `
 }
 
