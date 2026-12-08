@@ -1,4 +1,4 @@
-import { Action, Constraint, Graph, Security } from 'basis/server'
+import { Action, Constraint, Graph, Operator, Security } from 'basis/server'
 
 export const noteDefinition = {
   fields: [
@@ -465,6 +465,148 @@ export const fixtureGraph = new Graph({
         security: { [Action.Read]: { where: 'owner = $me' } },
       },
       {
+        fields: [{ field: 'email', type: 'String', unique: true }],
+        name: 'MutationPerson',
+        security: publicActions,
+      },
+      {
+        extends: 'MutationPerson',
+        fields: [],
+        name: 'MutationUser',
+      },
+      {
+        extends: 'MutationPerson',
+        fields: [{ field: 'department', type: 'String' }],
+        name: 'MutationEmployee',
+      },
+      {
+        fields: [
+          { field: 'title', maxLength: 20, type: 'String' },
+          { default: 0, field: 'score', maximum: 10, minimum: 0, type: 'Number' },
+          { field: 'owner', nullable: false, target: 'MutationPerson', type: 'Entity' },
+          { field: 'tags', items: { type: 'String' }, nullable: true, type: 'Array' },
+          { field: 'payload', nullable: true, type: 'JSON' },
+        ],
+        name: 'MutationArticle',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'article', nullable: false, target: 'MutationArticle', type: 'Entity' },
+          { field: 'body', type: 'String' },
+        ],
+        name: 'MutationComment',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'email', type: 'String' },
+          { field: 'nickname', nullable: true, type: 'String' },
+          { field: 'manager', nullable: true, target: 'CMUser', type: 'Entity' },
+        ],
+        name: 'CMUser',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'parent', nullable: true, target: 'CMParent', type: 'Entity' },
+          {
+            cardinality: 'Many',
+            field: 'children',
+            inverse: 'parent',
+            target: 'CMChild',
+            type: 'Inverse',
+          },
+        ],
+        name: 'CMParent',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'parent', inverse: 'children', nullable: true, target: 'CMParent', type: 'Entity' },
+        ],
+        name: 'CMChild',
+        security: publicActions,
+      },
+      {
+        fields: [{ field: 'title', type: 'String' }],
+        name: 'CMAsset',
+        security: publicActions,
+      },
+      {
+        extends: 'CMAsset',
+        fields: [{ field: 'url', type: 'String' }],
+        name: 'CMImageAsset',
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'memberships', target: 'CMMembership', type: 'Collection', via: 'CMMembership[project = @]' },
+          {
+            field: 'editableMemberships',
+            target: 'CMMembership',
+            type: 'Collection',
+            via: "CMMembership[project = @ $and role != 'locked']",
+          },
+          {
+            field: 'contributors',
+            target: 'CMUser',
+            type: 'Collection',
+            via: 'CMMembership[project = @].user',
+          },
+          {
+            field: 'assets',
+            target: 'CMAsset',
+            type: 'Collection',
+            via: 'CMProjectAsset[project = @].asset',
+          },
+        ],
+        name: 'CMProject',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'email', type: 'String' },
+          { default: true, field: 'visible', type: 'Boolean' },
+        ],
+        name: 'CRUser',
+        security: {
+          ...publicActions,
+          [Action.Read]: { where: 'visible = true' },
+        },
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'memberships', target: 'CRMembership', type: 'Collection', via: 'CRMembership[project = @]' },
+        ],
+        name: 'CRProject',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'title', type: 'String' },
+        ],
+        name: 'AuditItem',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'id', format: 'UUID' },
+          { field: 'title', type: 'String' },
+        ],
+        name: 'AuditBaseRecord',
+        security: publicActions,
+      },
+      {
+        extends: 'AuditBaseRecord',
+        fields: [{ field: 'detail', type: 'String' }],
+        name: 'AuditDetailedRecord',
+      },
+      {
         fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
@@ -521,6 +663,63 @@ export const fixtureGraph = new Graph({
       },
       {
         between: [
+          { field: 'project', inverse: 'members', target: 'CMProject' },
+          { field: 'user', inverse: 'projects', target: 'CMUser' },
+        ],
+        constraints: [{
+          description: 'A membership role cannot be forbidden.',
+          name: 'allowedRole',
+          type: Constraint.Validation,
+          where: "role != 'forbidden'",
+        }],
+        fields: [{ default: 'member', field: 'role', type: 'String' }],
+        name: 'CMMembership',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'project', target: 'CMProject' },
+          { field: 'asset', target: 'CMAsset' },
+        ],
+        fields: [],
+        name: 'CMProjectAsset',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'project', inverse: 'members', target: 'CRProject' },
+          { field: 'user', inverse: 'projects', target: 'CRUser' },
+        ],
+        fields: [{ default: 'member', field: 'role', type: 'String' }],
+        name: 'CRMembership',
+        security: {
+          [Action.Create]: { role: 'editor' },
+          [Action.Delete]: [
+            { role: 'admin' },
+            {
+              role: 'editor',
+              where: {
+                field: 'role',
+                operator: Operator.Comparison.Equal,
+                value: 'removable',
+              },
+            },
+          ],
+          [Action.Read]: Security.Public,
+          [Action.Update]: { role: 'editor' },
+        },
+      },
+      {
+        between: [
+          { field: 'user', target: 'User' },
+          { field: 'item', target: 'AuditItem' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'AuditMembership',
+        security: publicActions,
+      },
+      {
+        between: [
           { field: 'workspace', inverse: 'members', target: 'Workspace' },
           { field: 'user', inverse: 'workspaces', target: 'User' },
         ],
@@ -530,6 +729,10 @@ export const fixtureGraph = new Graph({
       },
     ],
   }),
+  roles: {
+    admin: { name: 'Admin' },
+    editor: { name: 'Editor' },
+  },
   schema: FIXTURE_SCHEMA,
 })
 

@@ -180,7 +180,6 @@ async function startSharedFixture(): Promise<DatabaseFixture> {
     fixtureSchema: FIXTURE_SCHEMA,
     schemaFor,
   }
-  await fixture.schemaFor(sharedEntities)
   return fixture
 }
 
@@ -206,7 +205,11 @@ async function runFixtureTransaction<T>(
   let schema: string
   if (owner) {
     entities = options.entities ?? fixture.entities
-    schema = fresh ? committedSchemaName() : await fixture.schemaFor(entities)
+    schema = fresh
+      ? committedSchemaName()
+      : options.entities === undefined
+        ? fixture.fixtureSchema
+        : await fixture.schemaFor(entities)
   } else {
     const custom = options.graph !== undefined || options.entities !== undefined
     entities = options.entities ?? options.graph?.definitions ?? fixtureGraph.definitions
