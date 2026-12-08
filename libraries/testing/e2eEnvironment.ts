@@ -2,13 +2,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadApplicationModel } from '../server/source/ApplicationModel'
 import type { Database } from '../server/source/Database'
-import { createDatabase, PostgresDatabase } from '../server/source/Database'
+import { createDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { ManagedPostgresService } from '../server/source/ManagedPostgresService'
 import type { MigrationArtifact } from '../server/source/Schema'
 import { DDL } from '../server/source/Schema'
 import type { Server } from '../server/source/Server'
-import { bindServerDatabase } from '../server/source/Server'
 import { prepareBrowser } from './browser'
 import { cleanupStep } from './lifecycle'
 import { tempDirectory } from './tempDirectory'
@@ -66,27 +65,10 @@ async function prepare(): Promise<E2EEnvironment> {
 
   const service = new ManagedPostgresService({ installation })
   current.service = service
-  const connection = await service.ensure(true)
-  const ownerDatabase = new PostgresDatabase(connection.ownerUrl)
-  try {
-    await ownerDatabase.connect()
-    const appRole = model.artifact.appRole
-    const schema = model.artifact.schema
-    if (appRole !== undefined && schema !== undefined) {
-      const quotedRole = `"${appRole.replaceAll('"', '""')}"`
-      const quotedSchema = `"${schema.replaceAll('"', '""')}"`
-      // The single E2E preload owns the canonical application schema search path.
-      // eslint-disable-next-line @basis/no-test-database-isolation-framework
-      await ownerDatabase.sql.unsafe(
-        `ALTER ROLE ${quotedRole} SET search_path TO ${quotedSchema}, public, basis, pg_temp`,
-      ).simple()
-    }
-  } finally {
-    await ownerDatabase.close()
-  }
   const database = createDatabase({
     authorization: true,
     entities: model.graph.definitions,
+    schema: model.graph.schema,
     service,
   })
   current.database = database
@@ -116,12 +98,10 @@ async function prepare(): Promise<E2EEnvironment> {
 
   const server = module.server
   current.server = server
-  bindServerDatabase(server, {
-    artifact: model.artifact,
-    database,
-    graph: model.graph,
-  })
-  server.start({ hmr: false, hostname: '127.0.0.1', port: 0, signals: false })
+  server.start(
+    { hmr: false, hostname: '127.0.0.1', port: 0, signals: false },
+    { artifact: model.artifact, database },
+  )
   assertNotDisposed()
   await server.ready()
   await prepareBrowser()
@@ -167,9 +147,11 @@ export function disposeE2E(): Promise<void> {
     if (current === null) return
 
     const errors: Error[] = []
+    const ownsDatabase = current.server !== null && current.server.db === current.database
     if (current.server !== null) {
       await cleanupStep('server shutdown', () => current.server?.shutdown(), errors)
-    } else if (current.database !== null) {
+    }
+    if (current.database !== null && !ownsDatabase) {
       await cleanupStep('database shutdown', () => current.database?.close(), errors)
     }
     if (current.service !== null) {

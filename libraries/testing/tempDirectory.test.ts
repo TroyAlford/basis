@@ -64,21 +64,6 @@ describe('project temp ownership', () => {
     isolateTempDirectories()
   })
 
-  test('reclaims only abandoned roots', () => {
-    cleanupTempDirectories()
-    const parent = projectTempRoot()
-    const abandoned = mkdtempSync(join(parent, 'run-2147483647-abandoned-'))
-    const active = mkdtempSync(join(parent, `run-${process.pid}-active-`))
-
-    const root = isolateTempDirectories()
-
-    expect(root.startsWith(join(parent, `run-${process.pid}-`))).toBe(true)
-    expect(existsSync(abandoned)).toBe(false)
-    expect(existsSync(active)).toBe(true)
-    expect(existsSync(parent)).toBe(true)
-    rmSync(active, { force: true, recursive: true })
-  })
-
   test('overlapping native invocations never remove the sibling fixture', async () => {
     const firstScript = `
 const { cleanupTempDirectories, tempDirectory, tempRoot } = await import(${JSON.stringify(modulePath)})

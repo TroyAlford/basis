@@ -76,6 +76,8 @@ export interface ManagedDatabaseOptions extends DatabaseOptions {
   authorization?: boolean,
   /** Canonical entity definitions owned by the application Graph. */
   entities?: EntityDefinitions,
+  /** Application schema used by the restricted role search path. */
+  schema?: string,
   /** Already prepared managed service, supplied by the testing preload. */
   service?: ManagedPostgresService,
 }
@@ -886,6 +888,7 @@ class ManagedDatabase implements Database {
   #database: PostgresDatabase | null = null
   readonly #entities: EntityDefinitions | undefined
   #ownerUrl: string | null = null
+  readonly #schema: string | undefined
   #service: ManagedPostgresService
 
   /**
@@ -894,15 +897,18 @@ class ManagedDatabase implements Database {
    * @param authorization - Whether to provision and use a restricted app role.
    * @param image - Managed PostgreSQL image.
    * @param service - Already prepared managed service, supplied by the testing preload.
+   * @param schema - Application schema used by the restricted role search path.
    */
   constructor(
     entities?: EntityDefinitions,
     authorization = false,
     image?: string,
     service?: ManagedPostgresService,
+    schema?: string,
   ) {
     this.#authorization = authorization
     this.#entities = entities
+    this.#schema = schema
     this.#service = service ?? new ManagedPostgresService({ image })
   }
 
@@ -1050,7 +1056,7 @@ class ManagedDatabase implements Database {
 
   /** Reconciles the service, discovers its port, and connects the pool. */
   async #start(): Promise<void> {
-    const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization)
+    const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization, this.#schema)
     this.#ownerUrl = ownerUrl
     ADMIN_CONNECTIONS.set(this, async () => {
       const pool = new PostgresDatabase(ownerUrl)
@@ -1114,5 +1120,6 @@ export function createDatabase(options: ManagedDatabaseOptions = {}): Database {
     options.authorization ?? false,
     options.image,
     options.service,
+    options.schema,
   )
 }

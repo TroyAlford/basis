@@ -121,9 +121,10 @@ export class ManagedPostgresService {
   /**
    * Reconcile the stable service and resolve its administrative connection.
    * @param authorization - Whether to provision the restricted app role.
+   * @param schema - Application schema for the restricted role search path.
    * @returns Owner and optional application URLs.
    */
-  async ensure(authorization = false): Promise<ManagedServiceConnection> {
+  async ensure(authorization = false, schema?: string): Promise<ManagedServiceConnection> {
     if (!Bun.which('docker')) throw new Error(DOCKER_REQUIRED)
     await this.#reconcileCutover()
     const state = await this.containerState()
@@ -139,7 +140,12 @@ export class ManagedPostgresService {
     const port = await this.publishedPort(this.containerName)
     const ownerUrl = this.databaseUrl(MANAGED_DATABASE, secret.password, port)
     if (!authorization) return { ownerUrl, port }
-    const appUrl = await this.provisionApplicationRole(ownerUrl)
+    const appUrl = await this.provisionApplicationRole(
+      ownerUrl,
+      MANAGED_APP_ROLE,
+      port,
+      schema,
+    )
     return { appUrl, ownerUrl, port }
   }
 
@@ -166,12 +172,14 @@ export class ManagedPostgresService {
    * @param ownerUrl - Administrative owner connection.
    * @param appRole - Application role name.
    * @param port - Published loopback port; defaults to the stable service.
+   * @param schema - Application schema for the role search path.
    * @returns The restricted application URL.
    */
   async provisionApplicationRole(
     ownerUrl: string,
     appRole = MANAGED_APP_ROLE,
     port?: number,
+    schema?: string,
   ): Promise<string> {
     const password = await this.applicationSecret()
     const admin = new BunSQL(ownerUrl)
@@ -191,6 +199,12 @@ export class ManagedPostgresService {
         END $$;
       `).simple()
       await admin.unsafe(`GRANT CONNECT ON DATABASE "${MANAGED_DATABASE}" TO "${appRole}"`).simple()
+      if (schema !== undefined && schema !== 'public') {
+        const quotedSchema = `"${schema.replaceAll('"', '""')}"`
+        await admin.unsafe(
+          `ALTER ROLE "${appRole}" SET search_path TO ${quotedSchema}, public, basis, pg_temp`,
+        ).simple()
+      }
     } finally {
       await admin.close()
     }

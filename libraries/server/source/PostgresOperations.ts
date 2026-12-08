@@ -332,6 +332,7 @@ export class ManagedPostgresOperations {
         ownerUrl,
         manifest.artifact.appRole ?? MANAGED_APP_ROLE,
         port,
+        manifest.artifact.schema,
       )
       await this.#docker([
         'docker', 'cp', backupPath, `${restore.container}:/tmp/basis-restore.dump`,
@@ -568,6 +569,8 @@ export class ManagedPostgresOperations {
     await this.#service.provisionApplicationRole(
       ownerUrl,
       manifest.artifact.appRole ?? MANAGED_APP_ROLE,
+      undefined,
+      manifest.artifact.schema,
     )
     await this.#verify(ownerUrl, manifest)
   }

@@ -161,34 +161,12 @@ export interface ServerOptions {
   version?: string,
 }
 
-/** Internal run-owned database binding attached by the testing preload. */
-const DATABASE_BINDING = Symbol('basis.server.databaseBinding')
-
-/** One prepared database, Graph, and reviewed migration artifact. */
-export interface ServerDatabaseBinding {
+/** One prepared database and reviewed migration artifact for embedded startup. */
+export interface PreparedServerInput {
   /** The reviewed migration artifact already applied to the database. */
   readonly artifact: MigrationArtifact,
   /** The already connected canonical database capability. */
   readonly database: Database,
-  /** The canonical application Graph bound to the database. */
-  readonly graph: Graph,
-}
-
-/** A server carrying the internal run-owned binding. */
-interface BoundServer {
-  /** The prepared binding, when the testing preload installed it. */
-  [DATABASE_BINDING]?: ServerDatabaseBinding,
-}
-
-/**
- * Bind one prepared database to a server before starting it.
- * This is internal to the testing preload and is not exported from the public
- * server barrel.
- * @param server - The configured, unstarted server.
- * @param binding - Prepared database, Graph, and artifact.
- */
-export function bindServerDatabase(server: Server, binding: ServerDatabaseBinding): void {
-  (server as unknown as BoundServer)[DATABASE_BINDING] = binding
 }
 
 /**
@@ -1023,18 +1001,21 @@ export class Server<
    * @param options.signals - Whether to install process signal handlers; defaults to true.
    * @param options.publicOrigin - Trusted public origin for vendor scripts.
    * @param options.version - The release version reported by `/api/health`.
+   * @param prepared - Prepared database and artifact for embedded startup.
    * @returns The server.
    */
-  start = ({
-    hmr,
-    hostname = Bun.env.HOST ?? '127.0.0.1',
-    idleTimeout,
-    logger,
-    port = Number(Bun.env.PORT ?? 80),
-    publicOrigin = nonEmpty(Bun.env.PUBLIC_ORIGIN) ?? undefined,
-    signals = true,
-    version = Bun.env.VERSION ?? 'development',
-  }: ServerOptions = {}): this => {
+  start = (options: ServerOptions = {}, prepared?: PreparedServerInput): this => {
+    const {
+      hmr,
+      hostname = Bun.env.HOST ?? '127.0.0.1',
+      idleTimeout,
+      logger,
+      port = Number(Bun.env.PORT ?? 80),
+      publicOrigin = nonEmpty(Bun.env.PUBLIC_ORIGIN) ?? undefined,
+      signals = true,
+      version = Bun.env.VERSION ?? 'development',
+    } = options
+    if (prepared) this.#assertArtifactMatchesGraph(prepared.artifact)
     assertBasisServerCompatible()
     this.#lifecycleStartupRun = null
     this.#lifecycleShutdownRun = null
@@ -1084,29 +1065,9 @@ export class Server<
       this.#assets ? [this.#assets] : [],
     )
 
-    const binding = (this as unknown as BoundServer)[DATABASE_BINDING]
-    if (binding) {
-      if (!this.#graph) {
-        throw new Error(
-          'Server: a prepared database binding requires the application Graph configured on the server',
-        )
-      }
-      const expected = physicalHash(
-        this.#graph.physicalSchema(binding.artifact.appRole, binding.artifact.superuser),
-      )
-      if (expected !== binding.artifact.targetHash) {
-        throw new Error(
-          'Server: the prepared migration artifact does not match the configured application Graph',
-        )
-      }
-      if (
-        this.#schemaExpectation !== null
-        && this.#schemaExpectation.checksum !== binding.artifact.checksum
-      ) {
-        throw new Error('Server: the prepared migration artifact conflicts with the configured migration')
-      }
-      this.#database = binding.database
-      this.#schemaExpectation = binding.artifact
+    if (prepared) {
+      this.#database = prepared.database
+      this.#schemaExpectation = prepared.artifact
     } else {
       let databaseOptions: ManagedDatabaseOptions = this.#databaseOptions ?? {}
       if (this.#graph) {
@@ -1114,6 +1075,7 @@ export class Server<
           ...databaseOptions,
           authorization: true,
           entities: this.#graph.definitions,
+          schema: this.#graph.schema,
         }
       }
       if (this.#databaseOptions || this.#graph) {
@@ -1654,6 +1616,32 @@ export class Server<
   }
 
   /**
+   * Prove one reviewed artifact matches the configured Graph and migration.
+   * @param artifact - Reviewed migration artifact.
+   */
+  #assertArtifactMatchesGraph(artifact: MigrationArtifact): void {
+    if (!this.#graph) {
+      throw new Error(
+        'Server: a prepared database input requires the application Graph configured on the server',
+      )
+    }
+    const expected = physicalHash(
+      this.#graph.physicalSchema(artifact.appRole, artifact.superuser),
+    )
+    if (expected !== artifact.targetHash) {
+      throw new Error(
+        'Server: the prepared migration artifact does not match the configured application Graph',
+      )
+    }
+    if (
+      this.#schemaExpectation !== null
+      && this.#schemaExpectation.checksum !== artifact.checksum
+    ) {
+      throw new Error('Server: the prepared migration artifact conflicts with the configured migration')
+    }
+  }
+
+  /**
    * Connect the database and validate any configured schema expectation.
    * @returns A promise that resolves when the database path is ready.
    */
@@ -1675,15 +1663,7 @@ export class Server<
         return
       }
       const artifact = this.#schemaExpectation
-      if (this.#graph) {
-        const expected = this.#graph.physicalSchema(artifact.appRole, artifact.superuser)
-        if (physicalHash(expected) !== artifact.targetHash) {
-          throw new Error(
-            'Approved migration artifact does not match the configured Graph; ' +
-            'review and apply a migration for the current Graph',
-          )
-        }
-      }
+      this.#assertArtifactMatchesGraph(artifact)
       const admin = await openAdmin(this.#database)
       try {
         const result = await DDL.readiness(admin.sql, artifact)

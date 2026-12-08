@@ -40,7 +40,7 @@ Visual snapshots capture Chromium inside Docker. Install Docker and make sure th
 
 ## Temp directories
 
-The preload keeps `./.basis/tmp` as a stable project parent and allocates one private temp root per native preload/worker process. It points `TMPDIR` / `TMP` / `TEMP` at that private root, so `os.tmpdir()` — and therefore `mkdtemp`, any dependency that calls it, and any spawned child — writes inside the process's own root. The preload removes only its private root when the run ends, including on a failed test, a thrown error, or `SIGINT` / `SIGTERM`. Active sibling roots and the stable parent remain untouched; abandoned roots are reclaimed only after their owning process is gone.
+The preload keeps `./.basis/tmp` as a stable project parent and allocates one private temp root per native preload/worker process. It points `TMPDIR` / `TMP` / `TEMP` at that private root, so `os.tmpdir()` — and therefore `mkdtemp`, any dependency that calls it, and any spawned child — writes inside the process's own root. The preload removes only its private root when the run ends, including on a failed test, a thrown error, or `SIGINT` / `SIGTERM`. Active sibling roots and the stable parent remain untouched. Roots left by forcefully killed processes are retained conservatively and must be removed manually after confirming no process is using them; Basis does not infer descendant lifetime from the parent PID alone.
 
 For a fixture that wants a named directory, `tempDirectory(prefix)` is the explicit primitive:
 

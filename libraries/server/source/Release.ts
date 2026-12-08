@@ -535,6 +535,7 @@ export class DatabaseRelease {
         ownerUrl,
         target.appRole ?? MANAGED_APP_ROLE,
         port,
+        target.schema,
       )
       candidateSql = new BunSQL(ownerUrl)
       await candidateSql.connect()

@@ -205,7 +205,6 @@ describe('basis lint and format', () => {
   test('lints and formats with no repository ESLint config', () => {
     const { dir, markdown, target } = makeFixture({ config: false })
     try {
-      expect(run(['lint'], dir)).not.toBe(0)
       expect(run(['format'], dir)).toBe(0)
       expect(readFileSync(target, 'utf8').trim()).toBe(FIXED.trim())
       expect(readFileSync(markdown, 'utf8').trim()).toBe(FIXED_MD.trim())

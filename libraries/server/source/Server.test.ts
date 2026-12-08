@@ -10,7 +10,8 @@ import { Builder } from './Builder'
 import { NullDatabase } from './Database'
 import { Graph } from './Graph'
 import type { MigrationArtifact } from './Schema'
-import { bindServerDatabase, Server } from './Server'
+import { physicalHash } from './Schema'
+import { Server } from './Server'
 
 /*
  * The happy-dom test preload replaces `globalThis.fetch` with a browser fetch
@@ -535,23 +536,22 @@ describe('Server graph configuration', () => {
 
   test('rejects a prepared database without a configured Graph', () => {
     const server = new Server()
-    bindServerDatabase(server, {
-      artifact: {
-        appRole: 'basis_app',
-        checksum: 'fixture',
-        superuser: true,
-        targetHash: 'fixture',
-      } as MigrationArtifact,
-      database: new NullDatabase(),
-      graph: new Graph({ entities: [], schema: 'public' }),
-    })
+    const database = new NullDatabase()
+    const close = spyOn(database, 'close')
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'fixture',
+      superuser: true,
+      targetHash: 'fixture',
+    } as MigrationArtifact
 
     expect(() => server.start({
       hostname: '127.0.0.1',
       logger: new Logger({ silent: true }),
       port: 0,
       signals: false,
-    })).toThrow('requires the application Graph')
+    }, { artifact, database })).toThrow('requires the application Graph')
+    expect(close).not.toHaveBeenCalled()
   })
 
   test('rejects a prepared artifact that disagrees with the configured Graph', () => {
@@ -563,23 +563,55 @@ describe('Server graph configuration', () => {
       .root(fixtureRoot)
       .main('./Application.tsx')
       .graph(graph)
-    bindServerDatabase(server, {
-      artifact: {
-        appRole: 'basis_app',
-        checksum: 'fixture',
-        superuser: true,
-        targetHash: 'not-the-graph',
-      } as MigrationArtifact,
-      database: new NullDatabase(),
-      graph,
-    })
+    const database = new NullDatabase()
+    const close = spyOn(database, 'close')
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'fixture',
+      superuser: true,
+      targetHash: 'not-the-graph',
+    } as MigrationArtifact
 
     expect(() => server.start({
       hostname: '127.0.0.1',
       logger: new Logger({ silent: true }),
       port: 0,
       signals: false,
-    })).toThrow('does not match the configured application Graph')
+    }, { artifact, database })).toThrow('does not match the configured application Graph')
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  test('rejects a prepared artifact that conflicts with the configured migration', () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const targetHash = physicalHash(graph.physicalSchema('basis_app', true))
+    const configured = {
+      appRole: 'basis_app',
+      checksum: 'configured',
+      superuser: true,
+      targetHash,
+    } as MigrationArtifact
+    const prepared = {
+      ...configured,
+      checksum: 'prepared',
+    } as MigrationArtifact
+    const server = new Server()
+      .root(fixtureRoot)
+      .main('./Application.tsx')
+      .graph(graph)
+      .migration(configured)
+    const database = new NullDatabase()
+    const close = spyOn(database, 'close')
+
+    expect(() => server.start({
+      hostname: '127.0.0.1',
+      logger: new Logger({ silent: true }),
+      port: 0,
+      signals: false,
+    }, { artifact: prepared, database })).toThrow('conflicts with the configured migration')
+    expect(close).not.toHaveBeenCalled()
   })
 })
 

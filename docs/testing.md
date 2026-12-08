@@ -235,7 +235,7 @@ const directory = tempDirectory('my-test') // ./.basis/tmp/run-<pid>-<random>/my
 
 A second use of the same name in one process gets a numeric suffix (`my-test-2`). The stable parent and sibling process roots are never modified.
 
-The run removes only this process's private root when it ends — success, failure, thrown error, or `SIGINT` / `SIGTERM` — after its child operations have settled. Container and volume cleanup is scoped to that exact root. The stable project parent remains, and an abandoned root is reclaimed only when its owning process is demonstrably gone; active sibling roots are never swept. Another checkout is never in scope.
+The run removes only this process's private root when it ends — success, failure, thrown error, or `SIGINT` / `SIGTERM` — after its child operations have settled. Container and volume cleanup is scoped to that exact root. The stable project parent and active sibling roots remain. An abandoned root left by a forcefully killed process is retained conservatively; Basis does not infer that the owner's descendants are gone, so remove such a root manually after confirming no process is using it. Another checkout is never in scope.
 
 ## Managed PostgreSQL in tests
 

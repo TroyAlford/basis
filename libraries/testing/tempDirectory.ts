@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { reapInstallRoots } from './containers'
 
@@ -34,51 +34,11 @@ const used = new Map<string, number>()
 const savedEnv = new Map<string, string | undefined>()
 
 /**
- * Whether one host process is still alive.
- * @param pid - Process id.
- * @returns `true` when the process exists.
- */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-/**
- * Reclaim private roots whose owning process has exited.
- *
- * Only roots with a dead `run-<pid>-` owner are removed. Active sibling roots
- * and the stable project parent are never touched.
- */
-function removeAbandonedRuns(): void {
-  let entries
-  try {
-    entries = readdirSync(PROJECT_TEMP_ROOT, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const match = /^run-(\d+)-/.exec(entry.name)
-    if (!match) continue
-    const pid = Number(match[1])
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || alive(pid)) continue
-    const directory = join(PROJECT_TEMP_ROOT, entry.name)
-    reapInstallRoots([directory])
-    rmSync(directory, { force: true, recursive: true })
-  }
-}
-
-/**
  * Allocate this process's private temp root under the stable project parent.
  * @returns The absolute private root.
  */
 function allocateRunRoot(): string {
   mkdirSync(PROJECT_TEMP_ROOT, { mode: 0o700, recursive: true })
-  removeAbandonedRuns()
   return mkdtempSync(join(PROJECT_TEMP_ROOT, RUN_PREFIX))
 }
 

@@ -159,8 +159,9 @@ export const write = (path: string, contents: string): void => {
 export const makeTempDir = (prefix: string): string => tempDirectory(prefix)
 
 /**
- * Builds a PATH containing only Bun and Git, so a fixture proves it never needs
- * Node. A `node` binary anywhere on the ambient PATH is deliberately excluded.
+ * Builds a PATH containing only Bun, Git and Docker, so a fixture proves it
+ * never needs Node. A `node` binary anywhere on the ambient PATH is
+ * deliberately excluded. Docker is a mandatory framework prerequisite.
  * @param workspace Absolute path to the fixture workspace.
  * @returns The bin directory and the restricted PATH value.
  */
@@ -172,6 +173,10 @@ export const makeToolPath = (workspace: string): { binDir: string, path: string 
   const git = Bun.which('git')
   if (git === null) throw new Error('git is required to run the consumer fixtures')
   symlinkSync(git, join(binDir, 'git'))
+
+  const docker = Bun.which('docker')
+  if (docker === null) throw new Error('docker is required to run the consumer fixtures')
+  symlinkSync(docker, join(binDir, 'docker'))
 
   return { binDir, path: binDir }
 }
