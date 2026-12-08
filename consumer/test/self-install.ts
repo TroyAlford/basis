@@ -1,7 +1,9 @@
+import { Action, DDL, Graph, Security } from 'basis/server'
 import { tempDirectory } from 'basis/testing'
 import { run as runProcess } from 'basis/utilities'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { ManagedPostgresService } from '../../libraries/server/source/ManagedPostgresService'
 import { assert, assertDoctorOk, assertEslintSurface, assertMarkdownSurface, assertNodeFree, assertPatchesActive, assertStylelintSurface, initApp, makeToolPath, run } from './harness'
 
 /**
@@ -19,7 +21,19 @@ interface PackageManifest {
  * a trusted Git install, a genuinely Node-free PATH, `basis doctor`, host
  * lint/typecheck, a true clean reinstall, and strict isolated linking.
  */
-const main = (): void => {
+const consumerGraph = new Graph({
+  entities: [{
+    fields: [{ field: 'label', type: 'String' }],
+    name: 'ConsumerProbe',
+    security: {
+      [Action.Create]: Security.Public,
+      [Action.Read]: Security.Public,
+    },
+  }],
+  schema: 'consumer_fixture',
+})
+
+const main = async (): Promise<void> => {
   const repoRoot = join(import.meta.dir, '..', '..')
   const workspace = tempDirectory('basis-consumer-')
   const source = join(workspace, 'basis-source')
@@ -101,28 +115,74 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
 
     writeFileSync(
       join(app, 'graph.ts'),
-      readFileSync(join(repoRoot, 'testing', 'e2e', 'graph.ts')),
+      `import { Action, Graph, Security } from 'basis/server'
+
+const graph = new Graph({
+  entities: [{
+    fields: [{ field: 'label', type: 'String' }],
+    name: 'ConsumerProbe',
+    security: {
+      [Action.Create]: Security.Public,
+      [Action.Read]: Security.Public,
+    },
+  }],
+  schema: 'consumer_fixture',
+})
+
+export default graph
+`,
     )
-    const migrations = join(app, 'migrations')
-    mkdirSync(migrations, { recursive: true })
-    for (const file of ['manifest.json', '0001-initial.json', '0002-release.json']) {
+    const modelInstall = tempDirectory('consumer-model')
+    const service = new ManagedPostgresService({ installation: modelInstall })
+    let sql: Bun.SQL | null = null
+    try {
+      const connection = await service.ensure(false)
+      sql = new Bun.SQL(connection.ownerUrl)
+      await sql.connect()
+      const actual = await DDL.introspect(sql)
+      const plan = DDL.plan({
+        actual,
+        appRole: 'basis_app',
+        desired: consumerGraph,
+      })
+      const artifact = DDL.review(plan, {
+        appRole: 'basis_app',
+        schema: consumerGraph.schema,
+        version: '0001-consumer',
+      })
+      mkdirSync(join(app, 'migrations'), { recursive: true })
       writeFileSync(
-        join(migrations, file),
-        readFileSync(join(repoRoot, 'testing', 'e2e', 'migrations', file)),
+        join(app, 'migrations', '0001-consumer.json'),
+        `${JSON.stringify(artifact, null, 2)}\n`,
       )
+      writeFileSync(
+        join(app, 'migrations', 'manifest.json'),
+        `${JSON.stringify({ migrations: ['0001-consumer.json'], version: 'consumer-fixture-001' }, null, 2)}\n`,
+      )
+    } finally {
+      await sql?.close().catch(() => undefined)
+      await service.removeContainer().catch(() => undefined)
+      await service.removeVolume().catch(() => undefined)
+      rmSync(modelInstall, { force: true, recursive: true })
     }
     writeFileSync(
       join(app, 'src', 'serve.ts'),
-      [
-        'import { Server } from \'basis/server\'',
-        'import fixtureGraph from \'../graph\'',
-        '',
-        'export const server = new Server()',
-        '  .root(`${import.meta.dir}/..`)',
-        '  .graph(fixtureGraph)',
-        '  .database()',
-        '',
-      ].join('\n'),
+      `import { HttpVerb, Server } from 'basis/server'
+import graph from '../graph'
+
+export const server = new Server()
+  .root(import.meta.dir + '/..')
+  .graph(graph)
+  .database()
+
+server.api([HttpVerb.Get], 'consumer/probe', async (_params, { db, request }) => {
+  const label = new URL(request.url).searchParams.get('label') ?? ''
+  return Response.json(await db.query('ConsumerProbe', {
+    fields: ['label'],
+    where: { label },
+  }))
+})
+`,
     )
     writeFileSync(
       join(app, 'tsconfig.json'),
@@ -134,23 +194,26 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
     )
     writeFileSync(
       join(app, 'installed.e2e.ts'),
-      [
-        'import { e2e } from \'basis/testing\'',
-        'import { expect } from \'bun:test\'',
-        'import { randomUUID } from \'node:crypto\'',
-        '',
-        'e2e(\'runs installed transactional e2e\', async ({ database, server }) => {',
-        '  const code = `installed-${randomUUID()}`',
-        '  await database.create(\'MigrationProbe\', { code, name: code })',
-        '  expect(await database.query(\'MigrationProbe\', {',
-        '    fields: [\'code\'],',
-        '    where: { code },',
-        '  })).toEqual([{ code }])',
-        '  const response = await server.request(\'/\')',
-        '  expect(response.status).toBe(200)',
-        '})',
-        '',
-      ].join('\n'),
+      `import { e2e } from 'basis/testing'
+import { expect } from 'bun:test'
+import { randomUUID } from 'node:crypto'
+
+const label = 'consumer-' + randomUUID()
+
+e2e.serial('exposes the installed transactional write', async ({ database, server }) => {
+  await database.create('ConsumerProbe', { label, name: label })
+  const response = await server.request('/api/consumer/probe?label=' + encodeURIComponent(label))
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual([{ label }])
+})
+
+e2e.serial('rolls back the installed write before the next test', async ({ database }) => {
+  expect(await database.query('ConsumerProbe', {
+    fields: ['label'],
+    where: { label },
+  })).toEqual([])
+})
+`,
     )
     run(['bun', 'basis', 'test', 'e2e'], app, env)
 
@@ -422,4 +485,4 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
   }
 }
 
-main()
+await main()

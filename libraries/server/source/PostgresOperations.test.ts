@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { BackupManifest } from './PostgresOperations'
-import { assertBackupChecksum, planPostgresCutoverFailure, validateBackupManifest } from './PostgresOperations'
+import { assertBackupChecksum, finishCommittedCutover, postgresCutoverBranch, recoverBeforeCommit, validateBackupManifest } from './PostgresOperations'
 
 const manifest = {
   artifact: { version: '0001' },
@@ -35,36 +35,41 @@ describe('backup manifest validation', () => {
 })
 
 describe('cutover failure decisions', () => {
-  test('treats post-commit failures as committed, not pre-commit rollback', () => {
-    expect(planPostgresCutoverFailure(true, true)).toEqual({
-      clearJournalAfterRecovery: false,
-      kind: 'committed',
-      preserveCandidateOnRecoveryFailure: false,
-      preserveRecoveryOnRecoveryFailure: false,
-      removeCandidateOnRecoverySuccess: false,
-      removeRecoveryOnRecoverySuccess: false,
-    })
+  test('selects the recovery branch from the durable boundary', () => {
+    expect(postgresCutoverBranch(false, false)).toBe('before-detach')
+    expect(postgresCutoverBranch(true, false)).toBe('detached')
+    expect(postgresCutoverBranch(true, true)).toBe('committed')
   })
 
-  test('restores an intact source before detachment without detaching it', () => {
-    expect(planPostgresCutoverFailure(false, false)).toEqual({
-      clearJournalAfterRecovery: true,
-      kind: 'before-detach',
-      preserveCandidateOnRecoveryFailure: true,
-      preserveRecoveryOnRecoveryFailure: true,
-      removeCandidateOnRecoverySuccess: true,
-      removeRecoveryOnRecoverySuccess: true,
-    })
+  test('does not enter rollback when post-commit journal cleanup fails', async () => {
+    const calls: string[] = []
+    const warnings = await finishCommittedCutover(
+      async () => { calls.push('mark') },
+      () => { calls.push('committed') },
+      async () => {
+        calls.push('cleanup')
+        return []
+      },
+      async () => {
+        calls.push('journal')
+        throw new Error('journal unavailable')
+      },
+    )
+    expect(calls).toEqual(['mark', 'committed', 'cleanup', 'journal'])
+    expect(warnings).toEqual([{ message: 'journal unavailable', resource: 'cutover journal' }])
   })
 
-  test('restores from recovery after detachment and preserves both volumes on failure', () => {
-    expect(planPostgresCutoverFailure(true, false)).toEqual({
-      clearJournalAfterRecovery: true,
-      kind: 'detached',
-      preserveCandidateOnRecoveryFailure: true,
-      preserveRecoveryOnRecoveryFailure: true,
-      removeCandidateOnRecoverySuccess: true,
-      removeRecoveryOnRecoverySuccess: true,
-    })
+  test('preserves the journal and recovery resources when recovery fails', async () => {
+    const calls: string[] = []
+    await expect(recoverBeforeCommit(
+      async () => {
+        calls.push('recover')
+        throw new Error('recovery failed')
+      },
+      async () => { calls.push('journal') },
+      async () => { calls.push('candidate') },
+      async () => { calls.push('recovery') },
+    )).rejects.toThrow('recovery failed')
+    expect(calls).toEqual(['recover'])
   })
 })

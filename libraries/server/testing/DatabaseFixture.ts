@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { preparedE2E } from '../../testing/e2eEnvironment'
-import { tempDirectory } from '../../testing/tempDirectory'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
 import { databaseOperations as canonicalDatabaseOperations, PostgresDatabase, quoteIdentifier, RollbackSignal, runOwnerScope } from '../source/Database'
@@ -155,18 +154,6 @@ export interface DatabaseFixture {
 
 /** Cached fixture backed by the canonical prepared E2E service. */
 let sharedFixture: Promise<DatabaseFixture> | null = null
-
-/** Stable installation identity shared by internal application fixtures. */
-let serverInstall: string | null = null
-
-/**
- * The stable installation identity shared by internal application fixtures.
- * @returns The fixture installation path.
- */
-export function databaseInstall(): string {
-  serverInstall ??= tempDirectory('app-server')
-  return serverInstall
-}
 
 /**
  * Acquire the run-wide database fixture over the canonical prepared service.
@@ -365,7 +352,6 @@ async function ensureSchema(
 ): Promise<string> {
   assertTestSchema(schema)
   const appRole = options.appRole
-  if (appRole !== undefined) await ensureApplicationRole(database, appRole)
   await database.tx(async sql => {
     await sql`
       SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT('basis.test.schema'))
@@ -397,49 +383,6 @@ async function ensureSchema(
     }
   })
   return schema
-}
-
-/** Roles already created or normalized by this fixture process. */
-const ensuredApplicationRoles = new Map<string, Promise<void>>()
-
-/**
- * Ensure the restricted role used by the fixture graph exists once.
- * @param database - Connected fixture pool.
- * @param roleName - Application role to create or normalize.
- * @returns A promise that settles once the role is ready.
- */
-async function ensureApplicationRole(
-  database: PostgresDatabase,
-  roleName = FIXTURE_APP_ROLE,
-): Promise<void> {
-  let pending = ensuredApplicationRoles.get(roleName)
-  if (!pending) {
-    pending = createApplicationRole(database, roleName)
-    ensuredApplicationRoles.set(roleName, pending)
-    void pending.catch(() => ensuredApplicationRoles.delete(roleName))
-  }
-  return pending
-}
-
-/**
- * Create or normalize one application role.
- * @param database - Connected fixture pool.
- * @param roleName - Application role to create or normalize.
- */
-async function createApplicationRole(database: PostgresDatabase, roleName: string): Promise<void> {
-  const role = quoteIdentifier(roleName)
-  await database.sql.unsafe(`
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${roleName}') THEN
-        CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-          NOINHERIT NOBYPASSRLS;
-      ELSE
-        ALTER ROLE ${role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-          NOINHERIT NOBYPASSRLS;
-      END IF;
-    END $$;
-  `).simple()
 }
 
 /**

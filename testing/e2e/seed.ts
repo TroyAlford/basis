@@ -1,11 +1,13 @@
 import type { SQL as BunSQL } from 'bun'
+import { quoteIdentifier } from '../../libraries/server/source/Database'
+import { preparedE2E } from '../../libraries/testing/e2eEnvironment'
 import { fixtureRows } from './graph'
 
 /**
- * Seed the deterministic fixture rows once.
+ * Seed the deterministic fixture rows into the Basis fixture schema.
  * @param sql - Fixture owner transaction scoped to the fixture schema.
  */
-export async function seedFixtureRows(sql: BunSQL): Promise<void> {
+async function seedFixtureRows(sql: BunSQL): Promise<void> {
   const row = fixtureRows
   await sql`
     INSERT INTO "Entity" ("id", "name", "entity")
@@ -131,14 +133,20 @@ export async function seedFixtureRows(sql: BunSQL): Promise<void> {
       (${row.validDocument}, TRUE, 'note', ${row.ownerA}, ${row.revisionA}),
       (${row.invalidChildDocument}, FALSE, 'note', ${row.ownerA}, ${row.revisionA}),
       (${row.invalidParentDocument}, TRUE, 'note', ${row.ownerA}, ${row.revisionA}),
-      (${row.orphanDocument}, TRUE, 'note', ${row.ownerA}, ${row.orphanRevision})
+      (${row.orphanDocument}, TRUE, 'note', ${row.ownerA}, ${null})
   `
   await sql`
     INSERT INTO "GuardedWorkspace" ("id", "flag", "title")
     VALUES (${row.guardedWorkspace}, TRUE, 'Guarded workspace')
   `
-  await sql`
-    INSERT INTO "GuardedMembership" ("workspace.id", "user.id")
-    VALUES (${row.guardedWorkspace}, ${row.alice})
-  `
 }
+
+const environment = preparedE2E()
+await environment.database.asOwner(async owner => {
+  await owner.tx(async sql => {
+    await sql.unsafe(
+      `set local search_path to ${quoteIdentifier(environment.graph.schema)}, public, basis, pg_temp`,
+    ).simple()
+    await seedFixtureRows(sql)
+  })
+})

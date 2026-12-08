@@ -75,69 +75,6 @@ export interface CutoverJournal {
   readonly version: 1,
 }
 
-/** The permitted recovery operation for one persisted cutover journal. */
-export type CutoverRecoveryPlan =
-  | {
-    /** Journal clearance only follows the successful source check. */
-    readonly clearJournalAfterSourceCheck: true,
-    /** The committed journal is cleared without touching the source. */
-    readonly kind: 'clear-committed',
-  }
-  | {
-    /** Journal clearance only follows the successful source restore. */
-    readonly clearJournalAfterRestore: true,
-    /** The intact source is retained and started only when absent. */
-    readonly kind: 'restore-source',
-    /** Whether the missing source container must be recreated. */
-    readonly startSource: boolean,
-  }
-  | {
-    /** Journal clearance only follows the successful recovery restore. */
-    readonly clearJournalAfterRestore: true,
-    /** The detached source is restored from its verified recovery volume. */
-    readonly kind: 'restore-recovery',
-  }
-  | {
-    /** The journal is refused because a required source/recovery volume is absent. */
-    readonly kind: 'refuse',
-    /** Stable refusal cause. */
-    readonly reason: 'committed-source-missing' | 'recovery-missing',
-  }
-
-/**
- * Select the permitted recovery operation from durable journal phase and volumes.
- * @param options - Persisted phase, volume presence, and observed container state.
- * @param options.containerState - Observed stable container state.
- * @param options.phase - Durable journal phase.
- * @param options.recoveryPresent - Whether the recovery volume still exists.
- * @param options.sourcePresent - Whether the stable source volume still exists.
- * @returns The recovery operation the service may perform.
- */
-export function planCutoverRecovery(options: {
-  readonly containerState: ManagedContainerState,
-  readonly phase: CutoverPhase,
-  readonly recoveryPresent: boolean,
-  readonly sourcePresent: boolean,
-}): CutoverRecoveryPlan {
-  if (options.phase === 'committed') {
-    if (!options.sourcePresent) {
-      return { kind: 'refuse', reason: 'committed-source-missing' }
-    }
-    return { clearJournalAfterSourceCheck: true, kind: 'clear-committed' }
-  }
-  if (options.phase === 'prepared' && options.sourcePresent) {
-    return {
-      clearJournalAfterRestore: true,
-      kind: 'restore-source',
-      startSource: options.containerState === 'missing',
-    }
-  }
-  if (!options.recoveryPresent) {
-    return { kind: 'refuse', reason: 'recovery-missing' }
-  }
-  return { clearJournalAfterRestore: true, kind: 'restore-recovery' }
-}
-
 /**
  * The concrete lifecycle and credential owner for one managed installation.
  *
@@ -360,27 +297,19 @@ export class ManagedPostgresService {
   async #reconcileCutover(): Promise<void> {
     const journal = await this.#readCutover()
     if (!journal) return
-    const plan = planCutoverRecovery({
-      containerState: await this.containerState(),
-      phase: journal.phase,
-      recoveryPresent: await this.volumeExists(journal.recoveryVolume),
-      sourcePresent: await this.volumeExists(),
-    })
-    if (plan.kind === 'refuse') {
-      throw new Error(
-        plan.reason === 'committed-source-missing'
-          ? 'Database cutover was committed but the stable volume is missing; ' +
-            'refusing to provision an empty replacement'
-          : `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
-            'refusing to provision an empty replacement',
-      )
-    }
-    if (plan.kind === 'clear-committed') {
-      if (plan.clearJournalAfterSourceCheck) await this.clearCutover()
+    if (journal.phase === 'committed') {
+      if (!await this.volumeExists()) {
+        throw new Error(
+          'Database cutover was committed but the stable volume is missing; refusing to provision an empty replacement',
+        )
+      }
+      await this.clearCutover()
       return
     }
-    if (plan.kind === 'restore-source') {
-      if (plan.startSource) {
+    const hasSource = await this.volumeExists()
+    if (journal.phase === 'prepared' && hasSource) {
+      const state = await this.containerState()
+      if (state === 'missing') {
         const secret = await this.secret(false)
         await this.createContainer(
           this.containerName,
@@ -390,8 +319,14 @@ export class ManagedPostgresService {
         )
         await this.waitReady()
       }
-      if (plan.clearJournalAfterRestore) await this.clearCutover()
+      await this.clearCutover()
       return
+    }
+    if (!await this.volumeExists(journal.recoveryVolume)) {
+      throw new Error(
+        `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
+        'refusing to provision an empty replacement',
+      )
     }
     await this.removeContainer()
     await this.removeVolume()
@@ -405,7 +340,7 @@ export class ManagedPostgresService {
       secret.file,
     )
     await this.waitReady()
-    if (plan.clearJournalAfterRestore) await this.clearCutover()
+    await this.clearCutover()
   }
 
   /**

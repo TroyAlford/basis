@@ -2,9 +2,21 @@ import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { get } from 'node:http'
 import { join, resolve as resolvePath } from 'node:path'
-import { databaseInstall } from '../server/testing/DatabaseFixture'
+import { tempDirectory } from './tempDirectory'
 import type { Visit } from './visit'
 import { createVisit } from './visit'
+
+/** Stable installation identity owned by the internal child-server lifecycle. */
+let serverInstall: string | null = null
+
+/**
+ * Resolve the stable installation identity for internal child servers.
+ * @returns The run-owned installation path.
+ */
+function databaseInstall(): string {
+  serverInstall ??= tempDirectory('app-server')
+  return serverInstall
+}
 
 /** Options for {@link startServer}. */
 export interface StartServerOptions {

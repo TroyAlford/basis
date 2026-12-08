@@ -1,5 +1,7 @@
 import { expect } from 'bun:test'
-import { SEED_SCHEMA } from '../../../testing/database/seed/seed'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { SEED_DIRECTORY, SEED_SCHEMA } from '../../../testing/database/seed/seed'
 import { e2e } from '../../testing'
 import { preparedE2E } from '../../testing/e2eEnvironment'
 import { compileEntityQuery, queryEntity } from './Database'
@@ -38,6 +40,10 @@ e2e('queries prebuilt polymorphic descendants with indexed names', async () => {
   const environment = preparedE2E()
   await environment.database.asOwner(async owner => {
     await owner.tx(async sql => {
+      const seedSql = readFileSync(join(SEED_DIRECTORY, 'seed.sql'), 'utf8')
+        .replace(/^begin;\s*/i, '')
+        .replace(/\s*commit;\s*$/i, '')
+      await sql.unsafe(seedSql).simple()
       await sql.unsafe(`SET LOCAL search_path TO "${SEED_SCHEMA}"`).simple()
 
       const options = {

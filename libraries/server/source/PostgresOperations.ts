@@ -106,60 +106,68 @@ export interface PostgresVerification {
   readonly dataDigest?: string,
 }
 
-/** The permitted response to a failed cutover. */
-export interface PostgresCutoverFailurePlan {
-  /** Journal clearance only follows a successful recovery. */
-  readonly clearJournalAfterRecovery: boolean,
-  /** Recovery branch selected from the durable detach boundary. */
-  readonly kind: 'before-detach' | 'committed' | 'detached',
-  /** Whether the candidate volume is retained when recovery itself fails. */
-  readonly preserveCandidateOnRecoveryFailure: boolean,
-  /** Whether the recovery volume is retained when recovery itself fails. */
-  readonly preserveRecoveryOnRecoveryFailure: boolean,
-  /** Whether the candidate volume is removed after successful pre-commit recovery. */
-  readonly removeCandidateOnRecoverySuccess: boolean,
-  /** Whether the recovery volume is removed after successful recovery. */
-  readonly removeRecoveryOnRecoverySuccess: boolean,
-}
+/** The recovery branch selected by the durable cutover boundary. */
+export type PostgresCutoverBranch = 'before-detach' | 'committed' | 'detached'
 
 /**
  * Select the recovery branch for a cutover failure.
  * @param sourceDetached - Whether the live source had already been detached.
  * @param sourceCommitted - Whether the target had already committed.
- * @returns The permitted recovery branch and resource obligations.
+ * @returns The required recovery branch.
  */
-export function planPostgresCutoverFailure(
+export function postgresCutoverBranch(
   sourceDetached: boolean,
   sourceCommitted: boolean,
-): PostgresCutoverFailurePlan {
-  if (sourceCommitted) {
-    return {
-      clearJournalAfterRecovery: false,
-      kind: 'committed',
-      preserveCandidateOnRecoveryFailure: false,
-      preserveRecoveryOnRecoveryFailure: false,
-      removeCandidateOnRecoverySuccess: false,
-      removeRecoveryOnRecoverySuccess: false,
-    }
+): PostgresCutoverBranch {
+  if (sourceCommitted) return 'committed'
+  return sourceDetached ? 'detached' : 'before-detach'
+}
+
+/**
+ * Finish a durably committed cutover without ever entering rollback.
+ * @param markCommitted - Persist the committed phase.
+ * @param onCommitted - Record the in-memory committed boundary.
+ * @param cleanup - Remove post-commit volumes.
+ * @param clearJournal - Remove the cutover journal.
+ * @returns Non-fatal cleanup warnings, including a failed journal removal.
+ */
+export async function finishCommittedCutover(
+  markCommitted: () => Promise<void>,
+  onCommitted: () => void,
+  cleanup: () => Promise<readonly PostgresCleanupWarning[]>,
+  clearJournal: () => Promise<void>,
+): Promise<readonly PostgresCleanupWarning[]> {
+  await markCommitted()
+  onCommitted()
+  const warnings = [...await cleanup()]
+  try {
+    await clearJournal()
+  } catch (error) {
+    warnings.push({
+      message: error instanceof Error ? error.message : String(error),
+      resource: 'cutover journal',
+    })
   }
-  if (!sourceDetached) {
-    return {
-      clearJournalAfterRecovery: true,
-      kind: 'before-detach',
-      preserveCandidateOnRecoveryFailure: true,
-      preserveRecoveryOnRecoveryFailure: true,
-      removeCandidateOnRecoverySuccess: true,
-      removeRecoveryOnRecoverySuccess: true,
-    }
-  }
-  return {
-    clearJournalAfterRecovery: true,
-    kind: 'detached',
-    preserveCandidateOnRecoveryFailure: true,
-    preserveRecoveryOnRecoveryFailure: true,
-    removeCandidateOnRecoverySuccess: true,
-    removeRecoveryOnRecoverySuccess: true,
-  }
+  return warnings
+}
+
+/**
+ * Recover a pre-commit failure, clearing the journal and resources only after recovery succeeds.
+ * @param recover - Restore the source or its recovery volume.
+ * @param clearJournal - Remove the cutover journal.
+ * @param removeCandidate - Remove the disposable candidate.
+ * @param removeRecovery - Remove the retained recovery volume.
+ */
+export async function recoverBeforeCommit(
+  recover: () => Promise<void>,
+  clearJournal: () => Promise<void>,
+  removeCandidate: () => Promise<void>,
+  removeRecovery: () => Promise<void>,
+): Promise<void> {
+  await recover()
+  await clearJournal()
+  await removeCandidate()
+  await removeRecovery()
 }
 
 /** One candidate volume and container. */
@@ -487,21 +495,25 @@ export class ManagedPostgresOperations {
       )
       await this.#service.waitReady()
       await this.#verifyService(target)
-      await this.#service.markCutover('committed')
-      await this.#service.clearCutover()
-      sourceCommitted = true
-      return await this.#cleanupCommitted(restore.volume, recoveryVolume)
+      return await finishCommittedCutover(
+        () => this.#service.markCutover('committed'),
+        () => {
+          sourceCommitted = true
+        },
+        () => this.#cleanupCommitted(restore.volume, recoveryVolume),
+        () => this.#service.clearCutover(),
+      )
     } catch (error) {
-      const failurePlan = planPostgresCutoverFailure(sourceDetached, sourceCommitted)
-      if (failurePlan.kind === 'committed') throw error
-      if (failurePlan.kind === 'before-detach') {
+      const branch = postgresCutoverBranch(sourceDetached, sourceCommitted)
+      if (branch === 'committed') throw error
+      if (branch === 'before-detach') {
         try {
-          await this.#recoverBeforeDetach(recoveryVolume, previousImage, recovery)
-          if (failurePlan.removeCandidateOnRecoverySuccess) await this.#dispose(restore)
-          if (failurePlan.removeRecoveryOnRecoverySuccess) {
-            await this.#service.removeVolume(recoveryVolume)
-          }
-          if (failurePlan.clearJournalAfterRecovery) await this.#service.clearCutover()
+          await recoverBeforeCommit(
+            () => this.#recoverBeforeDetach(recoveryVolume, previousImage, recovery),
+            () => this.#service.clearCutover(),
+            () => this.#dispose(restore),
+            () => this.#service.removeVolume(recoveryVolume),
+          )
         } catch (recoveryError) {
           throw new Error(
             'PostgreSQL cutover failed before detaching the source ' +
@@ -514,14 +526,12 @@ export class ManagedPostgresOperations {
         throw error
       }
       try {
-        await this.#restoreRecovery(recoveryVolume, previousImage, recovery)
-        if (failurePlan.clearJournalAfterRecovery) await this.#service.clearCutover()
-        if (failurePlan.removeCandidateOnRecoverySuccess) {
-          await this.#service.removeVolume(restore.volume)
-        }
-        if (failurePlan.removeRecoveryOnRecoverySuccess) {
-          await this.#service.removeVolume(recoveryVolume)
-        }
+        await recoverBeforeCommit(
+          () => this.#restoreRecovery(recoveryVolume, previousImage, recovery),
+          () => this.#service.clearCutover(),
+          () => this.#service.removeVolume(restore.volume),
+          () => this.#service.removeVolume(recoveryVolume),
+        )
       } catch (rollbackError) {
         throw new Error(
           `PostgreSQL upgrade failed (${error instanceof Error ? error.message : String(error)}) ` +
