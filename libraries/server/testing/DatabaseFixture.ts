@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
+import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
 import { databaseOperations as canonicalDatabaseOperations, PostgresDatabase, RollbackSignal, runSavepoint } from '../source/Database'
@@ -428,8 +429,8 @@ async function waitForReady(name: string): Promise<void> {
 async function publishedPort(id: string): Promise<number> {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     const result = await runAsync`docker port ${id} ${`${DATABASE_PORT}/tcp`}`
-    const match = /:(\d+)\s*$/m.exec(result.stdout.trim())
-    if (match?.[1]) return Number(match[1])
+    const port = parsePublishedPort(result.stdout)
+    if (port !== null) return port
     await Bun.sleep(READY_POLL_MS)
   }
   throw new Error('Seeded PostgreSQL fixture did not publish a loopback port')

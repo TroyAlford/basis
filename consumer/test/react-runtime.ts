@@ -1,7 +1,9 @@
+import { tempDirectory } from 'basis/testing'
+import { run as runProcess } from 'basis/utilities'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findInstalledInstances } from '../patches/install'
-import { assert, assertDoctorOk, assertNoBasisRuntimeHacks, assertNodeFree, initReactApp, makeTempDir, makeToolPath, run, runAllowFailure } from './harness'
+import { assert, assertDoctorOk, assertNoBasisRuntimeHacks, assertNodeFree, initReactApp, makeToolPath, run } from './harness'
 
 /** A running external consumer server. */
 interface ConsumerServer {
@@ -100,7 +102,7 @@ const waitForManagedHealth = async (base: string): Promise<{ status?: string, ve
  */
 const main = async (): Promise<void> => {
   const repoRoot = join(import.meta.dir, '..', '..')
-  const workspace = makeTempDir('basis-react-')
+  const workspace = tempDirectory('basis-react-')
   const source = join(workspace, 'basis-source')
   const tag = 'basis-react-runtime-e2e'
   const { path } = makeToolPath(workspace)
@@ -155,7 +157,11 @@ const main = async (): Promise<void> => {
       run([mise, 'exec', 'bun@1.4.5', '--', 'bun', '--version'], app, miseEnv).trim() === '1.4.5',
       'the incompatible runtime fixture is Bun 1.4.5',
     )
-    const incompatible = runAllowFailure([mise, 'exec', 'bun@1.4.5', '--', 'bun', 'src/server.ts'], app, miseEnv)
+    const incompatible = runProcess(
+      mise,
+      ['exec', 'bun@1.4.5', '--', 'bun', 'src/server.ts'],
+      { cwd: app, env: miseEnv },
+    )
     assert(incompatible.exitCode !== 0, 'incompatible Bun fails the external server')
     assert(
       `${incompatible.stdout}${incompatible.stderr}`.includes('Basis Server requires Bun >= 1.4.6'),

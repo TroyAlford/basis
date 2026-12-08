@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { managedDatabaseIdentity, ManagedPostgresService, publishedPort } from './ManagedPostgresService'
+import { managedDatabaseIdentity, ManagedPostgresService } from './ManagedPostgresService'
 
 describe('managed database identity', () => {
   test('is stable for one installation and distinct for another', () => {
@@ -41,10 +41,4 @@ describe('managed database identity', () => {
       .toBe('postgres://basis_app:p%40ss@127.0.0.1:5432/basis')
   })
 
-  test('reads the published loopback port', () => {
-    expect(publishedPort('127.0.0.1:49152')).toBe(49152)
-    expect(publishedPort('127.0.0.1:49152\n')).toBe(49152)
-    expect(publishedPort('')).toBeNull()
-    expect(publishedPort('not a port')).toBeNull()
-  })
 })

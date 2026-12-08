@@ -34,15 +34,6 @@ const used = new Map<string, number>()
 const savedEnv = new Map<string, string | undefined>()
 
 /**
- * Allocate this process's private temp root under the stable project parent.
- * @returns The absolute private root.
- */
-function allocateRunRoot(): string {
-  mkdirSync(PROJECT_TEMP_ROOT, { mode: 0o700, recursive: true })
-  return mkdtempSync(join(PROJECT_TEMP_ROOT, RUN_PREFIX))
-}
-
-/**
  * Point the process temp directory at one private root under `./.basis/tmp`.
  *
  * The testing preload calls this before the suite. Each native preload or
@@ -52,7 +43,8 @@ function allocateRunRoot(): string {
  */
 export function isolateTempDirectories(): string {
   if (runRoot !== null) return runRoot
-  runRoot = allocateRunRoot()
+  mkdirSync(PROJECT_TEMP_ROOT, { mode: 0o700, recursive: true })
+  runRoot = mkdtempSync(join(PROJECT_TEMP_ROOT, RUN_PREFIX))
   for (const key of TEMP_ENV_KEYS) {
     savedEnv.set(key, process.env[key])
     process.env[key] = runRoot
@@ -104,12 +96,4 @@ export function cleanupTempDirectories(): void {
  */
 export function projectTempRoot(): string {
   return PROJECT_TEMP_ROOT
-}
-
-/**
- * This process's private disposable temp root.
- * @returns The absolute private root.
- */
-export function tempRoot(): string {
-  return isolateTempDirectories()
 }

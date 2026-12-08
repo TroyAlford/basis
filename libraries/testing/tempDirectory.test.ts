@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cleanupTempDirectories, isolateTempDirectories, projectTempRoot, tempDirectory, tempRoot } from './tempDirectory'
+import { cleanupTempDirectories, isolateTempDirectories, projectTempRoot, tempDirectory } from './tempDirectory'
 
 const modulePath = join(import.meta.dir, 'tempDirectory.ts')
 
@@ -33,7 +33,7 @@ function lineReader(stream: ReadableStream<Uint8Array>): () => Promise<string> {
 describe('project temp ownership', () => {
   test('selects one private root under the stable project parent', () => {
     const parent = projectTempRoot()
-    const root = tempRoot()
+    const root = isolateTempDirectories()
 
     expect(parent).toBe(join(process.cwd(), '.basis', 'tmp'))
     expect(root.startsWith(join(parent, `run-${process.pid}-`))).toBe(true)
@@ -44,14 +44,14 @@ describe('project temp ownership', () => {
     const first = tempDirectory('owned')
     const second = tempDirectory('owned')
 
-    expect(first).toBe(join(tempRoot(), 'owned'))
-    expect(second).toBe(join(tempRoot(), 'owned-2'))
-    expect(first.startsWith(tempRoot())).toBe(true)
-    expect(second.startsWith(tempRoot())).toBe(true)
+    expect(first).toBe(join(isolateTempDirectories(), 'owned'))
+    expect(second).toBe(join(isolateTempDirectories(), 'owned-2'))
+    expect(first.startsWith(isolateTempDirectories())).toBe(true)
+    expect(second.startsWith(isolateTempDirectories())).toBe(true)
   })
 
   test('removes only this process private root', () => {
-    const root = tempRoot()
+    const root = isolateTempDirectories()
     const parent = projectTempRoot()
     const sibling = mkdtempSync(join(parent, 'run-2147483647-sibling-'))
 
@@ -66,10 +66,10 @@ describe('project temp ownership', () => {
 
   test('overlapping native invocations never remove the sibling fixture', async () => {
     const firstScript = `
-const { cleanupTempDirectories, tempDirectory, tempRoot } = await import(${JSON.stringify(modulePath)})
+const { cleanupTempDirectories, isolateTempDirectories, tempDirectory } = await import(${JSON.stringify(modulePath)})
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-const root = tempRoot()
+const root = isolateTempDirectories()
 const fixture = tempDirectory('shared')
 writeFileSync(join(fixture, 'value.txt'), 'A')
 console.log('READY ' + JSON.stringify({ fixture, root }))
@@ -80,10 +80,13 @@ process.exit(0)
 `.trim()
 
     const secondScript = `
-const { cleanupTempDirectories, tempDirectory, tempRoot } = await import(${JSON.stringify(modulePath)})
+const { cleanupTempDirectories, isolateTempDirectories, tempDirectory } = await import(${JSON.stringify(modulePath)})
+const { run } = await import('basis/utilities')
+const { Logger } = await import('basis/logger')
+const silent = new Logger({ silent: true })
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-const root = tempRoot()
+const root = isolateTempDirectories()
 const fixture = tempDirectory('shared')
 writeFileSync(join(fixture, 'value.txt'), 'B')
 console.log('READY ' + JSON.stringify({ fixture, root }))
@@ -92,15 +95,16 @@ const grandchild = 'import { readFileSync } from "node:fs"\\n' +
   'const content = readFileSync(' + JSON.stringify(join(fixture, 'value.txt')) + ', "utf8")\\n' +
   'if (process.env.TMPDIR !== ' + JSON.stringify(root) + ') throw new Error("TMPDIR mismatch")\\n' +
   'process.stdout.write("CHILD " + content)'
-const result = Bun.spawnSync([process.execPath, '-e', grandchild], {
+const result = run(process.execPath, ['-e', grandchild], {
   cwd: fixture,
   env: process.env,
+  logger: silent,
 })
 if (result.exitCode !== 0) {
-  process.stderr.write(result.stderr.toString())
+  process.stderr.write(result.stderr)
   process.exit(1)
 }
-process.stdout.write(result.stdout.toString() + '\\n')
+process.stdout.write(result.stdout + '\\n')
 cleanupTempDirectories()
 console.log('CLEANED ' + JSON.stringify({ root }))
 process.exit(0)

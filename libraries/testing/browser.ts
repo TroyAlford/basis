@@ -1,10 +1,12 @@
-import { run as runCommand } from 'basis/utilities'
+import { run } from 'basis/utilities'
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright'
+import { parsePublishedPort } from '../utilities/functions/parsePublishedPort'
 import { reapDeadTestContainers, testContainerLabels } from './containers'
+import { cleanupStep } from './lifecycle'
 
 /*
  * Run-scoped snapshot runtime.
@@ -65,16 +67,6 @@ export function parseServerEndpoint(log: string): string | null {
 }
 
 /**
- * Extract the published localhost port from `docker port` output.
- * @param output - The command's standard output, for example `127.0.0.1:32768`.
- * @returns The host port, or null when the port is not published.
- */
-export function parsePublishedPort(output: string): number | null {
-  const match = /:(\d+)\s*$/m.exec(output.trim())
-  return match ? Number(match[1]) : null
-}
-
-/**
  * Wrap a container or browser startup failure with actionable remediation.
  * @param cause - The error thrown while starting the runtime.
  * @returns The augmented error.
@@ -112,30 +104,6 @@ function playwrightMount(): PlaywrightMount {
   return { core, dir, version }
 }
 
-/** Docker command result. */
-interface DockerResult {
-  /** Process exit code. */
-  code: number,
-  /** Combined standard error. */
-  stderr: string,
-  /** Combined standard output. */
-  stdout: string,
-}
-
-/**
- * Run a Docker CLI command and capture its output.
- * @param args - Arguments after `docker`.
- * @returns The exit code and captured output.
- */
-function docker(args: string[]): DockerResult {
-  const proc = runCommand('docker', args)
-  return {
-    code: proc.exitCode,
-    stderr: proc.stderr,
-    stdout: proc.stdout,
-  }
-}
-
 /** The run-server port inside the container; published to a random host port. */
 const RUN_SERVER_PORT = 3000
 
@@ -145,9 +113,9 @@ const RUN_SERVER_PORT = 3000
  * @throws {Error} When Docker reports a non-zero exit.
  */
 function removeContainer(id: string): void {
-  const result = docker(['rm', '-f', id])
-  if (result.code !== 0) {
-    throw new Error(result.stderr.trim() || `docker rm exited with ${result.code}`)
+  const result = run('docker', ['rm', '-f', id])
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.trim() || `docker rm exited with ${result.exitCode}`)
   }
 }
 
@@ -191,13 +159,15 @@ function containerName(mount: PlaywrightMount): string {
 async function endpointFor(id: string): Promise<string> {
   const deadline = Date.now() + READY_TIMEOUT_MS
   while (Date.now() < deadline) {
-    const logs = docker(['logs', id])
+    const logs = run('docker', ['logs', id])
     const output = `${logs.stdout}${logs.stderr}`
     if (parseServerEndpoint(output)) {
-      const port = parsePublishedPort(docker(['port', id, `${RUN_SERVER_PORT}/tcp`]).stdout)
+      const port = parsePublishedPort(
+        run('docker', ['port', id, `${RUN_SERVER_PORT}/tcp`]).stdout,
+      )
       if (port !== null) return `ws://127.0.0.1:${port}/`
     }
-    if (logs.code !== 0) {
+    if (logs.exitCode !== 0) {
       throw dockerUnavailableError(output.trim() || 'the Playwright container exited before it was ready')
     }
     await Bun.sleep(READY_POLL_MS)
@@ -220,9 +190,13 @@ const CONNECT_TIMEOUT_MS = 60_000
  * @returns The state, or an empty string when absent.
  */
 function containerState(name: string): string {
-  return docker([
+  const result = run('docker', [
     'ps', '-a', '--filter', `name=^/${name}$`, '--format', '{{.State}}',
-  ]).stdout.trim()
+  ])
+  if (result.exitCode !== 0) {
+    throw dockerUnavailableError(result.stderr.trim() || `docker ps exited with ${result.exitCode}`)
+  }
+  return result.stdout.trim()
 }
 
 /**
@@ -233,9 +207,11 @@ function containerState(name: string): string {
  */
 async function attachContainer(name: string, state: string): Promise<{ endpoint: string, id: string }> {
   if (state !== 'running') {
-    const started = docker(['start', name])
-    if (started.code !== 0) {
-      throw dockerUnavailableError(started.stderr.trim() || `docker start exited with ${started.code}`)
+    const started = run('docker', ['start', name])
+    if (started.exitCode !== 0) {
+      throw dockerUnavailableError(
+        started.stderr.trim() || `docker start exited with ${started.exitCode}`,
+      )
     }
   }
   let endpoint: string
@@ -282,23 +258,25 @@ async function startContainer(): Promise<{ endpoint: string, id: string }> {
     'run-server', '--host', '0.0.0.0', '--port', String(RUN_SERVER_PORT),
   ]
 
-  let run: DockerResult
+  let startedRun
   try {
-    run = docker(args)
+    startedRun = run('docker', args)
   } catch (error) {
     throw dockerUnavailableError(error)
   }
-  if (run.code !== 0) {
+  if (startedRun.exitCode !== 0) {
     /*
      * Two first-time callers can race on the same name. The loser must attach
      * to the winner rather than reporting a name conflict.
      */
     const winner = containerState(name)
     if (winner !== '') return await attachContainer(name, winner)
-    throw dockerUnavailableError(run.stderr.trim() || `docker run exited with ${run.code}`)
+    throw dockerUnavailableError(
+      startedRun.stderr.trim() || `docker run exited with ${startedRun.exitCode}`,
+    )
   }
 
-  const id = run.stdout.trim() || name
+  const id = startedRun.stdout.trim() || name
   record(`container-start ${id}`)
   let endpoint: string
   try {
@@ -458,24 +436,15 @@ export async function closeRuntime(): Promise<void> {
   if (!runtime) return
 
   const errors: Error[] = []
-  const attempt = async (label: string, operation: () => Promise<void>): Promise<void> => {
-    try {
-      await operation()
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      errors.push(new Error(`Basis: ${label} failed during browser cleanup: ${detail}`, { cause: error }))
-    }
-  }
-
-  await attempt('context closure', async () => {
+  await cleanupStep('context closure', async () => {
     await runtime.captureContext?.close()
-  })
-  await attempt('browser closure', async () => {
+  }, errors)
+  await cleanupStep('browser closure', async () => {
     await runtime.browser.close()
-  })
-  await attempt('container removal', async () => {
+  }, errors)
+  await cleanupStep('container removal', async () => {
     removeContainer(runtime.containerId)
-  })
+  }, errors)
   record('teardown')
 
   if (errors.length > 0) {
@@ -505,15 +474,15 @@ const CONTEXT_OPTIONS: BrowserContextOptions = {
  */
 export async function withCapturePage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
   const runtime = await readyRuntime()
-  const run = runtime.captureQueue.then(async () => {
+  const captureRun = runtime.captureQueue.then(async () => {
     if (!runtime.capturePage || runtime.capturePage.isClosed()) {
       runtime.captureContext ??= await runtime.browser.newContext(CONTEXT_OPTIONS)
       runtime.capturePage = await runtime.captureContext.newPage()
     }
     return await fn(runtime.capturePage)
   })
-  runtime.captureQueue = run.then(() => undefined, () => undefined)
-  return await run
+  runtime.captureQueue = captureRun.then(() => undefined, () => undefined)
+  return await captureRun
 }
 
 /** A viewport size. */

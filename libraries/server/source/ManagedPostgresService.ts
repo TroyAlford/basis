@@ -5,6 +5,7 @@ import { chmod, open, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { Directory } from '../../utilities'
 import { directories } from '../../utilities'
+import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
 
 /**
  * Resolve the stable per-installation managed database identity.
@@ -72,16 +73,6 @@ export interface CutoverJournal {
   readonly sourceImage: string,
   /** Journal schema version. */
   readonly version: 1,
-}
-
-/**
- * Extract the published localhost port from `docker port` output.
- * @param output - Output such as `127.0.0.1:49152`.
- * @returns The port, or null when no port was published.
- */
-export function publishedPort(output: string): number | null {
-  const match = /:(\d+)\s*$/m.exec(output.trim())
-  return match ? Number(match[1]) : null
 }
 
 /**
@@ -199,12 +190,13 @@ export class ManagedPostgresService {
         END $$;
       `).simple()
       await admin.unsafe(`GRANT CONNECT ON DATABASE "${MANAGED_DATABASE}" TO "${appRole}"`).simple()
-      if (schema !== undefined && schema !== 'public') {
-        const quotedSchema = `"${schema.replaceAll('"', '""')}"`
-        await admin.unsafe(
-          `ALTER ROLE "${appRole}" SET search_path TO ${quotedSchema}, public, basis, pg_temp`,
-        ).simple()
-      }
+      const quotedRole = `"${appRole.replaceAll('"', '""')}"`
+      const searchPath = schema !== undefined && schema !== 'public'
+        ? `"${schema.replaceAll('"', '""')}", public, basis, pg_temp`
+        : 'public, basis, pg_temp'
+      await admin.unsafe(
+        `ALTER ROLE ${quotedRole} SET search_path TO ${searchPath}`,
+      ).simple()
     } finally {
       await admin.close()
     }
@@ -547,7 +539,7 @@ export class ManagedPostgresService {
   async publishedPort(name = this.containerName): Promise<number> {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const result = await runAsync`docker port ${name} ${`${MANAGED_PORT}/tcp`}`
-      const port = publishedPort(result.stdout)
+      const port = parsePublishedPort(result.stdout)
       if (port !== null) return port
       await Bun.sleep(READY_POLL_MS)
     }

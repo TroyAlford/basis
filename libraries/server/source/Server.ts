@@ -1015,7 +1015,7 @@ export class Server<
       signals = true,
       version = Bun.env.VERSION ?? 'development',
     } = options
-    if (prepared) this.#assertArtifactMatchesGraph(prepared.artifact)
+    if (prepared) this.#assertPreparedArtifact(prepared.artifact)
     assertBasisServerCompatible()
     this.#lifecycleStartupRun = null
     this.#lifecycleShutdownRun = null
@@ -1619,12 +1619,27 @@ export class Server<
    * Prove one reviewed artifact matches the configured Graph and migration.
    * @param artifact - Reviewed migration artifact.
    */
-  #assertArtifactMatchesGraph(artifact: MigrationArtifact): void {
+  #assertPreparedArtifact(artifact: MigrationArtifact): void {
     if (!this.#graph) {
       throw new Error(
         'Server: a prepared database input requires the application Graph configured on the server',
       )
     }
+    this.#assertArtifactMatchesGraph(artifact)
+    if (
+      this.#schemaExpectation !== null
+      && this.#schemaExpectation.checksum !== artifact.checksum
+    ) {
+      throw new Error('Server: the prepared migration artifact conflicts with the configured migration')
+    }
+  }
+
+  /**
+   * Prove one reviewed artifact matches the configured Graph when one exists.
+   * @param artifact - Reviewed migration artifact.
+   */
+  #assertArtifactMatchesGraph(artifact: MigrationArtifact): void {
+    if (!this.#graph) return
     const expected = physicalHash(
       this.#graph.physicalSchema(artifact.appRole, artifact.superuser),
     )
@@ -1632,12 +1647,6 @@ export class Server<
       throw new Error(
         'Server: the prepared migration artifact does not match the configured application Graph',
       )
-    }
-    if (
-      this.#schemaExpectation !== null
-      && this.#schemaExpectation.checksum !== artifact.checksum
-    ) {
-      throw new Error('Server: the prepared migration artifact conflicts with the configured migration')
     }
   }
 

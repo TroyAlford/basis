@@ -22,13 +22,14 @@ export interface E2EEnvironment {
   readonly graph: Graph,
   /** The in-process application server. */
   readonly server: Server,
+  /** The one managed service instance owned by this run. */
+  readonly service: ManagedPostgresService,
   /** The application's loopback origin. */
   readonly url: string,
 }
 
 interface E2EState {
   database: Database | null,
-  readonly installation: string,
   server: Server | null,
   service: ManagedPostgresService | null,
 }
@@ -52,7 +53,6 @@ async function prepare(): Promise<E2EEnvironment> {
   const installation = tempDirectory('e2e')
   const current: E2EState = {
     database: null,
-    installation,
     server: null,
     service: null,
   }
@@ -112,6 +112,7 @@ async function prepare(): Promise<E2EEnvironment> {
     database,
     graph: model.graph,
     server,
+    service,
     url,
   }
   return environment

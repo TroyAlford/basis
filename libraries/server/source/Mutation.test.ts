@@ -438,7 +438,9 @@ describe('Mutation', () => {
     expect(oversizedDeletes.length).toBeLessThanOrEqual(4)
     expect(oversizedDeletes.every(call => call.values.length < 65_535)).toBe(true)
     expect(oversizedSql.calls.every(call => call.values.length < 65_535)).toBe(true)
+  })
 
+  test('bounds scalar deletes for large populations', async () => {
     const scalarDeleteSql = new FakeSQL()
     scalarDeleteSql.rows = Array.from({ length: 66_000 }, (_value, index) => ({
       entity: 'Job',

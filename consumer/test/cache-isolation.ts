@@ -1,7 +1,8 @@
+import { tempDirectory } from 'basis/testing'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { findInstalledInstances } from '../patches/install'
-import { assert, assertPatchesAbsent, assertPatchesActive, initApp, linkCount, makeTempDir, makeToolPath, PATCH_MARKERS, run } from './harness'
+import { assert, assertPatchesAbsent, assertPatchesActive, initApp, linkCount, makeToolPath, PATCH_MARKERS, run } from './harness'
 
 /**
  * Regression test for Bun's shared install cache. Two hosts install Basis
@@ -11,7 +12,7 @@ import { assert, assertPatchesAbsent, assertPatchesActive, initApp, linkCount, m
  */
 const main = (): void => {
   const repoRoot = join(import.meta.dir, '..', '..')
-  const workspace = makeTempDir('basis-cache-')
+  const workspace = tempDirectory('basis-cache-')
   const source = join(workspace, 'basis-source')
   const cache = join(workspace, 'cache')
   const tag = 'basis-cache-e2e'

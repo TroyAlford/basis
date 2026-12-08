@@ -1,4 +1,3 @@
-import { tempDirectory } from 'basis/testing'
 import { run as runProcess } from 'basis/utilities'
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -152,13 +151,6 @@ export const write = (path: string, contents: string): void => {
 }
 
 /**
- * Creates a temporary directory for a fixture.
- * @param prefix Directory name prefix.
- * @returns Absolute path to the new directory.
- */
-export const makeTempDir = (prefix: string): string => tempDirectory(prefix)
-
-/**
  * Builds a PATH containing only Bun, Git and Docker, so a fixture proves it
  * never needs Node. A `node` binary anywhere on the ambient PATH is
  * deliberately excluded. Docker is a mandatory framework prerequisite.
@@ -200,29 +192,6 @@ export const run = (command: string[], cwd: string, env: Record<string, string> 
   }
 
   return result.stdout
-}
-
-/**
- * Runs a command and returns its captured output, without throwing on failure.
- * @param command The executable and arguments.
- * @param cwd Working directory for the command.
- * @param env Environment overrides merged over the parent process environment.
- * @returns The exit code and captured output.
- */
-export const runAllowFailure = (
-  command: string[],
-  cwd: string,
-  env: Record<string, string> = {},
-): { exitCode: number, stderr: string, stdout: string } => {
-  const [executable, ...args] = command
-  if (!executable) throw new Error('command must include an executable')
-  const result = runProcess(executable, args, { cwd, env })
-
-  return {
-    exitCode: result.exitCode,
-    stderr: result.stderr,
-    stdout: result.stdout,
-  }
 }
 
 /**

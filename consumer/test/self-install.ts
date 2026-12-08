@@ -1,6 +1,8 @@
+import { tempDirectory } from 'basis/testing'
+import { run as runProcess } from 'basis/utilities'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { assert, assertDoctorOk, assertEslintSurface, assertMarkdownSurface, assertNodeFree, assertPatchesActive, assertStylelintSurface, initApp, makeTempDir, makeToolPath, run, runAllowFailure } from './harness'
+import { assert, assertDoctorOk, assertEslintSurface, assertMarkdownSurface, assertNodeFree, assertPatchesActive, assertStylelintSurface, initApp, makeToolPath, run } from './harness'
 
 /**
  * A minimal package manifest, used for assertions.
@@ -19,7 +21,7 @@ interface PackageManifest {
  */
 const main = (): void => {
   const repoRoot = join(import.meta.dir, '..', '..')
-  const workspace = makeTempDir('basis-consumer-')
+  const workspace = tempDirectory('basis-consumer-')
   const source = join(workspace, 'basis-source')
   const tag = 'basis-self-install-e2e'
   const { path } = makeToolPath(workspace)
@@ -76,7 +78,7 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
 
     const basisBinEarly = join(app, 'node_modules', '.bin', 'basis')
     assertDoctorOk(app, env)
-    const unitResult = runAllowFailure(['bun', 'basis', 'test', 'unit'], app, env)
+    const unitResult = runProcess('bun', ['basis', 'test', 'unit'], { cwd: app, env })
     assert(unitResult.exitCode === 0, 'canonical command executes the unit lane')
     assert(
       `${unitResult.stdout}\n${unitResult.stderr}`
@@ -85,7 +87,7 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
     )
     run(['bun', 'basis', 'compliance'], app, env)
     assert(
-      runAllowFailure(['bun', 'basis', 'test', 'nope'], app, env).exitCode !== 0,
+      runProcess('bun', ['basis', 'test', 'nope'], { cwd: app, env }).exitCode !== 0,
       'invalid test subcommand fails',
     )
 
@@ -93,7 +95,7 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
       join(app, 'failure.test.ts'),
       'import { expect, test } from \'bun:test\'\n\ntest(\'native failure propagates\', () => { expect(1).toBe(2) })\n',
     )
-    const failedTest = runAllowFailure(['bun', 'basis', 'test', 'unit'], app, env)
+    const failedTest = runProcess('bun', ['basis', 'test', 'unit'], { cwd: app, env })
     assert(failedTest.exitCode !== 0, 'native test failure propagates through the Basis CLI')
     rmSync(join(app, 'failure.test.ts'), { force: true })
 
@@ -105,11 +107,10 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
       'export const launch = (): unknown => Bun.spawn([\'bun\', \'./server.ts\'])\n',
     )
     run(['git', 'add', 'src/NonCompliant.ts'], app, env)
-    const failedCommit = runAllowFailure(
-      ['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'noncompliant source'],
-      app,
+    const failedCommit = runProcess('git', ['-c', 'commit.gpgsign=false', 'commit', '-m', 'noncompliant source'], {
+      cwd: app,
       env,
-    )
+    })
     assert(failedCommit.exitCode !== 0, 'noncompliant source fails the pre-commit hook')
     assert(
       `${failedCommit.stdout}\n${failedCommit.stderr}`.includes('no-direct-process-spawn'),
@@ -128,11 +129,10 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
     writeFileSync(manifestPath, `${JSON.stringify(shadowManifest, null, 2)}\n`)
     writeFileSync(join(app, 'src', 'Shadow.ts'), 'export const shadow = 1\n')
     run(['git', 'add', 'package.json', 'src/Shadow.ts'], app, env)
-    const shadowCommit = runAllowFailure(
-      ['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'shadowing basis script'],
-      app,
+    const shadowCommit = runProcess('git', ['-c', 'commit.gpgsign=false', 'commit', '-m', 'shadowing basis script'], {
+      cwd: app,
       env,
-    )
+    })
     assert(shadowCommit.exitCode !== 0, 'a basis package script cannot shadow the compliance hook')
     assert(
       `${shadowCommit.stdout}\n${shadowCommit.stderr}`.includes('script named "basis"'),
@@ -145,11 +145,11 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
 
     chmodSync(hookPath, 0o644)
     assert(
-      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      runProcess('bun', [basisBinEarly, 'doctor'], { cwd: app, env }).exitCode !== 0,
       'doctor rejects a nonexecutable pre-commit hook',
     )
     assert(
-      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      runProcess('bun', [basisBinEarly, 'compliance'], { cwd: app, env }).exitCode !== 0,
       'compliance rejects a nonexecutable pre-commit hook',
     )
     run(['bun', 'install', '--force'], app, env)
@@ -163,11 +163,11 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
     )
     chmodSync(hookPath, 0o755)
     assert(
-      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      runProcess('bun', [basisBinEarly, 'doctor'], { cwd: app, env }).exitCode !== 0,
       'doctor rejects executable content before the Basis hook block',
     )
     assert(
-      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      runProcess('bun', [basisBinEarly, 'compliance'], { cwd: app, env }).exitCode !== 0,
       'compliance rejects executable content before the Basis hook block',
     )
     rmSync(hookPath, { force: true })
@@ -179,11 +179,11 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
 
     writeFileSync(join(app, 'bunfig.toml'), '[test]\npreload = ["basis/testing/bun"]\n')
     assert(
-      runAllowFailure(['bun', basisBinEarly, 'doctor'], app, env).exitCode !== 0,
+      runProcess('bun', [basisBinEarly, 'doctor'], { cwd: app, env }).exitCode !== 0,
       'doctor rejects a missing development server configuration',
     )
     assert(
-      runAllowFailure(['bun', basisBinEarly, 'compliance'], app, env).exitCode !== 0,
+      runProcess('bun', [basisBinEarly, 'compliance'], { cwd: app, env }).exitCode !== 0,
       'compliance rejects a missing development server configuration',
     )
     run(['bun', 'install', '--force'], app, env)
@@ -204,7 +204,7 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
       ].join('\n'),
     )
     writeFileSync(join(app, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
-    const missingPreload = runAllowFailure(['bun', 'basis', 'test', 'unit'], app, env)
+    const missingPreload = runProcess('bun', ['basis', 'test', 'unit'], { cwd: app, env })
     assert(missingPreload.exitCode !== 0, 'canonical test command rejects a missing preload')
     assert(!existsSync(marker), 'native test callback did not run without the mandatory preload')
     rmSync(join(app, 'guard.test.ts'), { force: true })
@@ -226,7 +226,7 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
     ].join('\n')
     writeFileSync(join(app, 'AGENTS.md'), reversedAgents)
     assert(
-      runAllowFailure(['bun', 'install', '--force'], app, env).exitCode !== 0,
+      runProcess('bun', ['install', '--force'], { cwd: app, env }).exitCode !== 0,
       'installation rejects reversed agent-guidance markers',
     )
     assert(
@@ -338,7 +338,7 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
     const nested = join(parent, 'nested-app')
     initApp(nested, spec)
     rmSync(join(nested, '.git'), { force: true, recursive: true })
-    const nestedFailure = runAllowFailure(['bun', 'install'], nested, env)
+    const nestedFailure = runProcess('bun', ['install'], { cwd: nested, env })
     assert(nestedFailure.exitCode !== 0, 'non-root Git installation fails')
     assert(
       `${nestedFailure.stdout}\n${nestedFailure.stderr}`.includes('Git repository root'),
@@ -352,7 +352,7 @@ export default emitter({ extension: 'txt', folder: 'custom' }, graph => [{
      */
     const rejected = join(workspace, 'rejected')
     initApp(rejected, spec, { hostDependencies: ['basis-missing-host-command'] })
-    const failure = runAllowFailure(['bun', 'install'], rejected, env)
+    const failure = runProcess('bun', ['install'], { cwd: rejected, env })
     assert(failure.exitCode !== 0, 'install fails when a declared host dependency is missing')
     const output = `${failure.stdout}\n${failure.stderr}`
     assert(output.includes('basis-missing-host-command'), 'install names the missing host dependency')
