@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { BackupManifest } from './PostgresOperations'
-import { assertBackupChecksum, validateBackupManifest } from './PostgresOperations'
+import { assertBackupChecksum, planPostgresCutoverFailure, validateBackupManifest } from './PostgresOperations'
 
 const manifest = {
   artifact: { version: '0001' },
@@ -31,5 +31,40 @@ describe('backup manifest validation', () => {
     expect(() => assertBackupChecksum(manifest, 'abc')).not.toThrow()
     expect(() => assertBackupChecksum(manifest, 'def'))
       .toThrow('checksum does not match')
+  })
+})
+
+describe('cutover failure decisions', () => {
+  test('treats post-commit failures as committed, not pre-commit rollback', () => {
+    expect(planPostgresCutoverFailure(true, true)).toEqual({
+      clearJournalAfterRecovery: false,
+      kind: 'committed',
+      preserveCandidateOnRecoveryFailure: false,
+      preserveRecoveryOnRecoveryFailure: false,
+      removeCandidateOnRecoverySuccess: false,
+      removeRecoveryOnRecoverySuccess: false,
+    })
+  })
+
+  test('restores an intact source before detachment without detaching it', () => {
+    expect(planPostgresCutoverFailure(false, false)).toEqual({
+      clearJournalAfterRecovery: true,
+      kind: 'before-detach',
+      preserveCandidateOnRecoveryFailure: true,
+      preserveRecoveryOnRecoveryFailure: true,
+      removeCandidateOnRecoverySuccess: true,
+      removeRecoveryOnRecoverySuccess: true,
+    })
+  })
+
+  test('restores from recovery after detachment and preserves both volumes on failure', () => {
+    expect(planPostgresCutoverFailure(true, false)).toEqual({
+      clearJournalAfterRecovery: true,
+      kind: 'detached',
+      preserveCandidateOnRecoveryFailure: true,
+      preserveRecoveryOnRecoveryFailure: true,
+      removeCandidateOnRecoverySuccess: true,
+      removeRecoveryOnRecoverySuccess: true,
+    })
   })
 })

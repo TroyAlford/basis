@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { SEED_DIRECTORY } from '../../testing/database/seed/seed'
+import { seedFixtureRows } from '../../testing/e2e/seed'
 import { loadApplicationModel } from '../server/source/ApplicationModel'
 import type { Database } from '../server/source/Database'
 import { createDatabase, PostgresDatabase } from '../server/source/Database'
+import { quoteIdentifier } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { ManagedPostgresService } from '../server/source/ManagedPostgresService'
 import type { MigrationArtifact } from '../server/source/Schema'
@@ -93,6 +97,18 @@ async function prepare(): Promise<E2EEnvironment> {
         )
       }
     }
+    await owner.tx(async sql => {
+      await sql.unsafe(
+        `set local search_path to ${quoteIdentifier(model.graph.schema)}, public, basis, pg_temp`,
+      ).simple()
+      await seedFixtureRows(sql)
+    })
+    const seedSql = readFileSync(join(SEED_DIRECTORY, 'seed.sql'), 'utf8')
+      .replace(/^begin;\s*/i, '')
+      .replace(/\s*commit;\s*$/i, '')
+    await owner.tx(async sql => {
+      await sql.unsafe(seedSql).simple()
+    })
   })
   assertNotDisposed()
 

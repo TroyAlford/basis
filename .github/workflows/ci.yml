@@ -94,49 +94,7 @@ jobs:
         id: lanes
         env:
           POLICY_PRESENT: ${{ steps.policy.outputs.present }}
-        run: |
-          set -euo pipefail
-          lanes=(unit e2e docs)
-          if [ "$POLICY_PRESENT" != "true" ]; then
-            json='{}'
-            for lane in "${lanes[@]}"; do
-              json=$(jq -c --arg lane "$lane" '. + {($lane): true}' <<<"$json")
-            done
-            echo "lanes=$json" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          json='{}'
-          for lane in "${lanes[@]}"; do
-            if jq -e --arg lane "$lane" '.suites | has($lane)' impact-decision.json >/dev/null; then
-              value=$(jq -r --arg lane "$lane" '.suites[$lane].needed' impact-decision.json)
-              if [ "$value" != "true" ] && [ "$value" != "false" ]; then
-                echo "::error::Impact decision for lane '$lane' is not a boolean" >&2
-                exit 1
-              fi
-            else
-              # A lane added by this PR is absent from the trusted base policy.
-              # Run it conservatively rather than silently skipping new coverage.
-              echo "::notice::Base impact policy does not declare lane '$lane'; running it."
-              value=true
-            fi
-            json=$(jq -c --arg lane "$lane" --argjson needed "$value" '. + {($lane): $needed}' <<<"$json")
-          done
-          legacy_e2e=0
-          legacy_unit=0
-          if jq -e '(.suites.database.needed == true) or (.suites.lifecycle.needed == true) or (.suites.recovery.needed == true)' impact-decision.json >/dev/null; then
-            legacy_e2e=1
-            echo "::notice::Trusted base policy still requires a legacy database/lifecycle/recovery suite; running the canonical E2E lane."
-          fi
-          if jq -e '.suites.lifecycle.needed == true' impact-decision.json >/dev/null; then
-            legacy_unit=1
-          fi
-          if [ "$legacy_unit" = "1" ]; then
-            json=$(jq -c '.unit = true' <<<"$json")
-          fi
-          if [ "$legacy_e2e" = "1" ]; then
-            json=$(jq -c '.e2e = true' <<<"$json")
-          fi
-          echo "lanes=$json" >> "$GITHUB_OUTPUT"
+        run: bash .github/ci/derive-lanes.sh
 
   toolchain:
     name: Bun toolchain (${{ matrix.os }})

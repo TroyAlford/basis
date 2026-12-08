@@ -7,7 +7,14 @@ e2e('keeps the sticky header above pinned body cells while scrolling', async ({ 
     await table.waitFor()
 
     await table.evaluate(element => { element.scrollTop = 60 })
-    await page.waitForTimeout(100)
+    await page.waitForFunction(() => {
+      const element = document.querySelector<HTMLElement>('.table.editor.component')
+      const header = element?.querySelector<HTMLElement>('thead tr')
+      if (!element || !header) return false
+      const tableBox = element.getBoundingClientRect()
+      const headerBox = header.getBoundingClientRect()
+      return element.scrollTop > 0 && Math.abs(headerBox.top - tableBox.top) <= 1
+    })
 
     const geometry = await table.evaluate(element => {
       const tableBox = element.getBoundingClientRect()
@@ -53,7 +60,6 @@ e2e('stacks a pinned-cell tooltip above the sticky header', async ({ browser }) 
       const tip = document.querySelector<HTMLElement>('.tooltip.component[data-visible="true"]')
       return (tip?.getBoundingClientRect().height ?? 0) > 0
     })
-    await page.waitForTimeout(150)
 
     const geometry = await page.evaluate(() => {
       const tip = document.querySelector('.tooltip.component[data-visible="true"]') as HTMLElement

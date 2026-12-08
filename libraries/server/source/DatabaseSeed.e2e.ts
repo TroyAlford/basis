@@ -1,18 +1,18 @@
-import { expect, test } from 'bun:test'
-import { SEED_SCHEMA } from '../../../testing/database/seed/image'
-import { withDatabase } from '../testing/DatabaseFixture'
+import { expect } from 'bun:test'
+import { SEED_SCHEMA } from '../../../testing/database/seed/seed'
+import { e2e } from '../../testing'
+import { preparedE2E } from '../../testing/e2eEnvironment'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Operator } from './Operator'
 
 /*
- * The 500,000-row dataset is baked into the one seeded PostgreSQL image used by
- * the ordinary database lane. This proof runs in a transaction on that same
- * instance and selects the seeded schema locally; it never starts a second
- * container.
+ * The deterministic query-plan dataset is loaded into the canonical run-owned
+ * service during E2E preparation. This proof selects the seeded schema
+ * transaction-locally on that same service; it never starts a second container.
  */
 
-test('queries prebuilt polymorphic descendants with indexed names', async () => {
+e2e('queries prebuilt polymorphic descendants with indexed names', async () => {
   const entities = EntityDefinitions.load(JSON.stringify({
     entities: [
       {
@@ -35,15 +35,16 @@ test('queries prebuilt polymorphic descendants with indexed names', async () => 
     ],
   }))
 
-  await withDatabase('queries prebuilt polymorphic descendants with indexed names', async database => {
-    await database.tx(async sql => {
+  const environment = preparedE2E()
+  await environment.database.asOwner(async owner => {
+    await owner.tx(async sql => {
       await sql.unsafe(`SET LOCAL search_path TO "${SEED_SCHEMA}"`).simple()
 
       const options = {
         fields: ['id', 'name', 'entity', 'nickname'],
         limit: 10,
         orderBy: 'name',
-        where: { field: 'name', operator: Operator.Comparison.Contains, value: 'pet-250000' },
+        where: { field: 'name', operator: Operator.Comparison.Contains, value: 'pet-012345' },
       } as const
       const rows = await queryEntity<{
         entity: string,
@@ -53,10 +54,10 @@ test('queries prebuilt polymorphic descendants with indexed names', async () => 
       }>(sql, entities, 'Pet', options)
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({
-        entity: 'Dog',
-        id: '250000',
-        name: 'pet-250000',
-        nickname: 'pet-250000',
+        entity: 'Cat',
+        id: '12345',
+        name: 'pet-012345',
+        nickname: 'pet-12345',
       })
 
       const pageOne = await queryEntity<{ name: string }>(sql, entities, 'Pet', {
@@ -87,5 +88,5 @@ test('queries prebuilt polymorphic descendants with indexed names', async () => 
       expect(plan.map(row => Object.values(row).join('\n')).join('\n'))
         .toContain('Entity_name_trgm_idx')
     })
-  }, { owner: true })
+  })
 })

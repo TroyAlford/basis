@@ -1,34 +1,12 @@
-import { run, runAsync } from 'basis/utilities'
-import type { SQL as BunSQL } from 'bun'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { seedImage } from '../../../testing/database/seed/image'
-import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
-import { registerRunCleanup } from '../../testing/lifecycle'
+import { preparedE2E } from '../../testing/e2eEnvironment'
 import { tempDirectory } from '../../testing/tempDirectory'
-import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
 import { databaseOperations as canonicalDatabaseOperations, PostgresDatabase, quoteIdentifier, RollbackSignal, runOwnerScope } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Graph } from '../source/Graph'
-import { managedDatabaseIdentity } from '../source/ManagedPostgresService'
-import { installBasis } from '../source/Schema'
-import { ensureSeedImage } from './DatabaseImage'
 import { installSchema } from './Schema'
-
-/** Activity-log environment variable used by the lifecycle proof. */
-const ACTIVITY_LOG = 'BASIS_DATABASE_ACTIVITY_LOG'
-
-/** The PostgreSQL port exposed by the seeded image. */
-const DATABASE_PORT = 5432
-
-/** How often to poll container readiness. */
-const READY_POLL_MS = 100
-
-/** How long to wait for the seeded container to accept connections. */
-const READY_TIMEOUT_MS = 30_000
 
 /** The Note entity fixture used by ordinary database tests. */
 export {
@@ -42,7 +20,7 @@ export {
   sharedEntities,
   userDefinition,
 } from '../../../testing/e2e/graph'
-import { FIXTURE_APP_ROLE, FIXTURE_SCHEMA, fixtureGraph, fixtureRows, sharedEntities } from '../../../testing/e2e/graph'
+import { FIXTURE_APP_ROLE, FIXTURE_SCHEMA, fixtureGraph, sharedEntities } from '../../../testing/e2e/graph'
 
 /** Schema installation options for a custom-Graph fixture. */
 export interface FixtureSchemaOptions {
@@ -74,7 +52,7 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
   asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Entity definitions fixed for this fixture scope. */
   readonly entities: EntityDefinitions,
-  /** Installation whose seeded service is shared with `withServer`. */
+  /** Installation whose managed service is shared with the run. */
   readonly install: string,
   /** Schema fixed for this fixture scope. */
   readonly schema: string,
@@ -118,7 +96,7 @@ function databaseOperations(database: PostgresDatabase): DatabaseOperations {
  * Expose canonical database operations plus fixture-only orchestration.
  * @param database - Canonical database capability.
  * @param schema - Schema fixed for this fixture scope.
- * @param install - Installation whose seeded service is shared with servers.
+ * @param install - Installation whose managed service is shared with the run.
  * @param options - Fixture-only owner elevation.
  * @returns The consumer-facing fixture context.
  */
@@ -161,506 +139,80 @@ function fixtureContext(
 
 /** A started in-process database fixture. */
 export interface DatabaseFixture {
-  /** The canonical database connected to the one seeded container. */
+  /** The canonical database connected to the shared managed service. */
   readonly database: PostgresDatabase,
   /** Entity definitions attached to the shared database. */
   readonly entities: EntityDefinitions,
-  /** Fixture schema installed once by this fixture. */
+  /** Fixture schema installed once by the canonical migrations. */
   readonly fixtureSchema: string,
-  /** Installation whose seeded service is shared. */
+  /** Installation whose managed service is shared. */
   readonly install: string,
   /** Resolve or create the schema for one exact entity definition set. */
   readonly schemaFor: (entities: EntityDefinitions, options?: FixtureSchemaOptions) => Promise<string>,
-  /** Fixture service name used for cleanup and activity evidence. */
+  /** Managed service name used for activity evidence. */
   readonly service: string,
 }
 
-/** The process-wide fixture registry. */
-interface DatabaseFixtureRegistry {
-  /** Whether cleanup was registered with the testing lifecycle. */
-  cleanupRegistered: boolean,
-  /** Whether the synchronous process-exit cleanup was registered. */
-  exitRegistered: boolean,
-  /** The fixture being started or already running. */
-  fixture: Promise<DatabaseFixture> | null,
-  /** The service being started, available before startup completes. */
-  pending: { readonly install: string, readonly service: string } | null,
-  /** Whether the seeded container has been removed. */
-  serviceRemoved: boolean,
-  /** Whether run cleanup has started. */
-  stopped: boolean,
-  /** The resolved fixture, when startup completed. */
-  value: DatabaseFixture | null,
-}
+/** Cached fixture backed by the canonical prepared E2E service. */
+let sharedFixture: Promise<DatabaseFixture> | null = null
 
-/** The `globalThis` property that holds the fixture registry. */
-const REGISTRY_PROPERTY = '__basisDatabaseFixture'
+/** Stable installation identity shared by internal application fixtures. */
+let serverInstall: string | null = null
 
 /**
- * The process-wide registry, created on first use.
- * @returns The shared registry.
- */
-function registry(): DatabaseFixtureRegistry {
-  const scope = globalThis as unknown as Record<string, unknown>
-  const existing = scope[REGISTRY_PROPERTY] as DatabaseFixtureRegistry | undefined
-  if (existing) return existing
-
-  const created: DatabaseFixtureRegistry = {
-    cleanupRegistered: false,
-    exitRegistered: false,
-    fixture: null,
-    pending: null,
-    serviceRemoved: false,
-    stopped: false,
-    value: null,
-  }
-  scope[REGISTRY_PROPERTY] = created
-  return created
-}
-
-/**
- * Append a fixture lifecycle event when observability is enabled.
- * @param event - Event line to record.
- */
-function record(event: string): void {
-  const path = process.env[ACTIVITY_LOG]
-  if (!path) return
-  try {
-    appendFileSync(path, `${event}\n`)
-  } catch {
-    // Observability only; a failed log must never fail the fixture.
-  }
-}
-
-/**
- * The stable installation identity shared by the database fixture and servers.
+ * The stable installation identity shared by internal application fixtures.
  * @returns The fixture installation path.
  */
 export function databaseInstall(): string {
-  return fixtureInstall()
+  serverInstall ??= tempDirectory('app-server')
+  return serverInstall
 }
 
 /**
- * Acquire the run-wide ordinary database fixture.
- *
- * The first caller starts one seeded PostgreSQL container. Later callers,
- * including callers in other test files and subprocesses, await the same
- * process-wide promise or attach to the same stable container. The pool closes
- * at run cleanup; the container never outlives the run.
- * @param label - Short caller label recorded in the optional activity log.
+ * Acquire the run-wide database fixture over the canonical prepared service.
+ * @param label - Short caller label retained for diagnostics.
  * @returns The shared running fixture.
- * @throws {Error} When called after run cleanup has started.
  */
 async function databaseFixture(label: string): Promise<DatabaseFixture> {
-  const scope = registry()
-  if (scope.stopped) throw new Error('The database fixture cannot start after run cleanup')
-  record(`acquire ${label}`)
+  if (!sharedFixture) sharedFixture = startSharedFixture(label)
+  return await sharedFixture
+}
 
-  if (!scope.fixture) {
-    scope.fixture = startFixture(scope).then(fixture => {
-      scope.value = fixture
-      return fixture
-    })
-    if (!scope.cleanupRegistered) {
-      scope.cleanupRegistered = true
-      registerRunCleanup(() => cleanupFixture(scope))
+/**
+ * Build the fixture projection over the canonical prepared E2E service.
+ * @param label - Short caller label retained for diagnostics.
+ * @returns The shared fixture projection.
+ */
+async function startSharedFixture(label: string): Promise<DatabaseFixture> {
+  const environment = preparedE2E()
+  const database = environment.ownerDatabase
+  const schemas = new Map<string, Promise<string>>()
+  const schemaFor = (
+    entities: EntityDefinitions,
+    options: FixtureSchemaOptions = {},
+  ): Promise<string> => {
+    const schema = assertTestSchema(fixtureSchemaName(entities, options.appRole, options.graph))
+    let pending = schemas.get(schema)
+    if (!pending) {
+      pending = ensureSchema(database, schema, entities, options)
+      schemas.set(schema, pending)
+      void pending.catch(() => schemas.delete(schema))
     }
-    if (!scope.exitRegistered) {
-      scope.exitRegistered = true
-      process.once('exit', () => cleanupOnExit(scope))
-    }
+    return pending
   }
-  return await scope.fixture
-}
-
-/**
- * Start the one seeded database container and its test pool.
- * @param scope - The process-wide fixture registry.
- * @returns The running fixture.
- */
-async function startFixture(scope: DatabaseFixtureRegistry): Promise<DatabaseFixture> {
-  const service = `basis-database-fixture-${randomUUID()}`
-  const install = fixtureInstall()
-  if (containers(install).length > 0) removeService(install)
-
-  scope.pending = { install, service }
-  let database: PostgresDatabase | null = null
-  try {
-    await ensureSeedImage()
-    await startContainer(install)
-    const [container] = containers(install)
-    if (!container) throw new Error('The shared database fixture did not start a container')
-    const port = await publishedPort(container)
-    database = new PostgresDatabase(`postgres://basis@127.0.0.1:${port}/basis`, sharedEntities)
-    await database.connect()
-
-    const schemas = new Map<string, Promise<string>>()
-    const schemaFor = (
-      entities: EntityDefinitions,
-      options: FixtureSchemaOptions = {},
-    ): Promise<string> => {
-      const schema = assertTestSchema(fixtureSchemaName(entities, options.appRole, options.graph))
-      let pending = schemas.get(schema)
-      if (!pending) {
-        pending = ensureSchema(database as PostgresDatabase, schema, entities, options)
-        schemas.set(schema, pending)
-        void pending.catch(() => schemas.delete(schema))
-      }
-      return pending
-    }
-
-    await ensureApplicationRole(database)
-    await installBasis(database.sql, FIXTURE_APP_ROLE)
-    const fixture: DatabaseFixture = {
-      database,
-      entities: sharedEntities,
-      fixtureSchema: FIXTURE_SCHEMA,
-      install,
-      schemaFor,
-      service,
-    }
-    await fixture.schemaFor(sharedEntities)
-    record(`start ${service} ${install} ${process.pid}`)
-    return fixture
-  } catch (error) {
-    await database?.close()
-    scope.serviceRemoved = removeService(install)
-    throw error
+  const fixture: DatabaseFixture = {
+    database,
+    entities: sharedEntities,
+    fixtureSchema: FIXTURE_SCHEMA,
+    install: environment.service.installation,
+    schemaFor,
+    service: environment.service.containerName,
   }
+  await fixture.schemaFor(sharedEntities)
+  void label
+  return fixture
 }
 
-/**
- * Close the fixture pool; remove the seeded container for run-scoped fixtures.
- * @param scope - The process-wide fixture registry.
- */
-async function cleanupFixture(scope: DatabaseFixtureRegistry): Promise<void> {
-  if (scope.stopped) return
-  record('cleanup')
-  scope.stopped = true
-  const fixture = await scope.fixture?.catch(() => undefined)
-  if (fixture) await fixture.database.close()
-
-  const service = fixture ?? scope.pending
-  if (service) {
-    removeManagedService(scope, service)
-  }
-}
-
-/**
- * Remove the seeded container synchronously when the process exits.
- *
- * The async run cleanup covers normal completion and failures. This exit
- * handler is the signal safety net for in-process resources: it runs before the
- * process closes and performs the synchronous container removal even if an
- * interrupt prevents the async cleanup from finishing.
- * @param scope - The process-wide fixture registry.
- */
-function cleanupOnExit(scope: DatabaseFixtureRegistry): void {
-  const service = scope.value ?? scope.pending
-  if (service) removeManagedService(scope, service)
-}
-
-/**
- * Remove a fixture's seeded container exactly once.
- * @param scope - The process-wide fixture registry.
- * @param service - Service identity to remove.
- * @param service.install - Installation root used for container ownership.
- * @param service.service - Service name recorded in the activity log.
- */
-function removeManagedService(
-  scope: DatabaseFixtureRegistry,
-  service: { readonly install: string, readonly service: string },
-): void {
-  if (scope.serviceRemoved) return
-  if (!removeService(service.install)) {
-    record(`remove-failed ${service.service} ${service.install} ${process.pid}`)
-    return
-  }
-  scope.serviceRemoved = true
-  record(`stop ${service.service} ${service.install} ${process.pid}`)
-}
-
-/**
- * Start the one seeded container for an installation.
- * @param install - Fixture installation root.
- */
-async function startContainer(install: string): Promise<void> {
-  await reapDeadTestContainers()
-  const identity = managedDatabaseIdentity(install)
-  const name = `basis-database-fixture-${identity}`
-  const started = await runAsync('docker', [
-    'run',
-    '-d',
-    '--pull', 'missing',
-    '--name', name,
-    '--label', `basis.database=${identity}`,
-    '--label', `basis.install=${install}`,
-    ...testContainerLabels(),
-    '-p', `127.0.0.1::${DATABASE_PORT}`,
-    seedImage(),
-  ])
-  if (started.exitCode !== 0 && containers(install).length === 0) {
-    throw new Error(`Seeded PostgreSQL fixture failed to start: ${started.stderr.trim()}`)
-  }
-  await waitForReady(name)
-}
-
-/**
- * Wait for the seeded container to accept connections.
- * @param name - Container name.
- */
-async function waitForReady(name: string): Promise<void> {
-  const deadline = Date.now() + READY_TIMEOUT_MS
-  while (Date.now() < deadline) {
-    const ready = await runAsync('docker', [
-      'exec', name, 'pg_isready', '-U', 'basis', '-d', 'basis',
-    ])
-    if (ready.exitCode === 0) return
-    await Bun.sleep(READY_POLL_MS)
-  }
-  throw new Error('Seeded PostgreSQL fixture did not become ready')
-}
-
-/**
- * Read the published loopback port for a container.
- * @param id - Container id.
- * @returns The published PostgreSQL port.
- */
-async function publishedPort(id: string): Promise<number> {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const result = await runAsync`docker port ${id} ${`${DATABASE_PORT}/tcp`}`
-    const port = parsePublishedPort(result.stdout)
-    if (port !== null) return port
-    await Bun.sleep(READY_POLL_MS)
-  }
-  throw new Error('Seeded PostgreSQL fixture did not publish a loopback port')
-}
-
-/**
- * Resolve the fixture installation for this checkout.
- * @returns The stable installation directory.
- */
-function fixtureInstall(): string {
-  const configured = Bun.env.BASIS_TEST_FIXTURE_ROOT
-  if (configured) {
-    const install = resolve(configured)
-    mkdirSync(install, { mode: 0o700, recursive: true })
-    return install
-  }
-
-  return tempDirectory('database-fixture')
-}
-
-/**
- * Derive the schema name for one exact entity definition set.
- * @param entities - Canonical definitions.
- * @param appRole - Restricted application role, when policies are installed.
- * @param graph - Canonical Graph whose security should be installed.
- * @returns A stable schema identifier.
- */
-function fixtureSchemaName(entities: EntityDefinitions, appRole?: string, graph?: Graph): string {
-  const hash = createHash('sha256')
-    .update(
-      `${entities.ddl.join('\n')}\nreviewed-install-v1\n${appRole ?? ''}\n` +
-      `${graph ? JSON.stringify(graph.toJSON()) : ''}`,
-    )
-    .digest('hex')
-    .slice(0, 16)
-  return `basis_fixture_${hash}`
-}
-
-/** Roles already created or normalized by this fixture process. */
-const ensuredApplicationRoles = new Map<string, Promise<void>>()
-
-/**
- * Ensure the restricted role used by the fixture graph exists once.
- * @param database - Connected fixture pool.
- * @param roleName - Application role to create or normalize.
- * @returns A promise that settles once the role is ready.
- */
-function ensureApplicationRole(
-  database: PostgresDatabase,
-  roleName = FIXTURE_APP_ROLE,
-): Promise<void> {
-  let pending = ensuredApplicationRoles.get(roleName)
-  if (!pending) {
-    pending = createApplicationRole(database, roleName)
-    ensuredApplicationRoles.set(roleName, pending)
-    void pending.catch(() => ensuredApplicationRoles.delete(roleName))
-  }
-  return pending
-}
-
-/**
- * Create or normalize one application role.
- * @param database - Connected fixture pool.
- * @param roleName - Application role to create or normalize.
- */
-async function createApplicationRole(database: PostgresDatabase, roleName: string): Promise<void> {
-  const role = quoteIdentifier(roleName)
-  await database.sql.unsafe(`
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${roleName}') THEN
-        CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-          NOINHERIT NOBYPASSRLS;
-      ELSE
-        ALTER ROLE ${role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-          NOINHERIT NOBYPASSRLS;
-      END IF;
-    END $$;
-  `).simple()
-}
-
-/**
- * Seed the deterministic fixture rows once.
- * @param sql - Fixture owner transaction scoped to the fixture schema.
- */
-async function seedFixtureRows(sql: BunSQL): Promise<void> {
-  const row = fixtureRows
-  await sql`
-    INSERT INTO "Entity" ("id", "name", "entity")
-    VALUES
-      (${row.alice}, 'Alice', 'User'),
-      (${row.bob}, 'Bob', 'User'),
-      (${row.memberNote}, 'Member note', 'MemberNote'),
-      (${row.linkedNote}, 'Linked note', 'MemberNote'),
-      (${row.anonymousNote}, 'Anonymous note', 'AnonymousNote'),
-      (${row.visibleWorkspace}, 'Visible workspace', 'Workspace'),
-      (${row.editorWorkspace}, 'Editor workspace', 'Workspace'),
-      (${row.viewerWorkspace}, 'Viewer workspace', 'Workspace'),
-      (${row.hiddenWorkspace}, 'Hidden workspace', 'Workspace'),
-      (${row.project}, 'Project', 'Project'),
-      (${row.secondProject}, 'Second project', 'Project'),
-      (${row.thirdProject}, 'Third project', 'Project'),
-      (${row.openTask}, 'Open task', 'Task'),
-      (${row.otherTask}, 'Other task', 'Task'),
-      (${row.note}, 'Fixture note', 'Note'),
-      (${row.account}, 'Fixture account', 'Account'),
-      (${row.numberRow}, 'Fixture number row', 'NumberRow'),
-      (${row.queryRow}, 'Fixture query row', 'QueryRow'),
-      (${row.article}, 'Fixture article', 'Article')
-  `
-  await sql`
-    INSERT INTO "User" ("id", "label", "email")
-    VALUES
-      (${row.alice}, 'Alice', 'alice@example.com'),
-      (${row.bob}, 'Bob', 'bob@example.com')
-  `
-  await sql`
-    INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
-    VALUES (${row.note}, 'Fixture note', TRUE, 3, '2030-01-01', '2020-01-01T00:00:00Z')
-  `
-  await sql`
-    INSERT INTO "Account" ("id", "label")
-    VALUES (${row.account}, 'Fixture account')
-  `
-  await sql`
-    INSERT INTO "NumberRow" ("id", "value")
-    VALUES (${row.numberRow}, 7)
-  `
-  await sql`
-    INSERT INTO "QueryRow" ("id", "active", "externalId", "rank", "score", "title")
-    VALUES (${row.queryRow}, TRUE, 1, 2, 3, 'Fixture query row')
-  `
-  await sql`
-    INSERT INTO "Article" ("id", "title", "owner.id")
-    VALUES (${row.article}, 'Fixture article', ${row.alice})
-  `
-  await sql`
-    INSERT INTO "MemberNote" ("id", "title")
-    VALUES (${row.memberNote}, 'Member note'), (${row.linkedNote}, 'Linked note')
-  `
-  await sql`
-    INSERT INTO "AnonymousNote" ("id", "title")
-    VALUES (${row.anonymousNote}, 'Anonymous note')
-  `
-  await sql`
-    INSERT INTO "ActorLink" ("note.id", "related.id")
-    VALUES (${row.memberNote}, ${row.linkedNote})
-  `
-  await sql`
-    INSERT INTO "Workspace" ("id", "title")
-    VALUES
-      (${row.visibleWorkspace}, 'Visible workspace'),
-      (${row.hiddenWorkspace}, 'Hidden workspace'),
-      (${row.editorWorkspace}, 'Editor workspace'),
-      (${row.viewerWorkspace}, 'Viewer workspace')
-  `
-  await sql`
-    INSERT INTO "Project" ("id", "title", "workspace.id")
-    VALUES
-      (${row.project}, 'visible', ${row.visibleWorkspace}),
-      (${row.secondProject}, 'visible', ${row.hiddenWorkspace}),
-      (${row.thirdProject}, 'other', ${row.hiddenWorkspace})
-  `
-  await sql`
-    INSERT INTO "Task" ("id", "title", "project.id")
-    VALUES
-      (${row.openTask}, 'open', ${row.project}),
-      (${row.otherTask}, 'open', ${row.thirdProject})
-  `
-  await sql`
-    INSERT INTO "WorkspaceMembership" ("workspace.id", "user.id", "role")
-    VALUES
-      (${row.visibleWorkspace}, ${row.alice}, 'Owner'),
-      (${row.editorWorkspace}, ${row.alice}, 'Editor'),
-      (${row.viewerWorkspace}, ${row.alice}, 'Viewer')
-  `
-  await sql`
-    INSERT INTO "Entity" ("id", "name", "entity")
-    VALUES
-      (${row.ownerA}, 'Owner A', 'Owner'),
-      (${row.ownerB}, 'Owner B', 'Owner'),
-      (${row.revisionA}, 'Revision A', 'Revision'),
-      (${row.orphanRevision}, 'Orphan revision', 'Revision'),
-      (${row.validDocument}, 'Valid document', 'Document'),
-      (${row.invalidChildDocument}, 'Invalid child document', 'Document'),
-      (${row.invalidParentDocument}, 'Invalid parent document', 'Document'),
-      (${row.orphanDocument}, 'Orphan document', 'Document'),
-      (${row.guardedWorkspace}, 'Guarded workspace', 'GuardedWorkspace')
-  `
-  await sql`
-    INSERT INTO "Owner" ("id", "label")
-    VALUES (${row.ownerA}, 'A'), (${row.ownerB}, 'B')
-  `
-  await sql`
-    INSERT INTO "Revision" ("id", "owner.id")
-    VALUES (${row.revisionA}, ${row.ownerA}), (${row.orphanRevision}, ${null})
-  `
-  await sql`
-    INSERT INTO "Record" ("id", "title", "status")
-    VALUES
-      (${row.validDocument}, 'Valid', 'ok'),
-      (${row.invalidChildDocument}, 'Invalid child', 'ok'),
-      (${row.invalidParentDocument}, 'Invalid parent', 'bad'),
-      (${row.orphanDocument}, 'Orphan', 'ok')
-  `
-  await sql`
-    INSERT INTO "Document" ("id", "flag", "note", "owner.id", "revision.id")
-    VALUES
-      (${row.validDocument}, TRUE, 'note', ${row.ownerA}, ${row.revisionA}),
-      (${row.invalidChildDocument}, FALSE, 'note', ${row.ownerA}, ${row.revisionA}),
-      (${row.invalidParentDocument}, TRUE, 'note', ${row.ownerA}, ${row.revisionA}),
-      (${row.orphanDocument}, TRUE, 'note', ${row.ownerA}, ${row.orphanRevision})
-  `
-  await sql`
-    INSERT INTO "GuardedWorkspace" ("id", "flag", "title")
-    VALUES (${row.guardedWorkspace}, TRUE, 'Guarded workspace')
-  `
-  await sql`
-    INSERT INTO "GuardedMembership" ("workspace.id", "user.id")
-    VALUES (${row.guardedWorkspace}, ${row.alice})
-  `
-}
-
-/**
- * Run one test on the shared fixture with an optional custom Graph and actor.
- * @param label - Fixture acquisition label.
- * @param callback - Work using the app-role transaction.
- * @param options - Custom Graph and owner-run setup.
- * @returns The callback result after rollback.
- */
 /**
  * Run work inside the shared fixture transaction.
  * @param fixture - Running database fixture.
@@ -687,7 +239,6 @@ async function runFixtureTransaction<T>(
   } else {
     const custom = options.graph !== undefined || options.entities !== undefined
     entities = options.entities ?? options.graph?.definitions ?? fixtureGraph.definitions
-    if (!custom) await ensureGraphSchema(fixture.database)
     schema = custom
       ? await fixture.schemaFor(entities, { appRole, graph: options.graph })
       : fixture.fixtureSchema
@@ -844,106 +395,69 @@ async function ensureSchema(
         `to ${quoteIdentifier(appRole)}`,
       ).simple()
     }
-    record(`schema ${schema}`)
   })
   return schema
 }
 
-/**
- * Install and seed the one fixture graph in its dedicated schema.
- * @param database - Connected fixture pool.
- * @returns The fixture graph schema name.
- */
-async function ensureGraphSchema(database: PostgresDatabase): Promise<string> {
-  const schema = FIXTURE_SCHEMA
-  await database.tx(async sql => {
-    await sql`
-      SELECT PG_ADVISORY_XACT_LOCK(HASHTEXT('basis.test.schema'))
-    `
-    const present = await sql<{ present: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS present
-    `
-    let complete = Boolean(present[0]?.present)
-    if (complete) {
-      for (const entity of fixtureGraph.definitions.entities) {
-        const [table] = await sql<{ table_name: string }[]>`
-          SELECT table_name
-          FROM information_schema.tables
-          WHERE table_schema = ${schema} AND table_name = ${entity.name}
-        `
-        if (!table?.table_name) {
-          complete = false
-          break
-        }
-      }
-    }
-    if (complete) {
-      for (const trigger of fixtureGraph.physicalSchema(FIXTURE_APP_ROLE, true).triggers) {
-        const [found] = await sql<{ present: boolean }[]>`
-          SELECT EXISTS (
-            SELECT 1
-            FROM pg_trigger "trigger"
-            JOIN pg_class relation ON relation.oid = trigger.tgrelid
-            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-            WHERE namespace.nspname = ${schema} AND trigger.tgname = ${trigger.name}
-          ) AS present
-        `
-        if (!found?.present) {
-          complete = false
-          break
-        }
-      }
-    }
-    if (complete) {
-      const [legacy] = await sql<{ present: boolean }[]>`
-        SELECT EXISTS (
-          SELECT 1
-          FROM pg_trigger "trigger"
-          JOIN pg_class relation ON relation.oid = trigger.tgrelid
-          JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-          WHERE namespace.nspname = ${schema}
-            AND (
-              trigger.tgname ILIKE '%enroll%'
-              OR pg_get_triggerdef(trigger.oid) ILIKE '%enroll_identity%'
-            )
-        ) AS present
-      `
-      if (legacy?.present) complete = false
-    }
-    if (complete) {
-      const [seeded] = await sql<{ seeded: boolean }[]>`
-        SELECT EXISTS (
-          SELECT 1
-          FROM ${sql(schema)}.${sql('Entity')}
-          WHERE "id" = ${fixtureRows.alice}
-        ) AS seeded
-      `
-      complete = Boolean(seeded?.seeded)
-    }
-    if (complete) return
+/** Roles already created or normalized by this fixture process. */
+const ensuredApplicationRoles = new Map<string, Promise<void>>()
 
-    await sql.unsafe(`drop schema if exists ${quoteIdentifier(schema)} cascade`).simple()
-    await sql.unsafe(`create schema ${quoteIdentifier(schema)}`).simple()
-    await sql.unsafe(
-      `set local search_path to ${quoteIdentifier(schema)}, public, basis, pg_temp`,
-    ).simple()
-    await installSchema(sql, fixtureGraph, {
-      appRole: FIXTURE_APP_ROLE,
-      schema,
-      superuser: true,
-      version: `fixture-graph:${schema}:${randomUUID()}`,
-    })
-    await sql.unsafe(
-      `grant usage on schema ${quoteIdentifier(schema)} to ${quoteIdentifier(FIXTURE_APP_ROLE)}`,
-    ).simple()
-    await sql.unsafe(
-      `grant select, insert, update, delete on all tables in schema ${quoteIdentifier(schema)} ` +
-      `to ${quoteIdentifier(FIXTURE_APP_ROLE)}`,
-    ).simple()
-    await seedFixtureRows(sql)
-    record(`fixture graph schema ${schema}`)
-  })
-  return schema
+/**
+ * Ensure the restricted role used by the fixture graph exists once.
+ * @param database - Connected fixture pool.
+ * @param roleName - Application role to create or normalize.
+ * @returns A promise that settles once the role is ready.
+ */
+async function ensureApplicationRole(
+  database: PostgresDatabase,
+  roleName = FIXTURE_APP_ROLE,
+): Promise<void> {
+  let pending = ensuredApplicationRoles.get(roleName)
+  if (!pending) {
+    pending = createApplicationRole(database, roleName)
+    ensuredApplicationRoles.set(roleName, pending)
+    void pending.catch(() => ensuredApplicationRoles.delete(roleName))
+  }
+  return pending
+}
+
+/**
+ * Create or normalize one application role.
+ * @param database - Connected fixture pool.
+ * @param roleName - Application role to create or normalize.
+ */
+async function createApplicationRole(database: PostgresDatabase, roleName: string): Promise<void> {
+  const role = quoteIdentifier(roleName)
+  await database.sql.unsafe(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${roleName}') THEN
+        CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+          NOINHERIT NOBYPASSRLS;
+      ELSE
+        ALTER ROLE ${role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+          NOINHERIT NOBYPASSRLS;
+      END IF;
+    END $$;
+  `).simple()
+}
+
+/**
+ * Derive the schema name for one exact entity definition set.
+ * @param entities - Canonical definitions.
+ * @param appRole - Restricted application role, when policies are installed.
+ * @param graph - Canonical Graph whose security should be installed.
+ * @returns A stable schema identifier.
+ */
+function fixtureSchemaName(entities: EntityDefinitions, appRole?: string, graph?: Graph): string {
+  const hash = createHash('sha256')
+    .update(
+      `${entities.ddl.join('\n')}\nreviewed-install-v1\n${appRole ?? ''}\n` +
+      `${graph ? JSON.stringify(graph.toJSON()) : ''}`,
+    )
+    .digest('hex')
+    .slice(0, 16)
+  return `basis_fixture_${hash}`
 }
 
 /** Schemas Basis never creates through test schema registration. */
@@ -976,43 +490,4 @@ function assertTestSchema(schema: string): string {
  */
 function committedSchemaName(): string {
   return assertTestSchema(`basis_test_${randomUUID().replaceAll('-', '')}`)
-}
-
-/**
- * Find containers owned by a fixture installation.
- * @param install - The installation root used in the ownership label.
- * @returns The container ids.
- */
-export function containers(install: string): readonly string[] {
-  return run`docker ps -aq --filter ${`label=basis.install=${install}`}`.lines
-}
-
-/**
- * Remove the containers and durable volume for a fixture installation and
- * verify that the ownership labels no longer resolve to resources.
- * @param install - The installation root used in the ownership label.
- * @returns `true` only after both Docker removals succeed and absence is verified.
- */
-export function removeService(install: string): boolean {
-  let succeeded = true
-
-  const containerList = run`docker ps -aq --filter ${`label=basis.install=${install}`}`
-  if (containerList.exitCode !== 0) succeeded = false
-  for (const id of containerList.lines) {
-    if (run`docker rm -f -v ${id}`.exitCode !== 0) succeeded = false
-  }
-
-  const volumeList = run`docker volume ls -q --filter ${`label=basis.install=${install}`}`
-  if (volumeList.exitCode !== 0) succeeded = false
-  for (const volume of volumeList.lines) {
-    if (run`docker volume rm -f ${volume}`.exitCode !== 0) succeeded = false
-  }
-
-  const remainingContainers = run`docker ps -aq --filter ${`label=basis.install=${install}`}`
-  const remainingVolumes = run`docker volume ls -q --filter ${`label=basis.install=${install}`}`
-  return succeeded
-    && remainingContainers.exitCode === 0
-    && remainingContainers.lines.length === 0
-    && remainingVolumes.exitCode === 0
-    && remainingVolumes.lines.length === 0
 }

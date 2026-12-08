@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { fixtureGraph, fixtureRows, withDatabase } from '../testing/DatabaseFixture'
+import { e2e } from '../../testing'
+import { fixtureGraph, fixtureRows } from '../testing/DatabaseFixture'
+import type { OwnerDatabase } from './Database'
 
 describe('Authorization RLS', () => {
   test('emits the canonical relationship, collection, and role policies', () => {
@@ -25,66 +27,75 @@ describe('Authorization RLS', () => {
     expect(generated).toContain('basis.has_role')
   })
 
-  test('enforces explicit actor presence on the shared authorization fixture', async () => {
-    const noteRows = [{ id: fixtureRows.linkedNote }, { id: fixtureRows.memberNote }]
-    const verify = async (actor: string | null, label: string, expected: {
+  const verifyActor = async (
+    database: OwnerDatabase,
+    expected: {
       anonymousNotes: { id: string }[],
       links: { note: string }[],
       notes: { id: string }[],
-    }) => withDatabase(label, actor, async database => {
-      expect(await database.query<{ id: string }>(
-        'MemberNote',
-        { fields: ['id'], orderBy: 'id' },
-      )).toEqual(expected.notes)
-      expect(await database.query<{ id: string }>(
-        'AnonymousNote',
-        { fields: ['id'] },
-      )).toEqual(expected.anonymousNotes)
-      expect(await database.sql<{ note: string }[]>`
-        SELECT "note.id" AS "note"
-        FROM "ActorLink"
-      `).toEqual(expected.links)
-    })
+    },
+  ): Promise<void> => {
+    const noteRows = [{ id: fixtureRows.linkedNote }, { id: fixtureRows.memberNote }]
+    expect(await database.query<{ id: string }>(
+      'MemberNote',
+      { fields: ['id'], orderBy: 'id' },
+    )).toEqual(expected.notes.length === 0 ? [] : noteRows)
+    expect(await database.query<{ id: string }>(
+      'AnonymousNote',
+      { fields: ['id'] },
+    )).toEqual(expected.anonymousNotes)
+    expect(await database.sql<{ note: string }[]>`
+      SELECT "note.id" AS "note"
+      FROM "ActorLink"
+    `).toEqual(expected.links)
+  }
 
-    await verify(fixtureRows.alice, 'authorization-actor-alice', {
+  e2e('enforces explicit actor presence for Alice', async ({ database }) => {
+    await verifyActor(database, {
       anonymousNotes: [],
       links: [{ note: fixtureRows.memberNote }],
-      notes: noteRows,
+      notes: [{ id: fixtureRows.linkedNote }, { id: fixtureRows.memberNote }],
     })
-    await verify(fixtureRows.bob, 'authorization-actor-bob', {
+  }, { actor: fixtureRows.alice })
+
+  e2e('enforces explicit actor presence for Bob', async ({ database }) => {
+    await verifyActor(database, {
       anonymousNotes: [],
       links: [{ note: fixtureRows.memberNote }],
-      notes: noteRows,
+      notes: [{ id: fixtureRows.linkedNote }, { id: fixtureRows.memberNote }],
     })
-    await verify(null, 'authorization-actor-anonymous', {
+  }, { actor: fixtureRows.bob })
+
+  e2e('enforces explicit actor presence for anonymous requests', async ({ database }) => {
+    await verifyActor(database, {
       anonymousNotes: [{ id: fixtureRows.anonymousNote }],
       links: [],
       notes: [],
     })
   })
 
-  test('resolves nested and composed policy paths on the shared authorization fixture', async () => {
-    const verify = (actor: string | null, label: string, expected: {
-      tasks: { id: string }[],
-      workspaces: { id: string }[],
-    }) => withDatabase(label, actor, async database => {
-      expect(await database.query<{ id: string }>(
-        'Workspace',
-        { fields: ['id'] },
-      )).toEqual(expected.workspaces)
-      expect(await database.query<{ id: string }>(
-        'Task',
-        { fields: ['id'] },
-      )).toEqual(expected.tasks)
-    })
+  const verifyNested = async (
+    database: OwnerDatabase,
+    expected: { tasks: { id: string }[], workspaces: { id: string }[] },
+  ): Promise<void> => {
+    expect(await database.query<{ id: string }>(
+      'Workspace',
+      { fields: ['id'] },
+    )).toEqual(expected.workspaces)
+    expect(await database.query<{ id: string }>(
+      'Task',
+      { fields: ['id'] },
+    )).toEqual(expected.tasks)
+  }
 
-    await verify(fixtureRows.alice, 'authorization-nested-alice', {
+  e2e('resolves nested policy paths for Alice', async ({ database }) => {
+    await verifyNested(database, {
       tasks: [{ id: fixtureRows.openTask }],
       workspaces: [{ id: fixtureRows.visibleWorkspace }],
     })
-    await verify(null, 'authorization-nested-anonymous', {
-      tasks: [],
-      workspaces: [],
-    })
+  }, { actor: fixtureRows.alice })
+
+  e2e('resolves no nested policy paths for anonymous requests', async ({ database }) => {
+    await verifyNested(database, { tasks: [], workspaces: [] })
   })
 })

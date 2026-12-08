@@ -380,13 +380,9 @@ describe('Basis canonical CI workflow', () => {
     expect(run).toContain('check_group e2e e2e')
   })
 
-  test('maps trusted legacy base decisions into canonical lanes', () => {
+  test('delegates trusted legacy base decisions to the canonical lane reducer', () => {
     const derive = workflow.jobs?.impact?.steps?.find(step => step.id === 'lanes')
-    expect(derive?.run).toContain('.suites.database')
-    expect(derive?.run).toContain('.suites.lifecycle')
-    expect(derive?.run).toContain('.suites.recovery')
-    expect(derive?.run).toContain('.e2e = true')
-    expect(derive?.run).toContain('.unit = true')
+    expect(derive?.run).toBe('bash .github/ci/derive-lanes.sh')
   })
 })
 

@@ -99,6 +99,61 @@ test('basis test unit executes ordinary tests in a spaced directory', () => {
     assert(failedTest.exitCode !== 0, 'native test failure propagates through the Basis CLI')
     rmSync(join(app, 'failure.test.ts'), { force: true })
 
+    writeFileSync(
+      join(app, 'graph.ts'),
+      readFileSync(join(repoRoot, 'testing', 'e2e', 'graph.ts')),
+    )
+    const migrations = join(app, 'migrations')
+    mkdirSync(migrations, { recursive: true })
+    for (const file of ['manifest.json', '0001-initial.json', '0002-release.json']) {
+      writeFileSync(
+        join(migrations, file),
+        readFileSync(join(repoRoot, 'testing', 'e2e', 'migrations', file)),
+      )
+    }
+    writeFileSync(
+      join(app, 'src', 'serve.ts'),
+      [
+        'import { Server } from \'basis/server\'',
+        'import fixtureGraph from \'../graph\'',
+        '',
+        'export const server = new Server()',
+        '  .root(`${import.meta.dir}/..`)',
+        '  .graph(fixtureGraph)',
+        '  .database()',
+        '',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(app, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: { jsx: 'react-jsx', lib: ['ESNext', 'DOM'] },
+        extends: 'basis/tsconfig/bun.json',
+        include: ['src', 'tests', 'graph.ts', 'installed.e2e.ts'],
+      }, null, 2),
+    )
+    writeFileSync(
+      join(app, 'installed.e2e.ts'),
+      [
+        'import { e2e } from \'basis/testing\'',
+        'import { expect } from \'bun:test\'',
+        'import { randomUUID } from \'node:crypto\'',
+        '',
+        'e2e(\'runs installed transactional e2e\', async ({ database, server }) => {',
+        '  const code = `installed-${randomUUID()}`',
+        '  await database.create(\'MigrationProbe\', { code, name: code })',
+        '  expect(await database.query(\'MigrationProbe\', {',
+        '    fields: [\'code\'],',
+        '    where: { code },',
+        '  })).toEqual([{ code }])',
+        '  const response = await server.request(\'/\')',
+        '  expect(response.status).toBe(200)',
+        '})',
+        '',
+      ].join('\n'),
+    )
+    run(['bun', 'basis', 'test', 'e2e'], app, env)
+
     run(['git', 'config', 'user.name', 'Basis Fixture'], app, env)
     run(['git', 'config', 'user.email', 'basis@example.com'], app, env)
     run(['git', 'config', 'commit.gpgsign', 'false'], app, env)
