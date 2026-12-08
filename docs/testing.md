@@ -16,7 +16,7 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual-regression contracts via `matchScreenshot`; no application mount             | No                  | `bun basis test screenshots` |
 | `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `bun basis test e2e`         |
 
-The `.e2e` suffix currently contains both the legacy database suite and the transactional application journeys during the migration. The canonical CLI selects files and prepares their environment; Bun executes the tests. `bun basis test` without a subcommand runs all three lanes sequentially.
+The `.e2e` suffix contains the database, application, and transactional journey tests. The canonical CLI selects every file, runs the E2E lane from the Basis fixture root, and prepares the shared environment before Bun executes the tests. `bun basis test` without a subcommand runs all three lanes sequentially.
 
 ```sh
 bun basis test
@@ -165,7 +165,7 @@ Do not create a second database, schema, container, or committed-write path. Bas
 
 ## Database isolation
 
-`bun run test:database` is the ordinary shared-database lane. It starts **one** PostgreSQL container per runner/suite execution, from the immutable seeded test image, and runs every database test file under one Bun invocation:
+During the migration, `bun run test:database` remains a scoped legacy database subset. The canonical `bun basis test e2e` lane now runs those files together with every other E2E file from the fixture root. The temporary subset starts **one** PostgreSQL container per runner/suite execution, from the immutable seeded test image, and runs the selected database files under one Bun invocation:
 
 ```sh
 BASIS_E2E_FAST=1 \
@@ -186,13 +186,13 @@ The first run installs the canonical shared schema once and caches one migrated 
 
 ### Database execution inventory
 
-| Lane                 | Owner of PostgreSQL                               | Connection model                                                     | Destructive container work                     | Concurrency                   | Command                                              |
-| -------------------- | ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | ---------------------------------------------------- |
-| Unit and screenshots | No PostgreSQL                                     | In-process; Playwright container for screenshots                     | No                                             | Bun `--parallel` file workers | `bun basis test unit` / `bun basis test screenshots` |
-| Database             | One seeded PostgreSQL container per runner/suite  | Reserved connection + transaction; unique schemas for committed work | No                                             | `--concurrent`, max 8         | `test:database`                                      |
-| E2E                  | One managed PostgreSQL service per runner/suite   | Shared application; one app-role transaction per test; Playwright    | No                                             | Independent journeys          | `bun basis test e2e`                                 |
-| Lifecycle            | Child fixtures own short-lived installation roots | Startup, teardown and interrupted cutover recovery                   | Yes, isolated per proof                        | Files and tests overlap       | `test:lifecycle`                                     |
-| Recovery (manual)    | Each case owns its temporary installation/service | Real owner/app roles and public schema                               | Yes: restart, replace, backup/restore, cutover | Sequential destructive proofs | `test:recovery`                                      |
+| Lane                  | Owner of PostgreSQL                               | Connection model                                                     | Destructive container work                     | Concurrency                   | Command                                              |
+| --------------------- | ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | ---------------------------------------------------- |
+| Unit and screenshots  | No PostgreSQL                                     | In-process; Playwright container for screenshots                     | No                                             | Bun `--parallel` file workers | `bun basis test unit` / `bun basis test screenshots` |
+| Database (temporary)  | One seeded PostgreSQL container per runner/suite  | Reserved connection + transaction; unique schemas for committed work | No                                             | `--concurrent`, max 8         | `test:database`                                      |
+| E2E                   | One managed PostgreSQL service per runner/suite   | Shared application; one app-role transaction per test; Playwright    | No                                             | Independent journeys          | `bun basis test e2e`                                 |
+| Lifecycle (temporary) | Child fixtures own short-lived installation roots | Startup, teardown and interrupted cutover recovery                   | Yes, isolated per proof                        | Files and tests overlap       | `test:lifecycle`                                     |
+| Recovery (temporary)  | Each case owns its temporary installation/service | Real owner/app roles and public schema                               | Yes: restart, replace, backup/restore, cutover | Sequential destructive proofs | `test:recovery`                                      |
 
 Within the legacy database lane, every additional ordinary service is a regression. The fixture starts the seeded container once and every ordinary database file shares it. The E2E lane owns its separate run-scoped managed service.
 

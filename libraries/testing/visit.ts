@@ -26,14 +26,20 @@ export interface Visit {
  * Build the deterministic page visitor for one running application.
  * @param url - Base application URL.
  * @param executionToken - Optional transactional E2E association token.
+ * @param assertTopLevel - Optional admission assertion run before page acquisition.
  * @returns The visit function.
  */
-export function createVisit(url: string, executionToken?: string): Visit {
+export function createVisit(
+  url: string,
+  executionToken?: string,
+  assertTopLevel?: () => void,
+): Visit {
   return async <T>(
     path: string,
     optionsOrFn: VisitOptions | VisitCallback<T>,
     maybeFn?: VisitCallback<T>,
   ): Promise<T> => {
+    assertTopLevel?.()
     const visitOptions: VisitOptions = typeof optionsOrFn === 'function' ? {} : optionsOrFn
     const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
 

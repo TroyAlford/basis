@@ -589,7 +589,7 @@ const savepointQueues = new WeakMap<object, Promise<void>[]>()
  * @param transaction - Native transaction whose savepoint scope is active.
  * @throws {Error} When the caller already holds a savepoint on this transaction.
  */
-export function assertOutsideSavepoint(transaction: TransactionSQL): void {
+function assertOutsideSavepoint(transaction: TransactionSQL): void {
   const active = savepointScope.getStore()
   if (active?.transaction === transaction) {
     throw new Error(

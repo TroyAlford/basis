@@ -60,6 +60,7 @@ process.once('SIGTERM', () => onSignal(143))
 const preparation = (async () => {
   isolateTempDirectories()
   if (lane === 'e2e') {
+    await import('../react/testing/bun/register')
     await prepareE2E()
     return
   }

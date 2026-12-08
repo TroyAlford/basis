@@ -139,13 +139,13 @@
     "ws": "bun workspace",
     "test:screenshots": "bun basis test screenshots",
     "test:unit": "bun basis test unit",
-    "test:database": "bun ./scripts/ensure-seed-image.ts && BASIS_TEST_LANE=e2e BASIS_E2E_FAST=1 bun test --concurrent --max-concurrency=8 ./libraries/server/source/Database.e2e.ts ./libraries/server/source/DatabaseSeed.e2e.ts ./libraries/server/source/Migration.e2e.ts ./libraries/server/source/QueryParity.e2e.ts ./libraries/server/source/QueryPlanning.e2e.ts ./libraries/server/source/Schema.e2e.ts",
-    "test:e2e": "bun ./scripts/ensure-seed-image.ts && find . -type f \\( -name '*.e2e.ts' -o -name '*.e2e.tsx' \\) ! -path '*/node_modules/*' ! -path '*/.git/*' ! -path '*/.basis/*' ! -name 'application.native-shell.e2e.ts' ! -name 'Database.e2e.ts' ! -name 'DatabaseInstanceA.e2e.ts' ! -name 'DatabaseInstanceB.e2e.ts' ! -name 'DatabaseConcurrency.e2e.ts' ! -name 'DatabaseSeed.e2e.ts' ! -name 'Migration.e2e.ts' ! -name 'QueryParity.e2e.ts' ! -name 'QueryPlanning.e2e.ts' ! -name 'Schema.e2e.ts' ! -name 'Authorization.e2e.ts' -exec sh -c 'BASIS_TEST_LANE=e2e bun test \"$@\"' sh {} +",
+    "test:database": "cd testing/e2e && BASIS_TEST_LANE=e2e BASIS_E2E_FAST=1 bun test --concurrent --max-concurrency=8 ../../libraries/server/source/Database.e2e.ts ../../libraries/server/source/DatabaseSeed.e2e.ts ../../libraries/server/source/Migration.e2e.ts ../../libraries/server/source/QueryParity.e2e.ts ../../libraries/server/source/QueryPlanning.e2e.ts ../../libraries/server/source/Schema.e2e.ts",
+    "test:e2e": "bun basis test e2e",
     "test:lifecycle": "BASIS_TEST_LANE=unit bun test ./libraries/server/source/ManagedPostgresService*.test.ts",
-    "test:all": "bun run test:unit && bun run test:screenshots && bun run test:database && bun run test:e2e && bun run test:recovery",
+    "test:all": "bun run test:unit && bun run test:screenshots && bun run test:e2e",
     "test:coverage": "bun run test:unit --coverage",
     "test:develop": "BASIS_TEST_LANE=unit bun test --watch",
-    "test:recovery": "bun ./scripts/ensure-seed-image.ts && BASIS_TEST_LANE=e2e bun test ./libraries/server/source/Authorization*.e2e.ts"
+    "test:recovery": "cd testing/e2e && BASIS_TEST_LANE=e2e bun test ../../libraries/server/source/Authorization*.e2e.ts"
   },
   "type": "module",
   "workspaces": [
