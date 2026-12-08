@@ -385,7 +385,7 @@ function removeManagedService(
  * @param install - Fixture installation root.
  */
 async function startContainer(install: string): Promise<void> {
-  reapDeadTestContainers()
+  await reapDeadTestContainers()
   const identity = managedDatabaseIdentity(install)
   const name = `basis-database-fixture-${identity}`
   const started = await runAsync('docker', [

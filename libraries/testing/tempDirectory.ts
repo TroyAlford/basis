@@ -75,7 +75,7 @@ export function tempDirectory(prefix: string): string {
  * Container and volume cleanup is scoped to the exact private root. The stable
  * project parent and every sibling root remain in place. Idempotent.
  */
-export function cleanupTempDirectories(): void {
+export async function cleanupTempDirectories(): Promise<void> {
   if (runRoot === null && savedEnv.size === 0) return
   for (const [key, value] of savedEnv) {
     if (value === undefined) Reflect.deleteProperty(process.env, key)
@@ -85,7 +85,7 @@ export function cleanupTempDirectories(): void {
   const root = runRoot
   runRoot = null
   if (root === null) return
-  reapInstallRoots([root])
+  await reapInstallRoots([root])
   rmSync(root, { force: true, recursive: true })
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -50,18 +50,41 @@ describe('project temp ownership', () => {
     expect(second.startsWith(isolateTempDirectories())).toBe(true)
   })
 
-  test('removes only this process private root', () => {
+  test('removes only this process private root', async () => {
     const root = isolateTempDirectories()
     const parent = projectTempRoot()
     const sibling = mkdtempSync(join(parent, 'run-2147483647-sibling-'))
 
-    cleanupTempDirectories()
+    await cleanupTempDirectories()
 
     expect(existsSync(root)).toBe(false)
     expect(existsSync(sibling)).toBe(true)
     expect(existsSync(parent)).toBe(true)
     rmSync(sibling, { force: true, recursive: true })
     isolateTempDirectories()
+  })
+
+  test('retains the private root when scoped resource cleanup fails', async () => {
+    const root = isolateTempDirectories()
+    const spy = spyOn(Bun, 'spawnSync').mockImplementation(((command: string[]) => {
+      if (command[1] === 'ps') {
+        return {
+          exitCode: 1,
+          stderr: Buffer.from('docker ps failed'),
+          stdout: Buffer.from(''),
+        }
+      }
+      return { exitCode: 0, stderr: Buffer.from(''), stdout: Buffer.from('') }
+    }) as typeof Bun.spawnSync)
+
+    try {
+      await expect(cleanupTempDirectories()).rejects.toThrow('docker ps failed')
+      expect(existsSync(root)).toBe(true)
+    } finally {
+      spy.mockRestore()
+      rmSync(root, { force: true, recursive: true })
+      isolateTempDirectories()
+    }
   })
 
   test('overlapping native invocations never remove the sibling fixture', async () => {
@@ -74,7 +97,7 @@ const fixture = tempDirectory('shared')
 writeFileSync(join(fixture, 'value.txt'), 'A')
 console.log('READY ' + JSON.stringify({ fixture, root }))
 await new Promise(resolve => process.stdin.once('data', resolve))
-cleanupTempDirectories()
+await cleanupTempDirectories()
 console.log('CLEANED ' + JSON.stringify({ root }))
 process.exit(0)
 `.trim()
@@ -105,7 +128,7 @@ if (result.exitCode !== 0) {
   process.exit(1)
 }
 process.stdout.write(result.stdout + '\\n')
-cleanupTempDirectories()
+await cleanupTempDirectories()
 console.log('CLEANED ' + JSON.stringify({ root }))
 process.exit(0)
 `.trim()

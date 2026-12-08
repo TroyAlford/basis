@@ -237,7 +237,7 @@ async function attachContainer(name: string, state: string): Promise<{ endpoint:
  * @returns The container id and its browser endpoint.
  */
 async function startContainer(): Promise<{ endpoint: string, id: string }> {
-  reapDeadTestContainers()
+  await reapDeadTestContainers()
   const mount = playwrightMount()
   const image = playwrightImage(mount.version)
   const name = containerName(mount)

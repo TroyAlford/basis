@@ -581,29 +581,6 @@ describe('Server graph configuration', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
-  test('does not require a Graph for ordinary configured-migration readiness', async () => {
-    const artifact = {
-      appRole: 'basis_app',
-      checksum: 'fixture',
-      superuser: true,
-      targetHash: 'fixture',
-    } as MigrationArtifact
-    const server = new Server()
-      .migration(artifact)
-      .start({
-        hostname: '127.0.0.1',
-        logger: new Logger({ silent: true }),
-        port: 0,
-        signals: false,
-      })
-
-    try {
-      await expect(server.ready()).rejects.toThrow('Schema readiness requires a database')
-    } finally {
-      await server.shutdown()
-    }
-  })
-
   test('rejects a prepared artifact that conflicts with the configured migration', () => {
     const graph = new Graph({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],

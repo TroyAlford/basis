@@ -50,7 +50,7 @@ function removals(calls: readonly string[][]): string[][] {
 }
 
 describe('testing/containers reaper', () => {
-  test('removes only resources installed under the owned root', () => {
+  test('removes only resources installed under the owned root', async () => {
     const owned = tempDirectory('basis-context-owned-')
     const sibling = join(projectTempRoot(), 'sibling-root')
     const production = join(import.meta.dir, 'stable-checkout')
@@ -77,7 +77,7 @@ describe('testing/containers reaper', () => {
       return { exitCode: 0 }
     })
 
-    reapInstallRoots([owned])
+    await reapInstallRoots([owned])
 
     expect(removals(calls)).toEqual([
       ['docker', 'rm', '-f', '-v', 'owned-container'],
@@ -85,7 +85,7 @@ describe('testing/containers reaper', () => {
     ])
   })
 
-  test('continues volume cleanup after container discovery fails', () => {
+  test('continues volume cleanup after container discovery fails', async () => {
     const owned = tempDirectory('basis-context-list-failure-')
     const calls = mockDocker(argv => {
       if (argv[1] === 'ps') {
@@ -97,13 +97,13 @@ describe('testing/containers reaper', () => {
       return { exitCode: 0 }
     })
 
-    expect(() => reapInstallRoots([owned])).toThrow('container list failed')
+    await expect(reapInstallRoots([owned])).rejects.toThrow('container list failed')
     expect(removals(calls)).toEqual([
       ['docker', 'volume', 'rm', '-f', 'owned-volume'],
     ])
   })
 
-  test('continues volume cleanup after container removal fails', () => {
+  test('continues volume cleanup after container removal fails', async () => {
     const owned = tempDirectory('basis-context-remove-failure-')
     const calls = mockDocker(argv => {
       if (argv[1] === 'ps') {
@@ -118,14 +118,43 @@ describe('testing/containers reaper', () => {
       return { exitCode: 0 }
     })
 
-    expect(() => reapInstallRoots([owned])).toThrow('container removal failed')
+    await expect(reapInstallRoots([owned])).rejects.toThrow('container removal failed')
     expect(removals(calls)).toEqual([
       ['docker', 'rm', '-f', '-v', 'owned-container'],
       ['docker', 'volume', 'rm', '-f', 'owned-volume'],
     ])
   })
 
-  test('removes test containers whose owner process is gone', () => {
+  test('continues after run throws while removing one owned container', async () => {
+    const owned = tempDirectory('basis-context-thrown-removal-')
+    const calls = mockDocker(argv => {
+      if (argv[1] === 'ps') {
+        return {
+          exitCode: 0,
+          stdout: [
+            `owned-a\t${owned}`,
+            `owned-b\t${owned}`,
+          ].join('\n'),
+        }
+      }
+      if (argv[1] === 'volume' && argv[2] === 'ls') {
+        return { exitCode: 0, stdout: `owned-volume\t${owned}` }
+      }
+      if (argv[1] === 'rm' && argv.includes('owned-a')) {
+        throw new Error('spawn exploded')
+      }
+      return { exitCode: 0 }
+    })
+
+    await expect(reapInstallRoots([owned])).rejects.toThrow('spawn exploded')
+    expect(removals(calls)).toEqual([
+      ['docker', 'rm', '-f', '-v', 'owned-a'],
+      ['docker', 'rm', '-f', '-v', 'owned-b'],
+      ['docker', 'volume', 'rm', '-f', 'owned-volume'],
+    ])
+  })
+
+  test('removes test containers whose owner process is gone', async () => {
     const dead = 2_147_483_647
     const calls = mockDocker(argv => {
       if (argv[1] === 'ps' && argv.some(value => value === 'label=basis.test=1')) {
@@ -140,7 +169,7 @@ describe('testing/containers reaper', () => {
       return { exitCode: 0 }
     })
 
-    reapDeadOwners()
+    await reapDeadOwners()
 
     expect(removals(calls)).toEqual([
       ['docker', 'rm', '-f', '-v', 'dead-owner'],

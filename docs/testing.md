@@ -241,7 +241,7 @@ The run removes only this process's private root when it ends — success, failu
 
 Every Basis-managed PostgreSQL container and its named volume is labeled with the installation root that owns it (`basis.install`). That root lives under this process's private temp root, so every container belongs to exactly one process and one test fixture.
 
-Teardown and abandoned-root reclamation use the same scoped `reapInstallRoots` sweep. A reaped installation is always one whose owning process and resource lifetime are over.
+Teardown uses the scoped `reapInstallRoots` sweep only for this process's private root. A root abandoned by a forcefully killed process is not reclaimed automatically; remove its container and volume resources and the root manually after confirming they are unused.
 
 ## Updating snapshots
 

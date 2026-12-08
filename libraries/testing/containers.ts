@@ -1,6 +1,7 @@
 import { Logger } from 'basis/logger'
 import { run } from 'basis/utilities'
 import { resolve, sep } from 'node:path'
+import { cleanupStep } from './lifecycle'
 
 /** Label marking a Docker resource as owned by a test run. */
 const TEST_LABEL = 'basis.test'
@@ -107,26 +108,26 @@ function within(candidate: string, root: string): boolean {
 }
 
 /**
- * Remove one owned container and record a failure without stopping the sweep.
+ * Remove one owned container and fail on a non-zero exit.
  * @param id - Container id.
- * @param errors - Collected failures.
+ * @throws {Error} When Docker cannot remove the container.
  */
-function removeContainer(id: string, errors: Error[]): void {
+function removeContainer(id: string): void {
   const result = run('docker', ['rm', '-f', '-v', id], { logger: quiet })
   if (result.exitCode !== 0) {
-    errors.push(new Error(result.stderr.trim() || `docker rm exited with ${result.exitCode}`))
+    throw new Error(result.stderr.trim() || `docker rm exited with ${result.exitCode}`)
   }
 }
 
 /**
- * Remove one owned volume and record a failure without stopping the sweep.
+ * Remove one owned volume and fail on a non-zero exit.
  * @param name - Volume name.
- * @param errors - Collected failures.
+ * @throws {Error} When Docker cannot remove the volume.
  */
-function removeVolume(name: string, errors: Error[]): void {
+function removeVolume(name: string): void {
   const result = run('docker', ['volume', 'rm', '-f', name], { logger: quiet })
   if (result.exitCode !== 0) {
-    errors.push(new Error(result.stderr.trim() || `docker volume rm exited with ${result.exitCode}`))
+    throw new Error(result.stderr.trim() || `docker volume rm exited with ${result.exitCode}`)
   }
 }
 
@@ -152,18 +153,16 @@ function report(errors: readonly Error[]): void {
  * process are left alone.
  * @throws {Error} When discovery or removal fails.
  */
-export function reapDeadOwners(): void {
+export async function reapDeadOwners(): Promise<void> {
   const errors: Error[] = []
-  let containers: readonly ListedResource[]
-  try {
+  let containers: readonly ListedResource[] = []
+  await cleanupStep('test container discovery', () => {
     containers = listContainers(`label=${TEST_LABEL}=1`, OWNER_LABEL)
-  } catch (error) {
-    throw error instanceof Error ? error : new Error(String(error))
-  }
+  }, errors)
   for (const { id, label } of containers) {
     const pid = Number(label)
     if (Number.isInteger(pid) && pid > 0 && alive(pid)) continue
-    removeContainer(id, errors)
+    await cleanupStep(`test container ${id} removal`, () => removeContainer(id), errors)
   }
   report(errors)
 }
@@ -182,27 +181,29 @@ export function reapDeadOwners(): void {
  * @param roots - Temp roots created by the current process.
  * @throws {Error} When discovery or removal fails.
  */
-export function reapInstallRoots(roots: readonly string[]): void {
+export async function reapInstallRoots(roots: readonly string[]): Promise<void> {
   if (roots.length === 0) return
   const owned = (installation: string): boolean => (
     installation !== '' && roots.some(root => within(installation, root))
   )
   const errors: Error[] = []
+  let containers: readonly ListedResource[] = []
+  let volumes: readonly ListedResource[] = []
 
-  try {
-    for (const { id, label } of listContainers(`label=${INSTALL_LABEL}`, INSTALL_LABEL)) {
-      if (owned(label)) removeContainer(id, errors)
-    }
-  } catch (error) {
-    errors.push(error instanceof Error ? error : new Error(String(error)))
+  await cleanupStep('managed container discovery', () => {
+    containers = listContainers(`label=${INSTALL_LABEL}`, INSTALL_LABEL)
+  }, errors)
+  for (const { id, label } of containers) {
+    if (!owned(label)) continue
+    await cleanupStep(`managed container ${id} removal`, () => removeContainer(id), errors)
   }
 
-  try {
-    for (const { id, label } of listVolumes(`label=${INSTALL_LABEL}`, INSTALL_LABEL)) {
-      if (owned(label)) removeVolume(id, errors)
-    }
-  } catch (error) {
-    errors.push(error instanceof Error ? error : new Error(String(error)))
+  await cleanupStep('managed volume discovery', () => {
+    volumes = listVolumes(`label=${INSTALL_LABEL}`, INSTALL_LABEL)
+  }, errors)
+  for (const { id, label } of volumes) {
+    if (!owned(label)) continue
+    await cleanupStep(`managed volume ${id} removal`, () => removeVolume(id), errors)
   }
 
   report(errors)
@@ -214,8 +215,8 @@ export function reapInstallRoots(roots: readonly string[]): void {
  * Runs at most once per process, from the database and browser fixtures.
  * @throws {Error} When discovery or removal fails.
  */
-export function reapDeadTestContainers(): void {
+export async function reapDeadTestContainers(): Promise<void> {
   if (swept) return
   swept = true
-  reapDeadOwners()
+  await reapDeadOwners()
 }
