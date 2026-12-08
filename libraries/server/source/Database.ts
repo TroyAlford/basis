@@ -285,7 +285,7 @@ export interface Database extends MutationDatabase {
    * @param callback - Transaction-scoped work with native SQL and mutation verbs.
    * @returns The callback result after commit.
    */
-  tx<T>(callback: (tx: DatabaseTransaction, native: TransactionSQL) => T | Promise<T>): Promise<T>,
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T>,
   /**
    * Edits exactly one authorized match or creates one.
    * @param target - Exact concrete entity or relationship name.
@@ -399,6 +399,15 @@ export class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
+   * Bind the current actor on this capability's active transaction.
+   * @returns A promise that resolves once the actor setting is updated.
+   */
+  async bindActor(): Promise<void> {
+    this.#assertOpen()
+    await this.#bindActor()
+  }
+
+  /**
    * Closes the pool or releases the borrowed transaction lifecycle exactly once.
    * @returns A promise that resolves when the capability is closed.
    */
@@ -470,13 +479,13 @@ export class PostgresDatabase implements OwnerDatabase {
    * @returns The callback result after commit, savepoint release, or rollback.
    * @throws {Error} When the database is closed or the callback fails.
    */
-  tx<T>(callback: (tx: DatabaseTransaction, native: TransactionSQL) => T | Promise<T>): Promise<T> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     this.#assertUsable()
     const execute = async (
       transaction: DatabaseTransaction,
       native: TransactionSQL,
     ): Promise<T> => {
-      const result = await callback(transaction, native)
+      const result = await callback(transaction)
       if (this.#entities) await validateTransactionState(this.#entities, native)
       return result
     }
@@ -637,6 +646,20 @@ export async function runSavepoint<T>(
   })
 }
 
+const nativeTransactions = new WeakMap<object, TransactionSQL>()
+
+/**
+ * Read the native transaction behind one canonical mutation-decorated client.
+ *
+ * This is package-internal transaction identity. Consumers keep the public
+ * one-argument `Database.tx` contract and never receive the raw client.
+ * @param transaction - Canonical transaction capability.
+ * @returns The native transaction, or undefined for an unregistered client.
+ */
+export function nativeTransactionFor(transaction: DatabaseTransaction): TransactionSQL | undefined {
+  return nativeTransactions.get(transaction)
+}
+
 /**
  * Attach the Graph mutation vocabulary to one native Bun transaction client.
  * @param entities - Canonical definitions, or undefined when unconfigured.
@@ -738,6 +761,7 @@ export function transactionWithMutations(
     },
   }) as DatabaseTransaction
   self = proxy
+  nativeTransactions.set(proxy, tx)
   return proxy
 }
 
@@ -808,31 +832,18 @@ export async function runOwnerScope<T>(
       entities: options.entities,
       transaction: options.transaction,
     })
-    let failed = false
-    let failure: unknown
-    let result: T | undefined
     try {
       await ownerDatabase.connect()
-      try {
-        result = await runSavepoint(
-          options.transaction,
-          () => work(databaseOperations(ownerDatabase)),
-        )
-      } catch (error) {
-        failed = true
-        failure = error
+      const result = await work(databaseOperations(ownerDatabase))
+      if (options.appRoleActive) {
+        await options.transaction.unsafe(
+          `set local role ${quoteIdentifier(options.appRole)}`,
+        ).simple()
       }
-    } catch (error) {
-      failed = true
-      failure = error
+      return result
     } finally {
       await ownerDatabase.close()
     }
-    if (options.appRoleActive) {
-      await options.transaction.unsafe(`set local role ${quoteIdentifier(options.appRole)}`).simple()
-    }
-    if (failed) throw failure
-    return result as T
   }, undefined, {
     enter: () => {
       if (options.isOwnerActive()) {
@@ -863,8 +874,10 @@ export async function withExecutionTransaction<T>(
   work: (association: ExecutionAssociation) => T | Promise<T>,
 ): Promise<T> {
   const token = randomUUID()
-  return await ownerDatabase.tx(async (transaction, native) => (
-    transaction.test(async () => {
+  return await ownerDatabase.tx(async transaction => {
+    const native = nativeTransactionFor(transaction)
+    if (!native) throw new Error('Basis: E2E execution requires a native transaction')
+    return await transaction.test(async () => {
       await native.unsafe(
         `set local search_path to ${quoteIdentifier(options.schema)}, public, basis, pg_temp`,
       ).simple()
@@ -872,7 +885,6 @@ export async function withExecutionTransaction<T>(
 
       let ownerActive = false
       let requestActive = false
-      let directDepth = 0
       let active = true
       let accepting = true
       let actorId = options.actor
@@ -891,6 +903,9 @@ export async function withExecutionTransaction<T>(
         if (ownerActive) {
           throw new Error('Basis: server database access is unavailable during owner work')
         }
+        if (requestActive && !requestContext.getStore()) {
+          throw new Error('Basis: captured server database access cannot overlap an active request')
+        }
       }
       const directDatabase = new PostgresDatabase({
         entities: options.entities,
@@ -903,78 +918,11 @@ export async function withExecutionTransaction<T>(
         transaction: native,
       })
       await directDatabase.connect()
-      const directOperations = databaseOperations(directDatabase)
+      const database = databaseOperations(directDatabase)
       const serverOperations = databaseOperations(serverDatabase)
 
       const bindActor = async (id: string | null): Promise<void> => {
-        const binder = new PostgresDatabase({
-          entities: options.entities,
-          transaction: native,
-        })
-        try {
-          await runAsActor({ id }, () => binder.connect())
-        } finally {
-          await binder.close()
-        }
-      }
-
-      const runDirect = async <Result>(
-        directWork: () => Result | Promise<Result>,
-      ): Promise<Result> => {
-        if (!active || !accepting) {
-          throw new ExecutionAssociationError('Basis: transactional E2E execution has ended')
-        }
-        if (requestActive || ownerActive) {
-          throw new Error(
-            'Basis: direct E2E database work cannot overlap an active request or owner scope',
-          )
-        }
-        directDepth += 1
-        try {
-          return await directWork()
-        } finally {
-          directDepth -= 1
-        }
-      }
-
-      const directSql = new Proxy(directDatabase.sql, {
-        apply: (target, _thisArg, args) => runDirect(() => Reflect.apply(target, target, args)),
-        get: (target, property) => {
-          const value = Reflect.get(target, property, target)
-          if (typeof value !== 'function') return value
-          return (...args: unknown[]) => runDirect(() => Reflect.apply(value, target, args))
-        },
-      })
-      const database: OwnerDatabase = {
-        create: ((
-          target: string,
-          values: MutationValues | Iterable<MutationValues>,
-        ) => runDirect(() => directOperations.create(target, values as MutationValues))) as OwnerDatabase['create'],
-        delete: ((
-          entity: string,
-          filter: MutationFilter,
-          deleteOptions?: DeleteOptions,
-        ) => runDirect(() => directOperations.delete(entity, filter, deleteOptions))) as OwnerDatabase['delete'],
-        edit: ((
-          entity: string,
-          filter: MutationFilter,
-          changes: MutationValues,
-        ) => runDirect(() => directOperations.edit(entity, filter, changes))) as OwnerDatabase['edit'],
-        query: (<QueryResult = Record<string, unknown>>(
-          entity: string,
-          queryOptions: QueryOptions,
-        ) => runDirect(() => directOperations.query<QueryResult>(entity, queryOptions))) as OwnerDatabase['query'],
-        get sql() {
-          return directSql
-        },
-        tx: (<TxResult>(callback: (tx: DatabaseTransaction, native: TransactionSQL) => (
-          TxResult | Promise<TxResult>
-        )) => runDirect(() => directOperations.tx(callback))) as OwnerDatabase['tx'],
-        upsert: ((
-          entity: string,
-          filter: MutationFilter,
-          values: MutationValues,
-        ) => runDirect(() => directOperations.upsert(entity, filter, values))) as OwnerDatabase['upsert'],
+        await runAsActor({ id }, () => serverDatabase.bindActor())
       }
 
       const withActor = async <Result>(
@@ -982,35 +930,17 @@ export async function withExecutionTransaction<T>(
         requestWork: () => Result | Promise<Result>,
       ): Promise<Result> => {
         const previous = actorId
-        await bindActor(requestActor)
-        actorId = requestActor
-        let failed = false
-        let failure: unknown
-        let result: Result | undefined
         try {
-          result = await runSavepoint(native, requestWork)
-        } catch (error) {
-          failed = true
-          failure = error
-        }
-        let restoreFailed = false
-        let restoreFailure: unknown
-        try {
-          await bindActor(previous)
+          return await runSavepoint(native, async () => {
+            await bindActor(requestActor)
+            actorId = requestActor
+            const result = await requestWork()
+            await bindActor(previous)
+            return result
+          })
+        } finally {
           actorId = previous
-        } catch (error) {
-          restoreFailed = true
-          restoreFailure = error
         }
-        if (failed && restoreFailed) {
-          throw new AggregateError(
-            [failure, restoreFailure],
-            'Basis: E2E actor restoration failed after request work',
-          )
-        }
-        if (failed) throw failure
-        if (restoreFailed) throw restoreFailure
-        return result as Result
       }
 
       const runRequest = async <Result>(
@@ -1019,21 +949,14 @@ export async function withExecutionTransaction<T>(
         if (!active || !accepting) {
           throw new ExecutionAssociationError('Basis: transactional E2E execution has ended')
         }
-        if (directDepth > 0) {
-          throw new ExecutionAssociationError(
-            'Basis: associated requests cannot overlap direct E2E database work',
-          )
-        }
         const operation = runSavepoint(
           native,
           () => requestContext.run(true, requestWork),
           undefined,
           {
             enter: () => {
-              if (directDepth > 0) {
-                throw new ExecutionAssociationError(
-                  'Basis: associated requests cannot overlap direct E2E database work',
-                )
+              if (!active || !accepting) {
+                throw new ExecutionAssociationError('Basis: transactional E2E execution has ended')
               }
               requestActive = true
             },
@@ -1053,9 +976,6 @@ export async function withExecutionTransaction<T>(
       const asOwner = async <Result>(
         ownerWork: (owner: OwnerDatabase) => Promise<Result>,
       ): Promise<Result> => {
-        if (directDepth > 0) {
-          throw new Error('Basis: owner work cannot overlap direct E2E database work')
-        }
         if (requestActive && !requestContext.getStore()) {
           throw new Error('Basis: direct owner work cannot overlap an active request')
         }
@@ -1063,8 +983,8 @@ export async function withExecutionTransaction<T>(
           appRole: options.appRole,
           appRoleActive: true,
           assertRestricted: () => {
-            if (directDepth > 0) {
-              throw new Error('Basis: owner work cannot overlap direct E2E database work')
+            if (requestActive && !requestContext.getStore()) {
+              throw new Error('Basis: direct owner work cannot overlap an active request')
             }
           },
           entities: options.entities,
@@ -1105,7 +1025,7 @@ export async function withExecutionTransaction<T>(
         await serverDatabase.close()
       }
     })
-  ))
+  })
 }
 
 /** The database capability used when a server has no database configured. */
@@ -1219,7 +1139,7 @@ export class NullDatabase implements Database {
    * @param callback - Transaction-scoped work; unused without a database.
    * @returns A rejected promise naming the missing configuration.
    */
-  tx<T>(callback: (tx: DatabaseTransaction, native: TransactionSQL) => T | Promise<T>): Promise<T> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     void callback
     return Promise.reject(new Error('No database is configured for this server'))
   }
@@ -1382,7 +1302,7 @@ class ManagedDatabase implements Database {
    * @returns The callback result after commit.
    * @throws {Error} When the managed pool is not connected or the callback fails.
    */
-  tx<T>(callback: (tx: DatabaseTransaction, native: TransactionSQL) => T | Promise<T>): Promise<T> {
+  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     const database = this.#capability()
     if (!database) return Promise.reject(new Error('Managed database is not connected'))
     return database.tx(callback)

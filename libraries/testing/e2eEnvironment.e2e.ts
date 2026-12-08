@@ -240,8 +240,10 @@ e2e.serial('rejects overlapping direct work while a request owns the transaction
       headers: { 'x-actor': userId },
     })
     await started
-    await expect(database.query('MigrationProbe', { fields: ['code'] }))
-      .rejects.toThrow('cannot overlap an active request')
+    expect(() => database.query('MigrationProbe', { fields: ['code'] }))
+      .toThrow('cannot overlap an active request')
+    expect(() => preparedE2E().database.query('MigrationProbe', { fields: ['code'] }))
+      .toThrow('captured server database access')
     releaseResolve()
     released = true
     expect((await pending).status).toBe(200)
@@ -298,6 +300,17 @@ e2e.serial('recovers from failed owner SQL and restores restricted access', asyn
   expect(await denied.json()).toEqual([])
 }, { actor: directActor })
 
+e2e.serial('preserves canonical raw SQL and identifier interpolation', async ({ database }) => {
+  const [row] = await database.sql.unsafe<{ value: number }[]>('select 1 as value').simple()
+  expect(row?.value).toBe(1)
+  const table = database.sql('MigrationProbe')
+  const [count] = await database.sql<{ count: number }[]>`
+    SELECT count(*)::INT AS count
+    FROM ${table}
+  `
+  expect(count?.count).toBeGreaterThan(0)
+})
+
 e2e.serial('preserves stubs and confines execution redirects to the application origin', async ({
   browser,
   database,
@@ -316,18 +329,24 @@ e2e.serial('preserves stubs and confines execution redirects to the application 
   })).toEqual([])
 
   await browser.visit('/api/e2e/redirect', async page => {
-    expect(await page.textContent('body')).toContain('chain-applied')
+    expect(page.url()).toBe(`${environment.url}/api/e2e/redirect`)
+    expect(await page.textContent('body')).toContain('redirects are not supported')
   })
 
   const redirected = await server.request('/api/e2e/redirect')
-  expect(redirected.status).toBe(200)
-  expect(await redirected.json()).toEqual(expect.arrayContaining([{ code: 'chain-applied' }]))
+  expect(redirected.status).toBe(302)
+  expect(new URL(redirected.headers.get('location') ?? '', environment.url).pathname)
+    .toBe('/api/e2e/probes')
 
   await browser.visit('/api/e2e/redirect-cross', async page => {
-    expect(await page.textContent('body')).toContain('missing its execution association')
+    expect(page.url()).toBe(`${environment.url}/api/e2e/redirect-cross`)
+    expect(await page.textContent('body')).toContain('redirects are not supported')
   })
 
-  await expect(server.request('/api/e2e/redirect-cross')).rejects
+  const crossRedirect = await server.request('/api/e2e/redirect-cross')
+  expect(crossRedirect.status).toBe(302)
+  expect(crossRedirect.headers.get('location')).toContain('http://localhost:')
+  await expect(server.request('http://localhost:1/api/e2e/probes')).rejects
     .toThrow('shared application origin')
 }, { actor: directActor })
 

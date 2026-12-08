@@ -79,52 +79,20 @@ export async function installNetwork(
     const request = route.request()
     const requestUrl = request.url()
     if (execution && origin !== undefined && new URL(requestUrl).origin === origin) {
-      let target = requestUrl
-      let method = request.method()
-      let headers: Record<string, string> = {
-        ...request.headers(),
-        [EXECUTION_HEADER]: execution.token,
-      }
-      let body = request.postDataBuffer() ?? undefined
-      let response = await route.fetch({
-        headers,
+      const response = await route.fetch({
+        headers: {
+          ...request.headers(),
+          [EXECUTION_HEADER]: execution.token,
+        },
         maxRedirects: 0,
-        method,
-        postData: body,
-        url: target,
       })
-      for (let redirects = 0; redirects < 5; redirects += 1) {
-        const status = response.status()
-        if (status < 300 || status >= 400) break
-        const location = response.headers().location
-        if (location === undefined) break
-        const next = new URL(location, target)
-        if (next.origin !== origin) break
-        const stub = options.stubs?.[next.toString()]
-        if (stub !== undefined) {
-          const resolved = typeof stub === 'string' ? { body: stub } : stub
-          await route.fulfill({
-            body: resolved.body,
-            contentType: resolved.contentType ?? 'text/javascript',
-            status: 200,
-          })
-          return
-        }
-        target = next.toString()
-        if (status === 303 || ((status === 301 || status === 302) && method === 'POST')) {
-          method = 'GET'
-          body = undefined
-          headers = { ...headers }
-          delete headers['content-length']
-          delete headers['content-type']
-        }
-        response = await route.fetch({
-          headers,
-          maxRedirects: 0,
-          method,
-          postData: body,
-          url: target,
+      if (response.status() >= 300 && response.status() < 400) {
+        await route.fulfill({
+          body: 'Basis: redirects are not supported in transactional E2E visits',
+          contentType: 'text/plain',
+          status: 501,
         })
+        return
       }
       await route.fulfill({ response })
       return
