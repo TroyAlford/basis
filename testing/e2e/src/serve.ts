@@ -2,6 +2,13 @@ import type { Identity } from 'basis/oauth'
 import { HttpVerb, Server } from 'basis/server'
 import { fixtureGraph } from '../graph'
 
+interface E2EBarrier {
+  readonly started: () => void,
+  readonly wait: Promise<void>,
+}
+
+const e2eGlobal = globalThis as { __basisE2EBarrier?: E2EBarrier }
+
 /**
  * The canonical unstarted E2E application server.
  *
@@ -39,8 +46,30 @@ server.api([HttpVerb.Get], 'e2e/guarded', async (_params, { db }) => (
   }))
 ))
 
-server.api([HttpVerb.Get], 'e2e/fail', () => {
-  throw new Error('expected request failure')
+server.api([HttpVerb.Get], 'e2e/redirect', (_params, { request }) => (
+  Response.redirect(new URL('/api/e2e/probes', request.url), 302)
+))
+
+server.api([HttpVerb.Get], 'e2e/redirect-cross', () => (
+  Response.redirect(new URL(`http://localhost:${server.port}/api/e2e/probes`), 302)
+))
+
+server.api<{ code: string }>([HttpVerb.Get], 'e2e/stub-mutation/:code', async (params, { db }) => {
+  await db.create('MigrationProbe', { code: params.code, name: params.code })
+  return Response.json({ code: params.code })
+})
+
+server.api([HttpVerb.Get], 'e2e/barrier', async () => {
+  const barrier = e2eGlobal.__basisE2EBarrier
+  if (!barrier) return new Response('No E2E barrier is configured', { status: 500 })
+  barrier.started()
+  await barrier.wait
+  return new Response('released')
+})
+
+server.api([HttpVerb.Get], 'e2e/fail', async (_params, { db }) => {
+  await db.sql.unsafe('select * from "MissingE2ETable"')
+  return new Response('unreachable')
 })
 
 server.api([HttpVerb.Post], 'e2e/enroll', async (_params, { request }) => {

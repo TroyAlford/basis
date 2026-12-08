@@ -10,7 +10,7 @@ import { registerRunCleanup } from '../../testing/lifecycle'
 import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
-import { databaseOperations as canonicalDatabaseOperations, PostgresDatabase, RollbackSignal, runSavepoint } from '../source/Database'
+import { databaseOperations as canonicalDatabaseOperations, PostgresDatabase, quoteIdentifier, RollbackSignal, runOwnerScope } from '../source/Database'
 import type { EntityDefinitions } from '../source/EntityDefinitions'
 import { Graph } from '../source/Graph'
 import { managedDatabaseIdentity } from '../source/ManagedPostgresService'
@@ -717,38 +717,17 @@ async function runFixtureTransaction<T>(
           })
           const asOwner = async <Result>(
             ownerWork: (owner: OwnerDatabase) => Promise<Result>,
-          ): Promise<Result> => {
-            if (ownerActive) throw new Error('Nested fixture owner elevation is not supported')
-            assertRestricted()
-            return await runSavepoint(transaction, async () => {
-              await transaction.unsafe('reset role').simple()
-              const ownerDatabase = new PostgresDatabase({
-                entities: database.entities,
-                transaction,
-              })
-              let ownerResult: Result
-              try {
-                ownerResult = await ownerWork(databaseOperations(ownerDatabase))
-              } finally {
-                await ownerDatabase.close()
-              }
-              if (appRoleActive) {
-                await transaction.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
-              }
-              return ownerResult
-            }, undefined, {
-              enter: () => {
-                if (ownerActive) {
-                  throw new Error('Nested fixture owner elevation is not supported')
-                }
-                assertRestricted()
-                ownerActive = true
-              },
-              exit: () => {
-                ownerActive = false
-              },
-            })
-          }
+          ): Promise<Result> => await runOwnerScope({
+            appRole,
+            appRoleActive,
+            assertRestricted,
+            entities: database.entities,
+            isOwnerActive: () => ownerActive,
+            setOwnerActive: active => {
+              ownerActive = active
+            },
+            transaction,
+          }, ownerWork)
           try {
             await database.connect()
             await transaction.unsafe(
@@ -969,15 +948,6 @@ async function ensureGraphSchema(database: PostgresDatabase): Promise<string> {
     record(`fixture graph schema ${schema}`)
   })
   return schema
-}
-
-/**
- * Quote a generated PostgreSQL identifier.
- * @param identifier - Safe generated identifier.
- * @returns The quoted identifier.
- */
-function quoteIdentifier(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
 }
 
 /** Schemas Basis never creates through test schema registration. */

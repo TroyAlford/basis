@@ -1,7 +1,5 @@
-import type { SQL as BunSQL } from 'bun'
 import { currentActor } from './ActorContext'
-import type { Database } from './Database'
-import { openAdmin } from './Database'
+import type { Database, OwnerDatabase } from './Database'
 import type { Graph } from './Graph'
 import { Action, ADMIN_ROLE_ID, PUBLIC_ROLE_ID } from './Graph'
 import type { Filter } from './Predicate'
@@ -95,28 +93,33 @@ export class Authorization {
       throw new Error('Authorization: bootstrap is only available outside request dispatch')
     }
     if (!options.provider || !options.subject) return { userId: null }
-    const admin = await openAdmin(this.#database).catch(() => null)
-    if (!admin) throw new Error('Authorization requires an administrative database connection')
-    try {
-      const userId = await this.#enrollIdentityWithSql(
-        admin.sql,
-        options.provider,
-        options.subject,
+    const userId = await this.#database.asOwner(async owner => {
+      const enrolled = await this.#enrollIdentityWithSql(
+        owner,
+        options.provider as string,
+        options.subject as string,
         options,
       )
-      if (userId) {
+      if (enrolled) {
         const role = this.graph.role(options.role ?? ADMIN_ROLE_ID)
         if (role) {
-          await admin.sql`
-            INSERT INTO "UserRole" ("user.id", "role.id")
-            VALUES (${userId}, ${role.id}) ON CONFLICT DO NOTHING
-          `
+          await owner.tx(async tx => {
+            await tx`
+              INSERT INTO "UserRole" ("user.id", "role.id")
+              VALUES (${enrolled}, ${role.id}) ON CONFLICT DO NOTHING
+            `
+          })
         }
       }
-      return { userId }
-    } finally {
-      await admin.close()
-    }
+      return enrolled
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : ''
+      if (message === 'Managed database is not connected' || message.startsWith('No database is configured')) {
+        throw new Error('Authorization requires an administrative database connection')
+      }
+      throw error
+    })
+    return { userId }
   }
 
   /**
@@ -137,18 +140,20 @@ export class Authorization {
     subject: string,
     profile: { readonly displayName?: string, readonly email?: string } = {},
   ): Promise<string | null> {
-    const admin = await openAdmin(this.#database).catch(() => null)
-    if (!admin) throw new Error('Authorization requires an administrative database connection')
-    try {
-      return await this.#enrollIdentityWithSql(admin.sql, provider, subject, profile)
-    } finally {
-      await admin.close()
-    }
+    return await this.#database.asOwner(
+      owner => this.#enrollIdentityWithSql(owner, provider, subject, profile),
+    ).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : ''
+      if (message === 'Managed database is not connected' || message.startsWith('No database is configured')) {
+        throw new Error('Authorization requires an administrative database connection')
+      }
+      throw error
+    })
   }
 
   /**
-   * Execute the canonical enrollment function on one SQL connection.
-   * @param sql - Transaction, request, or administrative SQL connection.
+   * Execute the canonical enrollment function on one owner capability.
+   * @param owner - Owner-role capability inside its guarded transaction.
    * @param provider - Provider slug.
    * @param subject - Stable provider subject.
    * @param profile - Optional email and display name.
@@ -157,12 +162,12 @@ export class Authorization {
    * @returns The canonical User id, or null when revoked.
    */
   async #enrollIdentityWithSql(
-    sql: BunSQL,
+    owner: OwnerDatabase,
     provider: string,
     subject: string,
     profile: { readonly displayName?: string, readonly email?: string } = {},
   ): Promise<string | null> {
-    return sql.begin(async tx => {
+    return await owner.tx(async tx => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`${provider}:${subject}`}, 0))`
       const [existing] = await tx<{
         deletedAt: string | null,
@@ -317,25 +322,22 @@ export class Authorization {
    */
   async effective(userId: string | null): Promise<EffectiveGrant[]> {
     await this.#requireManage('Role')
-    const admin = await openAdmin(this.#database)
-    try {
-      const rows = await admin.sql<{ role: string }[]>`
+    const rows = await this.#database.asOwner(async owner => (
+      await owner.tx(async tx => await tx<{ role: string }[]>`
         SELECT "role.id" AS "role"
         FROM "UserRole"
         WHERE "user.id" = ${userId}
-      `
-      const roleIds = new Set(rows.map(row => row.role))
-      return this.graph.grants
-        .filter(grant => grant.role === PUBLIC_ROLE_ID || roleIds.has(grant.role))
-        .map(grant => ({
-          action: grant.action,
-          predicate: grant.predicate,
-          role: grant.role,
-          target: grant.target,
-        }))
-    } finally {
-      await admin.close()
-    }
+      `)
+    ))
+    const roleIds = new Set(rows.map(row => row.role))
+    return this.graph.grants
+      .filter(grant => grant.role === PUBLIC_ROLE_ID || roleIds.has(grant.role))
+      .map(grant => ({
+        action: grant.action,
+        predicate: grant.predicate,
+        role: grant.role,
+        target: grant.target,
+      }))
   }
 
   #requestActor(): { readonly id: string | null } {

@@ -583,7 +583,7 @@ describe('Server graph configuration', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
-  test('fails closed when a prepared execution association is missing or stale', async () => {
+  test('fails closed on missing, stale, or foreign associations and preserves application errors', async () => {
     const graph = new Graph({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
       schema: 'public',
@@ -594,26 +594,43 @@ describe('Server graph configuration', () => {
       superuser: true,
       targetHash: physicalHash(graph.physicalSchema('basis_app', true)),
     } as MigrationArtifact
-    const token = 'execution-association-test'
-    registerExecution({
-      asOwner: async () => { throw new Error('unused') },
-      database: {} as never,
-      end: () => undefined,
-      openAdmin: async () => { throw new Error('unused') },
-      runRequest: async work => await work(),
-      settle: async () => undefined,
-      token,
-      withActor: async (_actor, work) => await work(),
-    } as ExecutionAssociation)
     const server = new Server()
       .graph(graph)
       .sse('events', () => undefined)
+      .api([HttpVerb.Get], 'explode', () => {
+        throw new Error('application exploded')
+      })
       .start({
         hostname: '127.0.0.1',
         logger: new Logger({ silent: true }),
         port: 0,
         signals: false,
       }, { artifact, database: new NullDatabase(), execution: true })
+
+    const token = 'execution-association-test'
+    const foreignToken = 'execution-association-foreign'
+    registerExecution({
+      asOwner: async () => { throw new Error('unused') },
+      database: {} as never,
+      end: () => undefined,
+      owner: server.db,
+      runRequest: async work => await work(),
+      serverDatabase: {} as never,
+      settle: async () => undefined,
+      token,
+      withActor: async (_actor, work) => await work(),
+    } as ExecutionAssociation)
+    registerExecution({
+      asOwner: async () => { throw new Error('unused') },
+      database: {} as never,
+      end: () => undefined,
+      owner: {},
+      runRequest: async work => await work(),
+      serverDatabase: {} as never,
+      settle: async () => undefined,
+      token: foreignToken,
+      withActor: async (_actor, work) => await work(),
+    } as ExecutionAssociation)
 
     try {
       const missing = await server.handle(new Request('http://127.0.0.1/api/ping'))
@@ -622,6 +639,10 @@ describe('Server graph configuration', () => {
         headers: { [EXECUTION_HEADER]: 'stale' },
       }))
       expect(stale?.status).toBe(409)
+      const foreign = await server.handle(new Request('http://127.0.0.1/api/ping', {
+        headers: { [EXECUTION_HEADER]: foreignToken },
+      }))
+      expect(foreign?.status).toBe(409)
       const socketRequest = new Request('http://127.0.0.1/socket', {
         headers: { [EXECUTION_HEADER]: token, upgrade: 'websocket' },
       })
@@ -631,9 +652,14 @@ describe('Server graph configuration', () => {
       const events = await server.handle(new Request('http://127.0.0.1/api/events', {
         headers: { [EXECUTION_HEADER]: token },
       }))
-      expect(events?.status).toBe(409)
+      expect(events?.status).toBe(501)
+      const exploded = await server.handle(new Request('http://127.0.0.1/api/explode', {
+        headers: { [EXECUTION_HEADER]: token },
+      }))
+      expect(exploded?.status).toBe(500)
     } finally {
       removeExecution(token)
+      removeExecution(foreignToken)
       await server.shutdown()
     }
   })

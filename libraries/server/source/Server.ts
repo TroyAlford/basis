@@ -34,7 +34,7 @@ import { Cookies, serializeCookie } from './Cookies'
 import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
 import { createDatabase, databaseOperations, NullDatabase, openAdmin } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
-import { EXECUTION_HEADER, runWithExecution } from './ExecutionAssociation'
+import { EXECUTION_HEADER, ExecutionAssociationError, runWithExecution } from './ExecutionAssociation'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
 import type { Graph } from './Graph'
@@ -494,7 +494,10 @@ export class Server<
         const params = parseTemplateURI(target, template)
         if (!params) continue
         if (this.#executionEnabled) {
-          throw new Error('Basis: SSE is not supported in transactional E2E execution')
+          return new Response(
+            'Basis: SSE execution is not supported in transactional E2E',
+            { status: 501 },
+          )
         }
         if (request.method !== 'GET') {
           return new Response(null, {
@@ -1802,12 +1805,15 @@ export class Server<
       )
     }
     try {
-      return await runWithExecution(token, () => this.#dispatch(request))
+      return await runWithExecution(token, this.#database, () => this.#dispatch(request))
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      return new Response(`Basis: transactional E2E request rejected: ${detail}`, {
-        status: 409,
-      })
+      if (error instanceof ExecutionAssociationError) {
+        return new Response(`Basis: ${error.message}`, { status: 409 })
+      }
+      this.#logger.error(
+        error instanceof Error ? error.stack ?? error.message : String(error),
+      )
+      return new Response('Internal Server Error', { status: 500 })
     }
   }
 

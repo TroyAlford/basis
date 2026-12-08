@@ -2,7 +2,7 @@ import { expect } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { withExecutionTransaction } from '../server/source/Database'
 import { PostgresDatabase } from '../server/source/Database'
-import { runWithExecution } from '../server/source/ExecutionAssociation'
+import { EXECUTION_HEADER } from '../server/source/ExecutionAssociation'
 import { e2e } from './e2e'
 import { preparedE2E } from './e2eEnvironment'
 
@@ -15,6 +15,9 @@ const subject = `subject-${randomUUID()}`
 const concurrentA = `concurrent-a-${randomUUID()}`
 const concurrentB = `concurrent-b-${randomUUID()}`
 const failedCode = `failed-${randomUUID()}`
+const barrierSubject = `barrier-${randomUUID()}`
+const recoveryTitle = `recovery-${randomUUID()}`
+const stubCode = `stub-${randomUUID()}`
 
 e2e.serial('binds direct, HTTP, and browser work to one rollback transaction', async ({
   browser,
@@ -117,7 +120,7 @@ e2e.serial('restores the direct actor after a failed request', async ({ database
   `
   expect(before?.actor).toBe(directActor)
   const failed = await server.request('/api/e2e/fail')
-  expect(failed.status).toBe(409)
+  expect(failed.status).toBe(500)
   const [after] = await database.sql<{ actor: string | null }[]>`
     SELECT current_setting('actor.id', TRUE) AS actor
   `
@@ -138,6 +141,7 @@ e2e.serial('keeps concurrent execution scopes isolated', async () => {
     actor: null,
     appRole,
     entities: environment.graph.definitions,
+    owner: environment.database,
     schema: environment.graph.schema,
   }
 
@@ -187,6 +191,7 @@ e2e.serial('rolls back a failed execution transaction and rejects its token', as
     actor: null,
     appRole,
     entities: environment.graph.definitions,
+    owner: environment.database,
     schema: environment.graph.schema,
   }, async association => {
     failedToken = association.token
@@ -197,13 +202,134 @@ e2e.serial('rolls back a failed execution transaction and rejects its token', as
     throw new Error('expected E2E failure')
   })).rejects.toThrow('expected E2E failure')
 
-  await expect(runWithExecution(failedToken, async () => new Response())).rejects
-    .toThrow('missing or expired')
+  const stale = await fetch(new URL('/api/e2e/probes', environment.url), {
+    headers: { [EXECUTION_HEADER]: failedToken },
+  })
+  expect(stale.status).toBe(409)
   expect(await environment.database.query<{ code: string }>('MigrationProbe', {
     fields: ['code'],
     where: { code: failedCode },
   })).toEqual([])
 })
+
+e2e.serial('rejects overlapping direct work while a request owns the transaction', async ({
+  database,
+  server,
+}) => {
+  const enrolled = await server.request('/api/e2e/enroll', {
+    body: JSON.stringify({ subject: barrierSubject }),
+    headers: { 'content-type': 'application/json' },
+    method: 'POST',
+  })
+  const { userId } = await enrolled.json() as { userId: string }
+  let startedResolve!: () => void
+  const started = new Promise<void>(resolve => {
+    startedResolve = resolve
+  })
+  let releaseResolve!: () => void
+  const wait = new Promise<void>(resolve => {
+    releaseResolve = resolve
+  })
+  const scope = globalThis as {
+    __basisE2EBarrier?: { started: () => void, wait: Promise<void> },
+  }
+  scope.__basisE2EBarrier = { started: startedResolve, wait }
+  let released = false
+  try {
+    const pending = server.request('/api/e2e/barrier', {
+      headers: { 'x-actor': userId },
+    })
+    await started
+    await expect(database.query('MigrationProbe', { fields: ['code'] }))
+      .rejects.toThrow('cannot overlap an active request')
+    releaseResolve()
+    released = true
+    expect((await pending).status).toBe(200)
+    const [row] = await database.sql<{ actor: string | null }[]>`
+      SELECT current_setting('actor.id', TRUE) AS actor
+    `
+    expect(row?.actor).toBe(directActor)
+  } finally {
+    if (!released) releaseResolve()
+    delete scope.__basisE2EBarrier
+  }
+}, { actor: directActor })
+
+e2e.serial('recovers from failed owner SQL and restores restricted access', async ({
+  database,
+  server,
+}) => {
+  const environment = preparedE2E()
+  await environment.database.asOwner(async owner => {
+    await owner.create('User', {
+      email: `recovery-${directActor}@example.com`,
+      id: directActor,
+      label: 'Recovery actor',
+      name: 'Recovery actor',
+    })
+    const workspace = await owner.create('GuardedWorkspace', {
+      flag: true,
+      name: recoveryTitle,
+      title: recoveryTitle,
+    }) as { id: string }
+    await owner.create('GuardedMembership', {
+      user: directActor,
+      workspace: workspace.id,
+    })
+  })
+
+  await expect(environment.database.asOwner(async owner => {
+    await owner.sql.unsafe('select * from "MissingOwnerTable"')
+  })).rejects.toThrow('MissingOwnerTable')
+
+  const [role] = await database.sql<{ role: string }[]>`
+    SELECT CURRENT_USER AS role
+  `
+  expect(role?.role).toBe('basis_app')
+  const [actor] = await database.sql<{ actor: string | null }[]>`
+    SELECT current_setting('actor.id', TRUE) AS actor
+  `
+  expect(actor?.actor).toBe(directActor)
+  expect(await database.query<{ title: string }>('GuardedWorkspace', {
+    fields: ['title'],
+    where: { title: recoveryTitle },
+  })).toEqual([{ title: recoveryTitle }])
+  const denied = await server.request('/api/e2e/guarded')
+  expect(await denied.json()).toEqual([])
+}, { actor: directActor })
+
+e2e.serial('preserves stubs and confines execution redirects to the application origin', async ({
+  browser,
+  database,
+  server,
+}) => {
+  const environment = preparedE2E()
+  const stubUrl = `${environment.url}/api/e2e/stub-mutation/${stubCode}`
+  await browser.visit(`/api/e2e/stub-mutation/${stubCode}`, {
+    stubs: { [stubUrl]: 'stubbed' },
+  }, async page => {
+    expect(await page.textContent('body')).toContain('stubbed')
+  })
+  expect(await database.query<{ code: string }>('MigrationProbe', {
+    fields: ['code'],
+    where: { code: stubCode },
+  })).toEqual([])
+
+  await browser.visit('/api/e2e/redirect', async page => {
+    expect(await page.textContent('body')).toContain('chain-applied')
+  })
+
+  const redirected = await server.request('/api/e2e/redirect')
+  expect(redirected.status).toBe(200)
+  expect(await redirected.json()).toEqual(expect.arrayContaining([{ code: 'chain-applied' }]))
+
+  await browser.visit('/api/e2e/redirect-cross', async page => {
+    expect(await page.textContent('body')).toContain('missing its execution association')
+  })
+
+  await expect(server.request('/api/e2e/redirect-cross')).rejects
+    .toThrow('shared application origin')
+}, { actor: directActor })
 
 e2e.serial('reconciles the application role search path', async () => {
   const { artifact, service } = preparedE2E()

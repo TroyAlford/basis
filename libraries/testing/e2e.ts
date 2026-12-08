@@ -71,21 +71,35 @@ function registerE2E(native: NativeRegistration): E2ERegistration {
           actor,
           appRole,
           entities: environment.graph.definitions,
+          owner: environment.database,
           schema: environment.graph.schema,
         }, async association => {
           const server: E2EServer = {
             request: async (path, init = {}) => {
-              const target = new URL(path, environment.url)
-              if (target.origin !== origin) {
-                throw new Error('Basis: e2e server requests must target the shared application origin')
+              let target = new URL(path, environment.url)
+              for (let redirects = 0; redirects < 5; redirects += 1) {
+                if (target.origin !== origin) {
+                  throw new Error(
+                    'Basis: e2e server requests must target the shared application origin',
+                  )
+                }
+                const headers = new Headers(init.headers)
+                headers.set(EXECUTION_HEADER, association.token)
+                const response = await fetch(target, {
+                  ...init,
+                  headers,
+                  redirect: 'manual',
+                })
+                if (response.status < 300 || response.status >= 400) return response
+                const location = response.headers.get('location')
+                if (location === null) return response
+                target = new URL(location, target)
               }
-              const headers = new Headers(init.headers)
-              headers.set(EXECUTION_HEADER, association.token)
-              return await fetch(target, { ...init, headers })
+              throw new Error('Basis: e2e server request exceeded the redirect limit')
             },
           }
           const browser: E2EBrowser = {
-            visit: createVisit(environment.url, { token: association.token }),
+            visit: createVisit(environment.url, association.token),
           }
           await body({ browser, database: association.database, server })
         })
