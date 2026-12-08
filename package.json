@@ -140,7 +140,7 @@
     "test:screenshots": "bun basis test screenshots",
     "test:unit": "bun basis test unit",
     "test:e2e": "bun basis test e2e",
-    "test:all": "bun run test:unit && bun run test:screenshots && bun run test:e2e",
+    "test:all": "bun basis test",
     "test:coverage": "bun run test:unit --coverage",
     "test:develop": "BASIS_TEST_LANE=unit bun test --watch"
   },

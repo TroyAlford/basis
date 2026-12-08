@@ -1,7 +1,7 @@
 /**
  * Bans committed database writes in tests.
  *
- * Consumer tests use `withDatabase` from `basis/testing`. Its work runs inside
+ * Consumer tests use `e2e()` from `basis/testing`. Its work runs inside
  * one auto-rollback transaction on the single run-scoped fixture. Durable or
  * committed-write helpers are internal lifecycle proofs, not consumer APIs.
  */
@@ -39,7 +39,7 @@ export const noCommittedTestDatabaseWrite: Rule.RuleModule = {
     messages: {
       noCommittedTestDatabaseWrite: [
         'Committed database writes through `{{helper}}` are not allowed in tests.',
-        ' Use `withDatabase` from `basis/testing`; its test transaction always rolls back.',
+        ' Use `e2e()` from `basis/testing`; its test transaction always rolls back.',
       ].join(''),
     },
     schema: [],

@@ -244,12 +244,18 @@ describe('basis lint style scope', () => {
 describe('basis compliance', () => {
   test('reports architecture violations without a repository ESLint config', () => {
     const dir = makeComponentFixture()
-    const component = join(dir, 'Hello.tsx')
     try {
-      writeFileSync(component, ARCHITECTURE_VIOLATION)
+      writeFileSync(join(dir, 'Hello.tsx'), ARCHITECTURE_VIOLATION)
       expect(run(['compliance'], dir)).not.toBe(0)
+    } finally {
+      rmSync(dir, { force: true, recursive: true })
+    }
+  })
 
-      writeFileSync(component, ARCHITECTURE_FIXED)
+  test('accepts architecture-compliant source without a repository ESLint config', () => {
+    const dir = makeComponentFixture()
+    try {
+      writeFileSync(join(dir, 'Hello.tsx'), ARCHITECTURE_FIXED)
       expect(run(['compliance'], dir)).toBe(0)
     } finally {
       rmSync(dir, { force: true, recursive: true })

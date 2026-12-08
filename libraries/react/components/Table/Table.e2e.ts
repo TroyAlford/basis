@@ -1,24 +1,8 @@
-import { beforeAll, expect } from 'bun:test'
-import { join } from 'node:path'
-import { matchScreenshot, test } from '../../../testing'
-import type { ServerHandle } from '../../../testing/server'
-import { withServer } from '../../../testing/server'
+import { expect } from 'bun:test'
+import { e2e, matchScreenshot } from '../../../testing'
 
-const ROOT = join(import.meta.dir, '..', '..', '..', '..')
-
-let app: ServerHandle
-
-beforeAll(async () => {
-  app = await withServer({
-    cwd: ROOT,
-    development: true,
-    entry: './testing/components/serve.ts',
-    timeoutMs: 120_000,
-  })
-})
-
-test('keeps the sticky header above pinned body cells while scrolling', async () => {
-  const result = await app.visit('/table', async page => {
+e2e('keeps the sticky header above pinned body cells while scrolling', async ({ browser }) => {
+  const result = await browser.visit('/table', async page => {
     const table = page.locator('.table.editor.component')
     await table.waitFor()
 
@@ -58,8 +42,8 @@ test('keeps the sticky header above pinned body cells while scrolling', async ()
   expect(result.headerPinned).toBe(true)
 })
 
-test('stacks a pinned-cell tooltip above the sticky header', async () => {
-  const result = await app.visit('/table-tooltip', async page => {
+e2e('stacks a pinned-cell tooltip above the sticky header', async ({ browser }) => {
+  const result = await browser.visit('/table-tooltip', async page => {
     const table = page.locator('.table.editor.component')
     await table.waitFor()
 

@@ -22,7 +22,7 @@ const expectsDatabaseReport = (code: string): void => {
   const messages = lintApplication(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noCustomTestDatabase')
-  expect(messages[0]?.message).toContain('withDatabase')
+  expect(messages[0]?.message).toContain('e2e()')
 }
 
 describe('noCustomTestServer', () => {

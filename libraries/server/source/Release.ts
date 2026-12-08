@@ -237,7 +237,7 @@ function failureDisposition(error: unknown): FailureDisposition {
  * @param error - Original failure.
  * @returns Code and retryability.
  */
-function classifyFailure(phase: string, error: unknown): {
+export function classifyReleaseFailure(phase: string, error: unknown): {
   readonly code: ReleaseErrorCode,
   readonly retryable: boolean,
 } {
@@ -692,7 +692,7 @@ export class DatabaseRelease {
     backup?: PostgresBackup,
     candidateId = 'unknown',
   ): ReleaseFailure {
-    const classification = classifyFailure(phase, error)
+    const classification = classifyReleaseFailure(phase, error)
     return {
       ...(backup === undefined ? {} : { backup }),
       candidateId,

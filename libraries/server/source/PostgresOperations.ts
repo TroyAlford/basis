@@ -83,7 +83,7 @@ export interface PostgresRollbackResult {
 }
 
 /** One immutable backup manifest. */
-interface BackupManifest {
+export interface BackupManifest {
   /** Approved physical/migration artifact for the backup version. */
   readonly artifact: MigrationArtifact,
   /** SHA-256 archive digest. */
@@ -112,6 +112,40 @@ export interface PostgresCandidate {
   readonly container: string,
   /** Candidate volume name. */
   readonly volume: string,
+}
+
+/**
+ * Validate one parsed backup manifest without touching the filesystem.
+ * @param parsed - Parsed sidecar manifest.
+ * @returns The validated manifest.
+ * @throws {Error} When required verification or provenance fields are absent.
+ */
+export function validateBackupManifest(parsed: unknown): BackupManifest {
+  if (typeof parsed !== 'object' || parsed === null) throw new Error('Backup manifest is not an object')
+  const manifest = parsed as Partial<BackupManifest>
+  if (manifest.version !== MANIFEST_VERSION) throw new Error('Backup manifest version is unsupported')
+  if (typeof manifest.checksum !== 'string' || typeof manifest.dataDigest !== 'string') {
+    throw new Error('Backup manifest is missing verification data')
+  }
+  if (typeof manifest.image !== 'string' || typeof manifest.createdAt !== 'string') {
+    throw new Error('Backup manifest is missing provenance')
+  }
+  if (typeof manifest.artifact !== 'object' || manifest.artifact === null) {
+    throw new Error('Backup manifest is missing its approved artifact')
+  }
+  return manifest as BackupManifest
+}
+
+/**
+ * Verify the archive checksum against its validated manifest.
+ * @param manifest - Validated backup manifest.
+ * @param digest - Actual archive digest.
+ * @throws {Error} When the digest differs from the manifest.
+ */
+export function assertBackupChecksum(manifest: BackupManifest, digest: string): void {
+  if (digest !== manifest.checksum) {
+    throw new Error('Backup archive checksum does not match its manifest')
+  }
 }
 
 /**
@@ -607,21 +641,10 @@ export class ManagedPostgresOperations {
   async #readBackup(path: string): Promise<BackupManifest> {
     const manifestPath = `${path}.json`
     const parsed = JSON.parse(await readFile(manifestPath, 'utf8')) as unknown
-    if (typeof parsed !== 'object' || parsed === null) throw new Error('Backup manifest is not an object')
-    const manifest = parsed as Partial<BackupManifest>
-    if (manifest.version !== MANIFEST_VERSION) throw new Error('Backup manifest version is unsupported')
-    if (typeof manifest.checksum !== 'string' || typeof manifest.dataDigest !== 'string') {
-      throw new Error('Backup manifest is missing verification data')
-    }
-    if (typeof manifest.image !== 'string' || typeof manifest.createdAt !== 'string') {
-      throw new Error('Backup manifest is missing provenance')
-    }
-    if (typeof manifest.artifact !== 'object' || manifest.artifact === null) {
-      throw new Error('Backup manifest is missing its approved artifact')
-    }
+    const manifest = validateBackupManifest(parsed)
     const digest = await checksum(Bun.file(path))
-    if (digest !== manifest.checksum) throw new Error('Backup archive checksum does not match its manifest')
-    return manifest as BackupManifest
+    assertBackupChecksum(manifest, digest)
+    return manifest
   }
 
   /**

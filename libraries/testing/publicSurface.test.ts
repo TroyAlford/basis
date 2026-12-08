@@ -7,20 +7,22 @@ describe('basis/testing public surface', () => {
     expect(typeof testing.e2e.serial).toBe('function')
   })
 
-  test('does not export replaced child-server fixtures', () => {
-    expect('withServer' in testing).toBe(false)
-    expect('startServer' in testing).toBe(false)
-    expect('registerRunCleanup' in testing).toBe(false)
+  test('does not export replaced testing fixtures', () => {
+    const surface = testing as unknown as Record<string, unknown>
+    expect('withServer' in surface).toBe(false)
+    expect('startServer' in surface).toBe(false)
+    expect('registerRunCleanup' in surface).toBe(false)
+    expect('withDatabase' in surface).toBe(false)
   })
 
-  test('exports one consumer database fixture', () => {
-    expect(typeof testing.withDatabase).toBe('function')
+  test('does not export a separate consumer database fixture', () => {
+    const surface = testing as unknown as Record<string, unknown>
     for (const name of [
-      'databaseFixture',
+      'withDatabase',
       'withCommittedDatabase',
       'withDurableDatabase',
     ]) {
-      expect(name in testing).toBe(false)
+      expect(name in surface).toBe(false)
     }
   })
 })

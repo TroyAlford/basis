@@ -1,6 +1,6 @@
-import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { Action, Graph, Security } from './Graph'
 
 const a = '00000000-0000-4000-8000-000000000a01'

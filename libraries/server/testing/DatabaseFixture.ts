@@ -2,11 +2,11 @@ import { run, runAsync } from 'basis/utilities'
 import type { SQL as BunSQL } from 'bun'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { seedImage } from '../../../testing/database/seed/image'
 import { reapDeadTestContainers, testContainerLabels } from '../../testing/containers'
 import { registerRunCleanup } from '../../testing/lifecycle'
+import { tempDirectory } from '../../testing/tempDirectory'
 import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
 import { runAsActor } from '../source/ActorContext'
 import type { DatabaseTransaction, OwnerDatabase } from '../source/Database'
@@ -448,11 +448,7 @@ function fixtureInstall(): string {
     return install
   }
 
-  const cache = Bun.env.XDG_CACHE_HOME ?? join(homedir(), '.cache')
-  const checkout = createHash('sha1').update(resolve(process.cwd())).digest('hex').slice(0, 16)
-  const install = join(cache, 'basis', 'test-fixture', checkout)
-  mkdirSync(install, { mode: 0o700, recursive: true })
-  return install
+  return tempDirectory('database-fixture')
 }
 
 /**

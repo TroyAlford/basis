@@ -121,6 +121,21 @@ jobs:
             fi
             json=$(jq -c --arg lane "$lane" --argjson needed "$value" '. + {($lane): $needed}' <<<"$json")
           done
+          legacy_e2e=0
+          legacy_unit=0
+          if jq -e '(.suites.database.needed == true) or (.suites.lifecycle.needed == true) or (.suites.recovery.needed == true)' impact-decision.json >/dev/null; then
+            legacy_e2e=1
+            echo "::notice::Trusted base policy still requires a legacy database/lifecycle/recovery suite; running the canonical E2E lane."
+          fi
+          if jq -e '.suites.lifecycle.needed == true' impact-decision.json >/dev/null; then
+            legacy_unit=1
+          fi
+          if [ "$legacy_unit" = "1" ]; then
+            json=$(jq -c '.unit = true' <<<"$json")
+          fi
+          if [ "$legacy_e2e" = "1" ]; then
+            json=$(jq -c '.e2e = true' <<<"$json")
+          fi
           echo "lanes=$json" >> "$GITHUB_OUTPUT"
 
   toolchain:
@@ -139,26 +154,6 @@ jobs:
           set -euo pipefail
           test "$(bun --version)" = "1.4.6"
           test "$(bun --revision)" = "1.4.6-canary.1+b15f51302"
-
-  production-hmr:
-    name: Production HMR browser
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v5
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Warm the Playwright container image
-        run: |
-          image="mcr.microsoft.com/playwright:v$(bun -e 'console.log(require("./node_modules/playwright/package.json").version)')-noble"
-          docker pull "$image"
-      - name: Run production HMR browser tests
-        run: >-
-          bun test --timeout 90000
-          ./libraries/testing/application.production-hmr.e2e.ts
-          ./libraries/testing/application.production-hmr.isolated.e2e.ts
-          ./libraries/testing/application.workspace-hmr.e2e.ts
 
   unit:
     name: Unit and screenshots
@@ -281,7 +276,6 @@ jobs:
       - compliance
       - impact
       - toolchain
-      - production-hmr
       - unit
       - e2e
       - knip
@@ -300,7 +294,7 @@ jobs:
           fail() { echo "::error::$*" >&2; failed=1; }
           result() { jq -r --arg job "$1" '.[$job].result // "missing"' <<<"$NEEDS"; }
 
-          for job in compliance impact knip consumer-install toolchain production-hmr; do
+          for job in compliance impact knip consumer-install toolchain; do
             value=$(result "$job")
             if [[ "$value" != "success" ]]; then fail "$job ($value)"; fi
           done

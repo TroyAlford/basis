@@ -1,7 +1,7 @@
-import { withDatabase } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { Action, Graph, Security } from './Graph'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 

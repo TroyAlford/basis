@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noCommittedTestDatabaseWrite')
-  expect(messages[0]?.message).toContain('withDatabase')
+  expect(messages[0]?.message).toContain('e2e()')
 }
 
 describe('noCommittedTestDatabaseWrite', () => {
@@ -44,13 +44,6 @@ describe('noCommittedTestDatabaseWrite', () => {
       'const { withCommittedDatabase } = require(\'../testing/DatabaseFixture\')',
       'await withCommittedDatabase(\'test\', null, () => undefined)',
     ].join('\n'))
-  })
-
-  test('allows withDatabase', () => {
-    expect(lint([
-      'import { withDatabase } from \'basis/testing\'',
-      'await withDatabase(\'test\', null, database => database.query(\'Note\', { fields: [\'id\'] }))',
-    ].join('\n'))).toHaveLength(0)
   })
 
   test('allows the internal database fixture', () => {

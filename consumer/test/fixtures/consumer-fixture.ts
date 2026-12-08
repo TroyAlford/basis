@@ -1,7 +1,7 @@
 import { generateJSONSchemas, generateTypes, JsonSchemaEmitter, TypeScriptEmitter } from 'basis/codegen'
 import * as serverSurface from 'basis/server'
 import { Action, Graph, Security } from 'basis/server'
-import { tempDirectory, withDatabase } from 'basis/testing'
+import { tempDirectory } from 'basis/testing'
 import { checksum } from 'basis/utilities'
 import { generateErd } from 'basis/visualization'
 import { expect, test } from 'bun:test'
@@ -48,24 +48,4 @@ test('consumer codegen emitters resolve and write independent outputs', async ()
   } finally {
     await rm(directory, { force: true, recursive: true })
   }
-})
-
-test('consumer fixture uses provided entities', async () => {
-  const id = '00000000-0000-4000-8000-000000000001'
-  await withDatabase('consumer-fixture', null, async database => {
-    expect(await database.query('ConsumerNote', { fields: ['id', 'label'] }))
-      .toEqual([{ id, label: 'isolated' }])
-  }, {
-    graph,
-    setup: async database => {
-      await database.sql`
-        INSERT INTO "Entity" ("id", "name", "entity")
-        VALUES (${id}, 'Consumer', 'ConsumerNote')
-      `
-      await database.sql`
-        INSERT INTO "ConsumerNote" ("id", "label")
-        VALUES (${id}, 'isolated')
-      `
-    },
-  })
 })

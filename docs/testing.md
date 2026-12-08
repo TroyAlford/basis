@@ -119,43 +119,9 @@ expect(compiled.sql).toContain('WHERE')
 const rows = await database.sql.unsafe(compiled.sql, compiled.values)
 ```
 
-## Consumer database fixtures
+## Database-only internal proofs
 
-`withDatabase` is the consumer database-only fixture exported by `basis/testing`. It acquires the run-scoped PostgreSQL fixture and runs one test transaction that always rolls back. Application journeys use `e2e()` so database, server, and browser share one transaction. Use it for ordinary data tests, custom Graphs, actor-scoped RLS, owner-run setup, savepoints, and expected failures. The public options are `graph` and `setup`; committed writes, owner-proof selection, fresh schemas, and internal entity definitions are not part of the consumer type and cannot be selected through `withDatabase`. Owner setup runs inside the same rollback transaction. Borrowed operations serialize sibling savepoint scopes on the shared transaction; await all work started inside a transaction scope before that scope completes. The callback exposes the canonical database vocabulary plus an explicit `database.asOwner` scope: it elevates only inside that callback, rejects nested elevation, blocks ordinary access while elevated, restores the restricted role afterward, and expires the returned owner capability when the scope settles. An elevation request does not block ordinary work already queued ahead of it; blocking begins when the owner scope actually acquires the transaction and ends after role restoration and savepoint settlement.
-
-```ts
-import { Graph } from 'basis/server'
-import { withDatabase } from 'basis/testing'
-
-const graph = new Graph({
-  entities: [{
-    fields: [{ field: 'id', format: 'UUID' }, { field: 'label', type: 'String' }],
-    name: 'ConsumerNote',
-  }],
-})
-const noteId = '00000000-0000-4000-8000-000000000001'
-
-await withDatabase('consumer-note', null, async database => {
-  expect(await database.query('ConsumerNote', { fields: ['id', 'label'] }))
-    .toEqual([{ id: noteId, label: 'Example' }])
-}, {
-  graph,
-  setup: async database => {
-    await database.sql`
-      INSERT INTO "Entity" ("id", "name", "entity")
-      VALUES (${noteId}, 'ConsumerNote', 'ConsumerNote')
-    `
-    await database.sql`
-      INSERT INTO "ConsumerNote" ("id", "label")
-      VALUES (${noteId}, 'Example')
-    `
-  },
-})
-```
-
-A custom Graph is installed once per exact Graph identity in a cached disposable schema with its RLS policies and grants. The owner-run `setup` callback executes before the fixed Basis restricted role is selected, so it can seed canonical users, Workspaces, and membership rows without weakening the policies. The callback then runs as the selected actor. `database.tx` uses savepoints; expected failures roll back to the savepoint, and the outer test transaction always rolls back. Its signature is the production `Database['tx']` contract: the callback returns `T | Promise<T>` and `database.tx` resolves with the actual awaited `T`, including ordinary resolved arrays.
-
-Do not create a second database, schema, container, or committed-write path. Basis's own lifecycle and recovery proofs may use internal primitives, but those are not part of the consumer surface.
+Ordinary application and database E2E tests use `e2e()` and destructure `database` from the shared registered context. Basis's own schema, compiler, committed-transaction, and large-seed proofs may use internal fixtures over the canonical prepared service; those are not public consumer APIs. Do not export or document a second runtime database fixture.
 
 ## Database isolation
 
@@ -167,7 +133,7 @@ bun basis test e2e
 
 The image already contains the 500,000-row seeded dataset in its own data directory. It is pulled once per checksum and rebuilt only when the committed fixture inputs change. The ordinary fixture runs that image without a mounted data volume and removes the container at run teardown. The seeded proof runs in a transaction on the same database instance as every ordinary database test, sets the seeded schema transaction-locally for its queries, and never starts a second container.
 
-The first run installs the canonical shared schema once and caches one migrated schema per exact entity-definition set. It also installs the single authorization schema and its deterministic seed rows; authorization tests reserve one transaction, switch to the restricted app role, and roll back, so no test starts a second server or database. Runs are run-scoped by default: the fixture makes exactly one cleanup decision and removes the container and its anonymous volume at the end; no test volume exists. Ordinary tests run inside one reserved transaction, set the cached schema transaction-locally, use savepoints for expected failures, and roll everything back whether the test succeeds or fails. DDL, data, `db.sql`, and entity-rooted `db.query` share that transaction. Basis's internal committed-transaction proofs may use a disposable unique schema and drop it in cleanup; consumer tests use `withDatabase` and always roll back. Reserved connections used outside a transaction reset `search_path` before they return to the pool. `BASIS_TEST_FIXTURE_ROOT` overrides the fixture directory.
+The first run installs the canonical shared schema once and caches one migrated schema per exact entity-definition set. It also installs the single authorization schema and its deterministic seed rows; authorization tests reserve one transaction, switch to the restricted app role, and roll back, so no test starts a second server or database. Runs are run-scoped by default: the fixture makes exactly one cleanup decision and removes the container and its anonymous volume at the end; no test volume exists. Ordinary tests run inside one reserved transaction, set the cached schema transaction-locally, use savepoints for expected failures, and roll everything back whether the test succeeds or fails. DDL, data, `db.sql`, and entity-rooted `db.query` share that transaction. Basis's internal committed-transaction proofs may use a disposable unique schema and drop it in cleanup; ordinary E2E tests use `e2e()` and always roll back. Reserved connections used outside a transaction reset `search_path` before they return to the pool. `BASIS_TEST_FIXTURE_ROOT` overrides the fixture directory.
 
 ### Database execution inventory
 
@@ -196,21 +162,21 @@ The matcher normalizes only insignificant whitespace outside quoted text; quotin
 
 The final migration removes the old per-lane fixture and lifecycle files. Their meaningful assertions are retained at the canonical boundary:
 
-| Removed proof                              | Retained coverage / disposition                                                                                                                                                                                                         |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.github/ci/basis-workflows.test.ts`       | `.github/ci/contract.test.ts`, `required-gate.test.ts`, and `impact-policy.test.ts` verify the canonical unit/E2E/docs jobs, required gate, pinned toolchain, and impact matrix.                                                        |
-| `DatabaseFixture.e2e.ts`                   | `Mutation.e2e.ts`, `CollectionMutation.e2e.ts`, `Audit.e2e.ts`, `Authorization.e2e.ts`, and `CollectionBatchAuth.e2e.ts` retain actor isolation, borrowed savepoints, concurrent mutation rejection, nested rollback, and RLS coverage. |
-| `DatabaseFixture.lifecycle.e2e.ts`         | The canonical preload and `e2eEnvironment.e2e.ts` own one run-scoped environment and one teardown; `Database.e2e.ts` retains shared-fixture lifecycle behavior.                                                                         |
-| `DatabaseInstall.e2e.ts`                   | Canonical E2E startup/readiness and `ManagedPostgresService.test.ts` retain installation identity and connection behavior. Durable restart and source-credential mount are operator procedures, not ordinary E2E contracts.             |
-| `PostgresOperations.e2e.ts`                | Backup/restore is retained as a managed-service operator procedure; ordinary Graph, migration, and rollback behavior remains in the database E2E suite.                                                                                 |
-| `Readiness.e2e.ts`                         | `e2eEnvironment.e2e.ts` starts the prepared Server through `server.ready()` with the real artifact; `Server.test.ts` retains prepared-artifact and readiness rejection behavior.                                                        |
-| `Release.e2e.ts`, `ReleaseRecovery.e2e.ts` | Candidate/cutover/restart recovery is a destructive managed-service operator procedure. Ordinary migration replay and failure isolation remain covered by `Migration.e2e.ts` and the canonical E2E fixture.                             |
-| `application.e2e.ts`                       | `application.native-basic.e2e.ts` and `application.native-production.e2e.ts` retain served application, shared server, seeded navigation, and capture behavior.                                                                         |
-| `application.hmr.e2e.ts`                   | `application.production-hmr.e2e.ts`, `application.production-hmr.isolated.e2e.ts`, and `application.workspace-hmr.e2e.ts` retain native HMR and isolated workspace behavior.                                                            |
-| `application.lifecycle.test.ts`            | The native application fixtures retain boot-once, shared identity, environment separation, and lifecycle teardown behavior.                                                                                                             |
-| `runtime.lifecycle.e2e.ts`                 | The screenshot/browser runtime tests retain one container, one browser connection, shared captures, and run-scoped teardown.                                                                                                            |
+| Removed proof                              | Retained coverage / disposition                                                                                                                                                                                                                                                     |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.github/ci/basis-workflows.test.ts`       | `.github/ci/contract.test.ts`, `required-gate.test.ts`, and `impact-policy.test.ts` verify the canonical unit/E2E/docs jobs, required gate, pinned toolchain, and impact matrix.                                                                                                    |
+| `DatabaseFixture.e2e.ts`                   | `Mutation.e2e.ts`, `CollectionMutation.e2e.ts`, `Audit.e2e.ts`, `Authorization.e2e.ts`, and `CollectionBatchAuth.e2e.ts` retain actor isolation, borrowed savepoints, concurrent mutation rejection, nested rollback, and RLS coverage.                                             |
+| `DatabaseFixture.lifecycle.e2e.ts`         | The canonical preload and `e2eEnvironment.e2e.ts` own one run-scoped environment and one teardown; `Database.e2e.ts` retains shared-fixture lifecycle behavior.                                                                                                                     |
+| `DatabaseInstall.e2e.ts`                   | `ManagedPostgresService.test.ts` retains installation identity, container/volume naming, and URL decisions; canonical E2E startup covers fresh managed-service installation. Docker/PostgreSQL restart mechanics are platform behavior, not a Basis test contract.                  |
+| `PostgresOperations.e2e.ts`                | `PostgresOperations.test.ts` retains Basis-owned backup provenance, verification-field, and archive-checksum decisions. Destructive archive movement is platform behavior; Graph/migration/rollback behavior remains in the database E2E suite.                                     |
+| `Readiness.e2e.ts`                         | `e2eEnvironment.e2e.ts` starts the prepared Server through `server.ready()` with the real migration chain; `Server.test.ts` retains prepared-artifact/Graph mismatch rejection.                                                                                                     |
+| `Release.e2e.ts`, `ReleaseRecovery.e2e.ts` | `Release.test.ts` retains Basis-owned failure classification, retryability, and deterministic/transient cause decisions. Migration replay and failure isolation remain covered by `Migration.e2e.ts` and the canonical E2E fixture; Docker cutover mechanics are platform behavior. |
+| `application.e2e.ts`                       | `application.native-basic.e2e.ts` and `application.native-production.e2e.ts` retain served application, shared server, seeded navigation, and capture behavior.                                                                                                                     |
+| `application.hmr.e2e.ts`                   | `application.production-hmr.e2e.ts`, `application.production-hmr.isolated.e2e.ts`, and `application.workspace-hmr.e2e.ts` retain native HMR and isolated workspace behavior.                                                                                                        |
+| `application.lifecycle.test.ts`            | The native application fixtures retain boot-once, shared identity, environment separation, and lifecycle teardown behavior.                                                                                                                                                         |
+| `runtime.lifecycle.e2e.ts`                 | The screenshot/browser runtime tests retain one container, one browser connection, shared captures, and run-scoped teardown.                                                                                                                                                        |
 
-Do not resurrect obsolete command wrappers, alternate fixture registries, or per-lane application roots to reproduce removed implementation detail. Destructive managed-service recovery remains an explicit operator procedure when needed.
+Do not resurrect obsolete command wrappers, alternate fixture registries, or per-lane application roots to reproduce removed implementation detail. Third-party Docker/PostgreSQL mechanics are not Basis test contracts.
 
 ## Docker and determinism
 

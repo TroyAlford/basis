@@ -163,7 +163,7 @@ export const noCustomTestServer: Rule.RuleModule = {
     messages: {
       noCustomTestDatabase: [
         'Tests must not provision a managed database.',
-        ' Use `withDatabase` from `basis/testing` instead.',
+        ' Use `e2e()` from `basis/testing` instead.',
       ].join(''),
       noCustomTestServer: [
         'Tests must not start or own an application server.',

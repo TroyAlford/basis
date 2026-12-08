@@ -1,7 +1,5 @@
 import {} from 'bun:test'
-import { join } from 'node:path'
-import { matchScreenshot, test } from '../../testing'
-import { withServer } from '../../testing/server'
+import { e2e, matchScreenshot } from '../../testing'
 
 /**
  * Visual regression for the components whose meaningful state only exists after
@@ -20,16 +18,9 @@ const STAGES: [string, string][] = [
   ['tooltip', 'Tooltip'],
 ]
 
-test('captures mounted components', async () => {
-  const app = await withServer({
-    cwd: join(import.meta.dir, '..', '..', '..'),
-    development: true,
-    entry: './testing/components/serve.ts',
-    timeoutMs: 120_000,
-  })
-
+e2e('captures mounted components', async ({ browser }) => {
   for (const [path, name] of STAGES) {
-    await app.visit(`/${path}`, { allow: ['esm.sh'] }, async page => {
+    await browser.visit(`/${path}`, { allow: ['esm.sh'] }, async page => {
       await page.waitForSelector('#stage')
       if (path === 'await') {
         await page.waitForFunction(() => document.querySelector('#stage')?.textContent?.includes('Loaded'))

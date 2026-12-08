@@ -143,12 +143,12 @@ describe('createComplianceConfig', () => {
     expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noCommittedTestDatabaseWrite'])
   })
 
-  test('allows withDatabase', () => {
+  test('allows e2e database work', () => {
     const code = [
-      'import { withDatabase } from \'basis/testing\'',
-      'await withDatabase(\'test\', null, database => database.query(\'Note\', { fields: [\'id\'] }))',
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'test\', async ({ database }) => database.query(\'Note\', { fields: [\'id\'] }))',
     ].join('\n')
-    expect(messagesFor(code, 'src/example.test.ts')).toEqual([])
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
   })
 
   test('rejects sleeping tests', () => {

@@ -1,16 +1,9 @@
 import { Mermaid } from 'basis/docs/mermaid'
 import { AnchorPoint, Await, Pin, Theme, Tooltip, TypedTable } from 'basis/react'
 import * as React from 'react'
-import { createRoot } from 'react-dom/client'
 import { OverlayStage } from './OverlayStage'
 
-/*
- * A tiny live stage for components whose meaningful state only exists after
- * mount — the resolved `Await`, the rendered `Mermaid` diagram, the placed
- * `Tooltip`, and a scrollable table. The visual regression suite renders
- * everything else statically; the few that need a browser render here, one per
- * path.
- */
+/** One row rendered by the live table stage. */
 interface TableRow {
   actions: string,
   id: number,
@@ -80,15 +73,20 @@ const STAGES: Record<string, React.ReactNode> = {
   ),
 }
 
-const path = window.location.pathname.replace(/^\/+/, '') || 'await'
-const stage = STAGES[path] ?? <span>Unknown component: {path}</span>
-const container = document.getElementById('root')
+/** The component-stage paths the shared E2E application serves. */
+export const STAGE_PATHS = new Set(Object.keys(STAGES))
 
-if (container) {
-  createRoot(container).render(
-    <>
-      <Theme />
-      <div id="stage" style={{ background: '#fff', display: 'inline-block', padding: 24 }}>{stage}</div>
-    </>,
-  )
-}
+/**
+ * Render one mounted component stage.
+ * @param props - Stage path.
+ * @param props.path - One entry from {@link STAGE_PATHS}.
+ * @returns The live component stage.
+ */
+export const StageContent = ({ path }: { readonly path: string }): React.ReactNode => (
+  <>
+    <Theme />
+    <div id="stage" style={{ background: '#fff', display: 'inline-block', padding: 24 }}>
+      {STAGES[path] ?? <span>Unknown component: {path}</span>}
+    </div>
+  </>
+)

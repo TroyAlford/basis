@@ -23,12 +23,13 @@ export const server = new Server()
   .database()
   .identity({ get: request => request.headers.get('x-actor') } as unknown as Identity)
 
-server.context(async () => {
+server.context(async ({ request }) => {
   const probes = await server.db.query<{ code: string }>('MigrationProbe', {
     fields: ['code'],
     orderBy: 'code',
   })
-  return { context: { probes: probes.map(probe => probe.code) } }
+  const path = new URL(request.url).pathname.replace(/^\/+/, '')
+  return { context: { path, probes: probes.map(probe => probe.code) } }
 })
 
 server.api([HttpVerb.Get, HttpVerb.Post], 'e2e/probes', async (_params, { db, request }) => {
