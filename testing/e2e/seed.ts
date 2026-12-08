@@ -195,14 +195,6 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
     INSERT INTO "GuardedMembership" ("workspace.id", "user.id")
     VALUES (${row.guardedWorkspace}, ${row.alice})
   `
-  await sql`
-    INSERT INTO "Entity" ("id", "name", "entity")
-    VALUES ('00000000-0000-4000-8000-0000000009a1', 'Migration probe', 'MigrationProbe')
-  `
-  await sql`
-    INSERT INTO "MigrationProbe" ("id", "code")
-    VALUES ('00000000-0000-4000-8000-0000000009a1', 'chain-applied')
-  `
 }
 
 const environment = preparedE2E()
