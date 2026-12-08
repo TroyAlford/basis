@@ -2,9 +2,8 @@ export { startServer, withServer } from './server'
 export type {
   ServerHandle,
   StartServerOptions,
-  VisitCallback,
-  VisitOptions,
 } from './server'
+export type { Visit, VisitCallback, VisitOptions } from './visit'
 export type { StubResponse } from './network'
 export { registerRunCleanup } from './lifecycle'
 export type { RunCleanup } from './lifecycle'
@@ -18,6 +17,9 @@ export type { ScreenshotSubject } from './matchScreenshot'
 export { toMatchIndented } from './matchers/toMatchIndented'
 export { comparePng } from './snapshots'
 export type { ScreenshotComparison, ScreenshotOptions } from './snapshots'
+
+export { e2e } from './e2e'
+export type { E2EBody, E2EContext, E2EDatabase, E2EOptions, E2ERegistration } from './e2e'
 
 export { withDatabase } from './withDatabase'
 export type { WithDatabaseContext, WithDatabaseOptions } from './withDatabase'

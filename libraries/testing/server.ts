@@ -2,12 +2,9 @@ import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { get } from 'node:http'
 import { join, resolve as resolvePath } from 'node:path'
-import type { Page } from 'playwright'
 import { databaseInstall } from '../server/testing/DatabaseFixture'
-import type { Viewport } from './browser'
-import { withPage } from './browser'
-import type { NetworkOptions } from './network'
-import { installNetwork } from './network'
+import type { Visit } from './visit'
+import { createVisit } from './visit'
 
 /** Options for {@link startServer}. */
 export interface StartServerOptions {
@@ -33,17 +30,6 @@ export interface StartServerOptions {
   timeoutMs?: number,
 }
 
-/** Options for {@link ServerHandle.visit}. */
-export interface VisitOptions extends NetworkOptions {
-  /** Runs before navigation, for page setup such as `page.addInitScript(...)`. */
-  init?: (page: Page) => unknown,
-  /** Viewport override. */
-  viewport?: Viewport,
-}
-
-/** A visit callback receiving the navigated page. */
-export type VisitCallback<T> = (page: Page) => Promise<T> | T
-
 /** A running application under test. */
 export interface ServerHandle {
   /** Stop the application and return its child exit code; idempotent. */
@@ -56,10 +42,7 @@ export interface ServerHandle {
    * Non-loopback requests are blocked unless allowed or stubbed, so a snapshot
    * cannot silently depend on a CDN. `options.init` runs before navigation.
    */
-  visit: {
-    <T>(path: string, fn: VisitCallback<T>): Promise<T>,
-    <T>(path: string, options: VisitOptions, fn: VisitCallback<T>): Promise<T>,
-  },
+  visit: Visit,
 }
 
 /** A reserved loopback port that must be released when its server stops. */
@@ -295,29 +278,6 @@ export async function startServer(
   }
 
   return { stop, url, visit: createVisit(url) }
-}
-
-/**
- * Build the deterministic page visitor for one running application.
- * @param url - Base application URL.
- * @returns The visit function.
- */
-function createVisit(url: string): ServerHandle['visit'] {
-  return async <T>(
-    path: string,
-    optionsOrFn: VisitOptions | VisitCallback<T>,
-    maybeFn?: VisitCallback<T>,
-  ): Promise<T> => {
-    const visitOptions: VisitOptions = typeof optionsOrFn === 'function' ? {} : optionsOrFn
-    const callback = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as VisitCallback<T>
-
-    return await withPage(async page => {
-      await installNetwork(page, visitOptions)
-      if (visitOptions.init) await visitOptions.init(page)
-      await page.goto(`${url}${path}`, { waitUntil: 'load' })
-      return await callback(page)
-    }, { viewport: visitOptions.viewport })
-  }
 }
 
 /** The normalized identity of one server fixture. */

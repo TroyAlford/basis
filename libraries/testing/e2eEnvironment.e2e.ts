@@ -1,19 +1,23 @@
-import { expect, test } from 'bun:test'
+import { expect } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { PostgresDatabase } from '../server/source/Database'
-import { withBrowser } from './browser'
+import { e2e } from './e2e'
 import { preparedE2E } from './e2eEnvironment'
 
-test('prepares the shared in-process application', async () => {
-  const { artifact, database, server, service, url } = preparedE2E()
+const rollbackCode = `rollback-${randomUUID()}`
+const actor = randomUUID()
 
-  expect(server.port).toBeGreaterThan(0)
-  expect((await withBrowser()).isConnected()).toBe(true)
-  const response = await fetch(url)
+e2e('prepares the shared in-process application', async ({ artifact, database, request, visit }) => {
+  const response = await request('/')
   expect(response.status).toBe(200)
   expect(await response.text()).toContain('Application')
+  await visit('/', async page => {
+    expect(await page.textContent('body')).toContain('Application')
+  })
   expect(await database.query<{ code: string }>('MigrationProbe', { fields: ['code'] }))
     .toEqual([{ code: 'chain-applied' }])
 
+  const { service } = preparedE2E()
   const appRole = artifact.appRole ?? 'basis_app'
   const ownerUrl = await service.ownerUrl()
   const port = await service.publishedPort()
@@ -24,10 +28,8 @@ test('prepares the shared in-process application', async () => {
     let failure: Error | null = null
     let observed: string | undefined
     try {
-      await database.connect()
-      observed = (await database.sql<{ search_path: string }[]>`
-        SHOW search_path
-      `)[0]?.search_path
+      await connection.connect()
+      observed = (await connection.sql<{ search_path: string }[]>`SHOW search_path`)[0]?.search_path
     } catch (error) {
       failure = error instanceof Error ? error : new Error(String(error))
     }
@@ -77,4 +79,26 @@ test('prepares the shared in-process application', async () => {
   if (restoreFailure !== null) throw restoreFailure
   expect(publicPath).toBe('public, basis, pg_temp')
   expect(customPath).toBe(`${artifact.schema}, public, basis, pg_temp`)
+})
+
+e2e('binds the configured actor to the test transaction', async ({ database }) => {
+  const [row] = await database.sql<{ actor: string | null }[]>`
+    SELECT current_setting('actor.id', TRUE) AS actor
+  `
+  expect(row?.actor).toBe(actor)
+}, { actor })
+
+e2e.serial('makes writes visible inside the test transaction', async ({ database }) => {
+  await database.create('MigrationProbe', { code: rollbackCode, name: rollbackCode })
+  expect(await database.query<{ code: string }>('MigrationProbe', {
+    fields: ['code'],
+    where: { code: rollbackCode },
+  })).toEqual([{ code: rollbackCode }])
+})
+
+e2e.serial('rolls back test transaction writes', async ({ database }) => {
+  expect(await database.query<{ code: string }>('MigrationProbe', {
+    fields: ['code'],
+    where: { code: rollbackCode },
+  })).toEqual([])
 })

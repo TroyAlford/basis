@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import * as testing from './index'
 
-describe('basis/testing public database surface', () => {
+describe('basis/testing public surface', () => {
+  test('exports the transactional e2e registration', () => {
+    expect(typeof testing.e2e).toBe('function')
+    expect(typeof testing.e2e.serial).toBe('function')
+  })
+
   test('exports one consumer database fixture', () => {
     expect(typeof testing.withDatabase).toBe('function')
     for (const name of [

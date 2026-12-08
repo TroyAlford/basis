@@ -54,6 +54,7 @@ const RULE_ALLOWANCES = {
   ],
   '@basis/no-direct-application-navigation': [
     'libraries/testing/server.ts',
+    'libraries/testing/visit.ts',
   ],
   '@basis/no-direct-process-spawn': [
     'consumer/test/react-runtime.ts',

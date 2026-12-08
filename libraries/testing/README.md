@@ -116,28 +116,29 @@ Import `test`, `it`, and `describe` from `basis/testing` for screenshot-producin
 
 ## Application tests
 
-Boot the real server **once for the run** and drive it in Chromium:
+Application journeys use the transactional `e2e()` registration. Basis prepares the shared in-process server, managed PostgreSQL service, and browser; each callback runs on the restricted application role inside one transaction that always rolls back:
 
 ```tsx
 // Deck.e2e.ts
-import { matchScreenshot, test, withServer } from 'basis/testing'
+import { e2e, matchScreenshot } from 'basis/testing'
 
-test('renders the application', async () => {
-  const app = await withServer({ entry: './src/serve.ts' })
-
-  await app.visit('/deck', async page => {
+e2e('renders the application', async ({ database, request, visit }) => {
+  await request('/api/deck')
+  await visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
   })
+  // Direct database work runs in this test's rollback transaction.
+  await database.query('Note', { fields: ['id'] })
 })
 ```
 
-Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun basis test e2e`, not the default test command. Docs captures and mounted-component journeys run in the same browser lane. `withServer({ entry })` starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run (concurrent callers await the same boot instead of racing). The preload stops it at run teardown. `startServer` remains the dedicated per-call primitive.
+`e2e(label, callback, options?)` supports `actor` to bind the test transaction to a verified actor. `request(path, init?)` requests the shared application over HTTP, and `visit(path, options?, fn)` opens a fresh browser context with the deterministic network policy. The browser and HTTP requests see committed application state; only the callback's `database` is transaction-scoped, and every write through it rolls back. The registration only accepts `.e2e` files and the E2E lane.
 
-`startServer({ entry })` is the low-level primitive behind it, with the same shape but a dedicated per-call lifecycle (`stop()` is idempotent). Use it only when a test needs a clean server of its own.
+The legacy child-process `withServer({ entry })` fixture remains during the migration. It starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run. New journeys should use `e2e()`.
 
 ### Eager startup
 
-`withServer` is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
+The legacy `withServer` fixture is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
 
 ```toml
 # bunfig.toml
@@ -156,7 +157,7 @@ Bun evaluates each preload once before the suite, so the awaited call boots the 
 
 ### Isolation
 
-The browser side stays deterministic: `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. **Server-side state is shared across the run**, so a test that needs a clean server must boot its own with `startServer`.
+The browser side stays deterministic: the E2E context's `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. Server state is shared across the run. Use the test's transaction-scoped `database` for direct state changes; those writes roll back when the test ends.
 
 ### Run-scoped cleanup
 

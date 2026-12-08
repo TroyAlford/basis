@@ -16,7 +16,7 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual-regression contracts via `matchScreenshot`; no application mount             | No                  | `bun basis test screenshots` |
 | `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `bun basis test e2e`         |
 
-The end-to-end suffix is partitioned into a database suite and a browser suite during the current redesign. The canonical CLI selects files and prepares their environment; Bun executes the tests. `bun basis test` without a subcommand runs all three lanes sequentially.
+The `.e2e` suffix currently contains both the legacy database suite and the transactional application journeys during the migration. The canonical CLI selects files and prepares their environment; Bun executes the tests. `bun basis test` without a subcommand runs all three lanes sequentially.
 
 ```sh
 bun basis test
@@ -35,7 +35,7 @@ A test-lane run is fast and deterministic because the expensive part — the bro
 
 - one run-scoped Docker container serves Chromium for the run and is removed at teardown;
 - exactly **one browser connection** serves every capture;
-- component/JSX snapshots and `app.visit` snapshots share that one browser;
+- component/JSX snapshots and `e2e()` visits share that one browser;
 - the screenshot and E2E preload starts the runtime before test callbacks, never per file, test, assertion, visit, or component;
 - the testing preload closes the browser and contexts once when the run ends and removes the container.
 
@@ -86,24 +86,24 @@ Basis owns the deterministic capture mechanics: loading the document, waiting fo
 
 ## Application captures
 
-`withServer({ entry })` starts one development server per server identity on a free loopback port, waits for readiness, and shares it across the run. The preload stops it at teardown. `app.visit(path, options?, fn)` opens a fresh browser context on the shared browser, applies the deterministic network policy, navigates, and runs the callback. Contexts are cheap: they keep server and browser state from leaking between visits without paying for a new browser.
-
-`startServer` is the low-level primitive behind `withServer`. Its `stop()` returns the child exit code, so a framework lifecycle test can assert a clean shutdown. `readyStatus` can accept an expected error-state response, such as a fixture's deliberate 503 health result, without bypassing the server fixture.
+Application journeys use the transactional `e2e()` registration. Basis prepares the shared in-process server, managed PostgreSQL service, and browser; each callback runs on the restricted application role inside one transaction that always rolls back:
 
 ```tsx
 // Deck.e2e.ts
-import { matchScreenshot, test, withServer } from 'basis/testing'
+import { e2e, matchScreenshot } from 'basis/testing'
 
-test('renders the application', async () => {
-  const app = await withServer({ entry: './src/serve.ts' })
-
-  await app.visit('/deck', async page => {
+e2e('renders the application', async ({ database, request, visit }) => {
+  await request('/api/deck')
+  await visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
   })
+  await database.query('Note', { fields: ['id'] })
 })
 ```
 
-Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun basis test e2e`. Docs highlighting is locally pinned through `shiki` and Mermaid uses the local SSR-capable renderer, so visual journeys do not fetch a CDN. Component appearance belongs in `*.screenshot.tsx` and runs in the screenshot lane; neither lane is part of the default `bun test` discovery.
+`e2e(label, callback, options?)` accepts an `actor` option that binds the test transaction to a verified actor. `request(path, init?)` requests the shared application over HTTP, and `visit(path, options?, fn)` opens a fresh browser context with the deterministic network policy. Browser and HTTP requests see committed application state; only the callback's `database` is transaction-scoped, and every write through it rolls back. Registration rejects files outside the `.e2e` suffix or E2E lane.
+
+The legacy child-process `withServer({ entry })` fixture remains during the migration, including its low-level `startServer` primitive. New journeys use `e2e()` rather than starting or stopping their own application.
 
 ## Run-scoped cleanup
 
@@ -189,11 +189,11 @@ The first run installs the canonical shared schema once and caches one migrated 
 | -------------------- | ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- | ---------------------------------------------------- |
 | Unit and screenshots | No PostgreSQL                                     | In-process; Playwright container for screenshots                     | No                                             | Bun `--parallel` file workers | `bun basis test unit` / `bun basis test screenshots` |
 | Database             | One seeded PostgreSQL container per runner/suite  | Reserved connection + transaction; unique schemas for committed work | No                                             | `--concurrent`, max 8         | `test:database`                                      |
-| E2E                  | No PostgreSQL                                     | One application server identity; Playwright container                | No                                             | Independent journeys          | `bun basis test e2e`                                 |
+| E2E                  | One managed PostgreSQL service per runner/suite   | Shared application; one app-role transaction per test; Playwright    | No                                             | Independent journeys          | `bun basis test e2e`                                 |
 | Lifecycle            | Child fixtures own short-lived installation roots | Startup, teardown and interrupted cutover recovery                   | Yes, isolated per proof                        | Files and tests overlap       | `test:lifecycle`                                     |
 | Recovery (manual)    | Each case owns its temporary installation/service | Real owner/app roles and public schema                               | Yes: restart, replace, backup/restore, cutover | Sequential destructive proofs | `test:recovery`                                      |
 
-Every additional ordinary service is a regression. The fixture starts the seeded container once and every ordinary database file shares it.
+Within the legacy database lane, every additional ordinary service is a regression. The fixture starts the seeded container once and every ordinary database file shares it. The E2E lane owns its separate run-scoped managed service.
 
 The destructive recovery proofs remain real, but they are an explicitly measured manual lane because replacing and restoring containers cannot share the ordinary database instance. Do not move ordinary SQL coverage there.
 

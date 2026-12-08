@@ -19,9 +19,8 @@ export const AGENT_GUIDANCE = [
     'testing capabilities. Do not introduce competing implementations of a Basis capability.',
   '- Ordinary tests use `.test` files.',
   '- Standalone component screenshots use `.screenshot` files.',
-  '- Application and database tests use `.e2e` files. Once the current E2E redesign is complete, use the canonical ' +
-    '`e2e()` registration API. Until that API is available in the installed Basis version, follow the installed ' +
-    'Basis testing guidance for the current E2E lane.',
+  '- Application journeys use `.e2e` files and the canonical `e2e()` registration from `basis/testing`. ' +
+    'Basis prepares the shared application, database, and browser; each test runs in one rollback transaction.',
   '- Do not manage application, database, or browser test infrastructure yourself. ' +
     'Basis prepares and tears down the environment.',
   '- Use `bun basis test`, `bun basis test unit`, `bun basis test screenshots`, and ' +

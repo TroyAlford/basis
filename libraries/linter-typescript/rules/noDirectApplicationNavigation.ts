@@ -157,7 +157,7 @@ export const noDirectApplicationNavigation: Rule.RuleModule = {
     messages: {
       noDirectApplicationNavigation: [
         'Direct application navigation through `{{method}}()` is not allowed.',
-        ' Use `withServer` from `basis/testing` and navigate with `app.visit(path, fn)` instead.',
+        ' Use the canonical `e2e()` context\'s `visit(path, fn)` or `app.visit(path, fn)` from `withServer`.',
       ].join(''),
     },
     schema: [],
