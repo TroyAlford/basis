@@ -2,21 +2,29 @@ import { expect } from 'bun:test'
 import { e2e } from '../../testing'
 import { fixtureRows } from '../testing/DatabaseFixture'
 
-interface TaskRow {
+interface BatchItem {
   readonly id: string,
-  readonly title: string,
+  readonly label?: string,
 }
 
-e2e('keeps member rows visible to the owning actor', async ({ database }) => {
-  expect(await database.query<TaskRow>('Task', {
-    fields: ['id', 'title'],
+interface BatchCollection {
+  readonly items: readonly BatchItem[],
+}
+
+e2e('keeps owner and denied child rows isolated', async ({ database }) => {
+  const rows = await database.query<{ id: string, members: BatchCollection }>('OwnedBatchGroup', {
+    fields: ['id', 'members{$limit:null}', 'members.label'],
     orderBy: 'id',
-  })).toEqual([{ id: fixtureRows.openTask, title: 'open' }])
+  })
+  expect(rows.map(row => row.id)).toEqual([fixtureRows.ownedGroupA])
+  expect(rows[0]?.members.items.map(item => item.label)).toEqual(['Owned member A'])
 }, { actor: fixtureRows.alice })
 
-e2e('hides member rows from a non-member actor', async ({ database }) => {
-  expect(await database.query<TaskRow>('Task', {
-    fields: ['id', 'title'],
+e2e('keeps editor and denied cross-owner rows isolated', async ({ database }) => {
+  const rows = await database.query<{ id: string, members: BatchCollection }>('OwnedBatchGroup', {
+    fields: ['id', 'members{$limit:null}', 'members.label'],
     orderBy: 'id',
-  })).toEqual([])
+  })
+  expect(rows.map(row => row.id)).toEqual([fixtureRows.ownedGroupB])
+  expect(rows[0]?.members.items.map(item => item.label)).toEqual(['Owned member B'])
 }, { actor: fixtureRows.bob })

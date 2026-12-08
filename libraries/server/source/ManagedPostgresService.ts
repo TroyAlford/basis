@@ -75,6 +75,79 @@ export interface CutoverJournal {
   readonly version: 1,
 }
 
+/** The service operations needed to reconcile one interrupted cutover journal. */
+export interface CutoverRecoveryService {
+  clearCutover(): Promise<void>,
+  readonly containerName: string,
+  containerState(): Promise<ManagedContainerState>,
+  copyVolume(source: string, target: string, image: string): Promise<void>,
+  createContainer(name: string, volume: string, image: string, secret: string): Promise<void>,
+  createVolume(name?: string): Promise<void>,
+  removeContainer(name?: string): Promise<void>,
+  removeVolume(name?: string): Promise<void>,
+  secret(create: boolean): Promise<{ readonly file: string, readonly password: string }>,
+  volumeExists(name?: string): Promise<boolean>,
+  readonly volumeName: string,
+  waitReady(name?: string): Promise<void>,
+}
+
+/**
+ * Reconcile one interrupted cutover journal through the managed service.
+ * @param journal - Persisted cutover journal, or null when none exists.
+ * @param service - Service operations used for discovery and recovery.
+ * @throws {Error} When a committed source or recovery volume is missing.
+ */
+export async function reconcileCutoverJournal(
+  journal: CutoverJournal | null,
+  service: CutoverRecoveryService,
+): Promise<void> {
+  if (!journal) return
+  if (journal.phase === 'committed') {
+    if (!await service.volumeExists()) {
+      throw new Error(
+        'Database cutover was committed but the stable volume is missing; refusing to provision an empty replacement',
+      )
+    }
+    await service.clearCutover()
+    return
+  }
+  const hasSource = await service.volumeExists()
+  if (journal.phase === 'prepared' && hasSource) {
+    const state = await service.containerState()
+    if (state === 'missing') {
+      const secret = await service.secret(false)
+      await service.createContainer(
+        service.containerName,
+        service.volumeName,
+        journal.sourceImage,
+        secret.file,
+      )
+      await service.waitReady()
+    }
+    await service.clearCutover()
+    return
+  }
+  if (!await service.volumeExists(journal.recoveryVolume)) {
+    throw new Error(
+      `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
+      'refusing to provision an empty replacement',
+    )
+  }
+  await service.removeContainer()
+  await service.removeVolume()
+  await service.createVolume()
+  await service.copyVolume(journal.recoveryVolume, service.volumeName, journal.sourceImage)
+  const secret = await service.secret(false)
+  await service.createContainer(
+    service.containerName,
+    service.volumeName,
+    journal.sourceImage,
+    secret.file,
+  )
+  await service.waitReady()
+  await service.clearCutover()
+}
+
 /**
  * The concrete lifecycle and credential owner for one managed installation.
  *
@@ -295,52 +368,7 @@ export class ManagedPostgresService {
    * @throws {Error} When the recovery volume or journal is missing or malformed.
    */
   async #reconcileCutover(): Promise<void> {
-    const journal = await this.#readCutover()
-    if (!journal) return
-    if (journal.phase === 'committed') {
-      if (!await this.volumeExists()) {
-        throw new Error(
-          'Database cutover was committed but the stable volume is missing; refusing to provision an empty replacement',
-        )
-      }
-      await this.clearCutover()
-      return
-    }
-    const hasSource = await this.volumeExists()
-    if (journal.phase === 'prepared' && hasSource) {
-      const state = await this.containerState()
-      if (state === 'missing') {
-        const secret = await this.secret(false)
-        await this.createContainer(
-          this.containerName,
-          this.volumeName,
-          journal.sourceImage,
-          secret.file,
-        )
-        await this.waitReady()
-      }
-      await this.clearCutover()
-      return
-    }
-    if (!await this.volumeExists(journal.recoveryVolume)) {
-      throw new Error(
-        `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
-        'refusing to provision an empty replacement',
-      )
-    }
-    await this.removeContainer()
-    await this.removeVolume()
-    await this.createVolume()
-    await this.copyVolume(journal.recoveryVolume, this.volumeName, journal.sourceImage)
-    const secret = await this.secret(false)
-    await this.createContainer(
-      this.containerName,
-      this.volumeName,
-      journal.sourceImage,
-      secret.file,
-    )
-    await this.waitReady()
-    await this.clearCutover()
+    await reconcileCutoverJournal(await this.#readCutover(), this)
   }
 
   /**

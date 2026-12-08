@@ -112,6 +112,58 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
       (${row.guardedWorkspace}, 'Guarded workspace', 'GuardedWorkspace')
   `
   await sql`
+    INSERT INTO "Entity" ("id", "name", "entity")
+    VALUES
+      (${row.batchGroup}, 'Batch group', 'BatchGroup'),
+      (${row.batchMemberA}, 'Member A', 'BatchMember'),
+      (${row.batchMemberB}, 'Member B', 'BatchMember'),
+      (${row.batchBadgeA}, 'Badge A', 'BatchBadge'),
+      (${row.batchBadgeB}, 'Badge B', 'BatchBadge'),
+      (${row.ownedGroupA}, 'Owned group A', 'OwnedBatchGroup'),
+      (${row.ownedGroupB}, 'Owned group B', 'OwnedBatchGroup'),
+      (${row.ownedMemberA}, 'Owned member A', 'OwnedBatchMember'),
+      (${row.ownedMemberB}, 'Owned member B', 'OwnedBatchMember')
+  `
+  await sql`
+    INSERT INTO "BatchGroup" ("id", "label")
+    VALUES (${row.batchGroup}, 'Batch group')
+  `
+  await sql`
+    INSERT INTO "BatchMember" ("id", "label")
+    VALUES (${row.batchMemberA}, 'Member A'), (${row.batchMemberB}, 'Member B')
+  `
+  await sql`
+    INSERT INTO "BatchBadge" ("id", "label")
+    VALUES (${row.batchBadgeA}, 'Badge A'), (${row.batchBadgeB}, 'Badge B')
+  `
+  await sql`
+    INSERT INTO "OwnedBatchGroup" ("id", "label", "owner.id")
+    VALUES
+      (${row.ownedGroupA}, 'Owned group A', ${row.alice}),
+      (${row.ownedGroupB}, 'Owned group B', ${row.bob})
+  `
+  await sql`
+    INSERT INTO "OwnedBatchMember" ("id", "label", "owner.id")
+    VALUES
+      (${row.ownedMemberA}, 'Owned member A', ${row.alice}),
+      (${row.ownedMemberB}, 'Owned member B', ${row.bob})
+  `
+  await sql`
+    INSERT INTO "BatchGroupMember" ("group.id", "member.id", "quantity")
+    VALUES (${row.batchGroup}, ${row.batchMemberA}, 1), (${row.batchGroup}, ${row.batchMemberB}, 2)
+  `
+  await sql`
+    INSERT INTO "BatchMemberBadge" ("member.id", "badge.id")
+    VALUES (${row.batchMemberA}, ${row.batchBadgeA}), (${row.batchMemberB}, ${row.batchBadgeB})
+  `
+  await sql`
+    INSERT INTO "OwnedBatchMembership" ("group.id", "member.id", "quantity")
+    VALUES
+      (${row.ownedGroupA}, ${row.ownedMemberA}, 1),
+      (${row.ownedGroupA}, ${row.ownedMemberB}, 2),
+      (${row.ownedGroupB}, ${row.ownedMemberB}, 3)
+  `
+  await sql`
     INSERT INTO "Owner" ("id", "label")
     VALUES (${row.ownerA}, 'A'), (${row.ownerB}, 'B')
   `
@@ -142,6 +194,14 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
   await sql`
     INSERT INTO "GuardedMembership" ("workspace.id", "user.id")
     VALUES (${row.guardedWorkspace}, ${row.alice})
+  `
+  await sql`
+    INSERT INTO "Entity" ("id", "name", "entity")
+    VALUES ('00000000-0000-4000-8000-0000000009a1', 'Migration probe', 'MigrationProbe')
+  `
+  await sql`
+    INSERT INTO "MigrationProbe" ("id", "code")
+    VALUES ('00000000-0000-4000-8000-0000000009a1', 'chain-applied')
   `
 }
 

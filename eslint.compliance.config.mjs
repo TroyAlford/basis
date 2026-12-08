@@ -45,7 +45,6 @@ const RULE_ALLOWANCES = {
     'libraries/server/source/Authorization.e2e.ts',
     'libraries/server/source/RequestContext.e2e.ts',
     'libraries/testing/server.ts',
-    'testing/components/serve.ts',
     'testing/docs/serve.ts',
   ],
   '@basis/no-custom-test-temp-root': [

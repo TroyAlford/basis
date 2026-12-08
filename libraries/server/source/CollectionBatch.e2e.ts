@@ -2,33 +2,43 @@ import { expect } from 'bun:test'
 import { e2e } from '../../testing'
 import { fixtureRows } from '../testing/DatabaseFixture'
 
-interface BatchTask {
-  readonly title?: string,
+interface BatchItem {
+  readonly badges?: BatchCollection,
+  readonly label?: string,
+  readonly quantity?: number,
 }
 
-interface BatchProject {
-  readonly tasks: { readonly items: readonly BatchTask[] },
-  readonly title?: string,
+interface BatchCollection {
+  readonly items: readonly BatchItem[],
 }
 
 interface BatchRow {
-  readonly projects: { readonly items: readonly BatchProject[] },
+  readonly entries: BatchCollection,
+  readonly members: BatchCollection,
 }
 
 e2e('returns entity and record collections from one batched projection', async ({ database }) => {
-  const rows = await database.query<BatchRow>('Workspace', {
+  const rows = await database.query<BatchRow>('BatchGroup', {
     fields: [
       'id',
-      'title',
-      'projects{$limit:null}',
-      'projects.title',
-      'projects.tasks{$limit:null}',
-      'projects.tasks.title',
+      'label',
+      'members{$limit:null}',
+      'members.label',
+      'members.quantity',
+      'members.badges{$limit:null}',
+      'members.badges.label',
+      'entries{$limit:null}',
+      'entries.quantity',
     ],
-    where: { id: fixtureRows.visibleWorkspace },
+    where: { id: fixtureRows.batchGroup },
   })
 
   expect(rows).toHaveLength(1)
-  expect(rows[0]?.projects.items.map(item => item.title)).toEqual(['visible'])
-  expect(rows[0]?.projects.items[0]?.tasks.items.map(item => item.title)).toEqual(['open'])
-}, { actor: fixtureRows.alice })
+  expect(rows[0]?.members.items.map(item => item.label).sort()).toEqual(['Member A', 'Member B'])
+  expect(rows[0]?.members.items.map(item => item.quantity).sort()).toEqual([1, 2])
+  expect(rows[0]?.entries.items.map(item => item.quantity).sort()).toEqual([1, 2])
+  expect(rows[0]?.members.items.find(item => item.label === 'Member A')?.badges?.items.map(badge => badge.label))
+    .toEqual(['Badge A'])
+  expect(rows[0]?.members.items.find(item => item.label === 'Member B')?.badges?.items.map(badge => badge.label))
+    .toEqual(['Badge B'])
+})

@@ -73,6 +73,11 @@ export const fixtureRows = {
   alice: '00000000-0000-4000-8000-000000000101',
   anonymousNote: '00000000-0000-4000-8000-000000000102',
   article: '00000000-0000-4000-8000-000000000125',
+  batchBadgeA: '00000000-0000-4000-8000-000000000131',
+  batchBadgeB: '00000000-0000-4000-8000-000000000132',
+  batchGroup: '00000000-0000-4000-8000-000000000128',
+  batchMemberA: '00000000-0000-4000-8000-000000000129',
+  batchMemberB: '00000000-0000-4000-8000-000000000130',
   bob: '00000000-0000-4000-8000-000000000103',
   editorWorkspace: '00000000-0000-4000-8000-000000000126',
   guardedWorkspace: '00000000-0000-4000-8000-000000000113',
@@ -87,6 +92,10 @@ export const fixtureRows = {
   orphanDocument: '00000000-0000-4000-8000-000000000116',
   orphanRevision: '00000000-0000-4000-8000-000000000117',
   otherTask: '00000000-0000-4000-8000-000000000107',
+  ownedGroupA: '00000000-0000-4000-8000-000000000133',
+  ownedGroupB: '00000000-0000-4000-8000-000000000134',
+  ownedMemberA: '00000000-0000-4000-8000-000000000135',
+  ownedMemberB: '00000000-0000-4000-8000-000000000136',
   ownerA: '00000000-0000-4000-8000-000000000118',
   ownerB: '00000000-0000-4000-8000-000000000119',
   project: '00000000-0000-4000-8000-000000000108',
@@ -413,6 +422,50 @@ export const fixtureGraph = new Graph({
       },
       {
         fields: [
+          { field: 'label', type: 'String' },
+          { field: 'members', target: 'BatchMember', type: 'Collection', via: 'BatchGroupMember[group = @].member' },
+          { field: 'entries', target: 'BatchGroupMember', type: 'Collection', via: 'BatchGroupMember[group = @]' },
+        ],
+        name: 'BatchGroup',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'label', type: 'String' },
+          { field: 'badges', target: 'BatchBadge', type: 'Collection', via: 'BatchMemberBadge[member = @].badge' },
+        ],
+        name: 'BatchMember',
+        security: publicActions,
+      },
+      {
+        fields: [{ field: 'label', type: 'String' }],
+        name: 'BatchBadge',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'owner', target: 'User', type: 'Entity' },
+          { field: 'label', type: 'String' },
+          {
+            field: 'members',
+            target: 'OwnedBatchMember',
+            type: 'Collection',
+            via: 'OwnedBatchMembership[group = @].member',
+          },
+        ],
+        name: 'OwnedBatchGroup',
+        security: { [Action.Read]: { where: 'owner = $me' } },
+      },
+      {
+        fields: [
+          { field: 'owner', target: 'User', type: 'Entity' },
+          { field: 'label', type: 'String' },
+        ],
+        name: 'OwnedBatchMember',
+        security: { [Action.Read]: { where: 'owner = $me' } },
+      },
+      {
+        fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
         ],
@@ -438,6 +491,33 @@ export const fixtureGraph = new Graph({
         fields: [],
         name: 'ActorLink',
         security: { [Action.Read]: { where: '$me != null' } },
+      },
+      {
+        between: [
+          { field: 'group', target: 'BatchGroup' },
+          { field: 'member', target: 'BatchMember' },
+        ],
+        fields: [{ field: 'quantity', type: 'Number' }],
+        name: 'BatchGroupMember',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'member', target: 'BatchMember' },
+          { field: 'badge', target: 'BatchBadge' },
+        ],
+        fields: [],
+        name: 'BatchMemberBadge',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'group', target: 'OwnedBatchGroup' },
+          { field: 'member', target: 'OwnedBatchMember' },
+        ],
+        fields: [{ field: 'quantity', type: 'Number' }],
+        name: 'OwnedBatchMembership',
+        security: publicActions,
       },
       {
         between: [
