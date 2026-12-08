@@ -1,6 +1,6 @@
-import { withServer } from 'basis/testing'
 import { expect } from 'bun:test'
 import { join } from 'node:path'
+import { withServer } from './server'
 import { describe, test } from './test'
 
 const root = join(import.meta.dir, '..', '..')

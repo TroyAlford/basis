@@ -1,12 +1,5 @@
-export { startServer, withServer } from './server'
-export type {
-  ServerHandle,
-  StartServerOptions,
-} from './server'
 export type { Visit, VisitCallback, VisitOptions } from './visit'
 export type { StubResponse } from './network'
-export { registerRunCleanup } from './lifecycle'
-export type { RunCleanup } from './lifecycle'
 export { render } from '../react/testing/render'
 export { Simulate } from '../react/testing/Simulate'
 export { tempDirectory } from './tempDirectory'

@@ -139,13 +139,10 @@
     "ws": "bun workspace",
     "test:screenshots": "bun basis test screenshots",
     "test:unit": "bun basis test unit",
-    "test:database": "cd testing/e2e && BASIS_TEST_LANE=e2e BASIS_E2E_FAST=1 bun test --concurrent --max-concurrency=8 ../../libraries/server/source/Database.e2e.ts ../../libraries/server/source/DatabaseSeed.e2e.ts ../../libraries/server/source/Migration.e2e.ts ../../libraries/server/source/QueryParity.e2e.ts ../../libraries/server/source/QueryPlanning.e2e.ts ../../libraries/server/source/Schema.e2e.ts",
     "test:e2e": "bun basis test e2e",
-    "test:lifecycle": "BASIS_TEST_LANE=unit bun test ./libraries/server/source/ManagedPostgresService*.test.ts",
     "test:all": "bun run test:unit && bun run test:screenshots && bun run test:e2e",
     "test:coverage": "bun run test:unit --coverage",
-    "test:develop": "BASIS_TEST_LANE=unit bun test --watch",
-    "test:recovery": "cd testing/e2e && BASIS_TEST_LANE=e2e bun test ../../libraries/server/source/Authorization*.e2e.ts"
+    "test:develop": "BASIS_TEST_LANE=unit bun test --watch"
   },
   "type": "module",
   "workspaces": [

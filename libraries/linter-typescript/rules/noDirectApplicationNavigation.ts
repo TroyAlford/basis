@@ -1,9 +1,8 @@
 /**
  * Bans direct navigation in browser-backed consumer tests.
  *
- * The `e2e()` context exposes `browser.visit(path, fn)`; the legacy
- * `withServer` fixture exposes `app.visit(path, fn)`. There is no second
- * navigation API for either surface.
+ * The `e2e()` context exposes `browser.visit(path, fn)`; there is no second
+ * application navigation API.
  */
 
 import type { Rule, Scope } from 'eslint'
@@ -158,7 +157,7 @@ export const noDirectApplicationNavigation: Rule.RuleModule = {
     messages: {
       noDirectApplicationNavigation: [
         'Direct application navigation through `{{method}}()` is not allowed.',
-        ' Use `browser.visit(path, fn)` from the canonical `e2e()` context or `app.visit(path, fn)` from `withServer`.',
+        ' Use `browser.visit(path, fn)` from the canonical `e2e()` context.',
       ].join(''),
     },
     schema: [],

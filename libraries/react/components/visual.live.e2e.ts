@@ -1,6 +1,7 @@
 import {} from 'bun:test'
 import { join } from 'node:path'
-import { matchScreenshot, test, withServer } from '../../testing'
+import { matchScreenshot, test } from '../../testing'
+import { withServer } from '../../testing/server'
 
 /**
  * Visual regression for the components whose meaningful state only exists after

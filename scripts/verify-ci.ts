@@ -92,13 +92,9 @@ No hosted GitHub Actions run was triggered.
 Run the repository's real checks locally before pushing:
   bun run compliance
   bun run test:unit
-  bun run test:database
+  bun run test:screenshots
   bun run test:e2e
-  bun run test:lifecycle
   bun run test:consumer
-
-The destructive recovery proofs are an explicit, separately measured lane:
-  bun run test:recovery
 
 For the snapshot runtime on its own:
   bun test libraries/testing/matchScreenshot.screenshot.tsx

@@ -1,4 +1,4 @@
-import { tempDirectory, waitFor, withServer } from 'basis/testing'
+import { tempDirectory, waitFor } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { RawSourceMap } from 'source-map-js'
 import { SourceMapConsumer } from 'source-map-js'
 import { pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { withServer } from '../../testing/server'
 import type { VendorAsset, VendorBuild } from './Vendor'
 import { buildVendor, buildVendorBundle, discoverVendorSpecifiers } from './Vendor'
 

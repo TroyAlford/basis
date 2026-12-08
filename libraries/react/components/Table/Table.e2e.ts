@@ -1,7 +1,8 @@
 import { beforeAll, expect } from 'bun:test'
 import { join } from 'node:path'
-import type { ServerHandle } from '../../../testing'
-import { matchScreenshot, test, withServer } from '../../../testing'
+import { matchScreenshot, test } from '../../../testing'
+import type { ServerHandle } from '../../../testing/server'
+import { withServer } from '../../../testing/server'
 
 const ROOT = join(import.meta.dir, '..', '..', '..', '..')
 

@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noDirectBrowserLifecycle')
-  expect(messages[0]?.message).toContain('withServer')
+  expect(messages[0]?.message).toContain('e2e()')
 }
 
 describe('noDirectBrowserLifecycle', () => {

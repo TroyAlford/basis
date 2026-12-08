@@ -2,7 +2,7 @@
  * Bans direct browser lifecycle ownership in tests.
  *
  * Basis starts the browser once, shares it across the run, and closes it at
- * teardown. Tests visit pages through the `e2e()` browser capability or the legacy `withServer().visit()`.
+ * teardown. Tests visit pages through the `e2e()` browser capability.
  */
 
 import type { Rule } from 'eslint'
@@ -67,8 +67,7 @@ export const noDirectBrowserLifecycle: Rule.RuleModule = {
     messages: {
       noDirectBrowserLifecycle: [
         'Tests must not launch or connect to a browser directly.',
-        ' Use the `browser` capability from `e2e()` or the legacy `withServer` fixture ',
-        'and drive the page through `visit()` instead.',
+        ' Use the `browser` capability from `e2e()` and drive the page through `visit()` instead.',
       ].join(''),
     },
     schema: [],

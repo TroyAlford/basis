@@ -134,34 +134,9 @@ e2e('renders the application', async ({ browser, database, server }) => {
 
 `e2e(label, callback, options?)` exposes only `database`, `server`, and `browser`; database-only destructuring is valid. `database` is the canonical restricted app-role capability bound to the test transaction. `server.request(path, init?)` and `browser.visit(path, options?, fn)` carry an opaque execution association into the same borrowed transaction, so direct writes, HTTP responses, and browser pages observe one another. Every write rolls back when the callback settles. `actor` binds direct database work to a verified actor; it never overrides a verified request identity. Execution association is same-origin only. Browser stubs keep precedence; transactional visits fail closed on redirects rather than replaying or collapsing browser navigation. `server.request` uses manual redirect mode and returns the redirect response without following it or forwarding the association to another origin. Direct raw SQL keeps Bun's native SQL shape; use `database.tx` when raw SQL must be serialized with associated request work. Direct `database.sql` calls are sequential test work and must not overlap an active request. `server.request` and `browser.visit` are top-level test operations: they reject when invoked inside `database.tx` or another active savepoint so a request cannot wait on its own transaction. WebSocket and SSE execution are unsupported in this mode and fail closed.
 
-The legacy child-process `withServer({ entry })` fixture remains during the migration. It starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run. New journeys should use `e2e()`.
-
-### Eager startup
-
-The legacy `withServer` fixture is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
-
-```toml
-# bunfig.toml
-[test]
-preload = ["basis/testing/bun", "./testing/preload.ts"]
-```
-
-```ts
-// testing/preload.ts
-import { withServer } from 'basis/testing'
-
-await withServer({ entry: './src/serve.ts' })
-```
-
-Bun evaluates each preload once before the suite, so the awaited call boots the app up front; a boot failure rejects the preload and the run fails before any test runs. Lazy and eager callers share one handle, so a test that later calls `withServer` with the same `(cwd, entry)` reuses the booted app.
-
 ### Isolation
 
 The browser side stays deterministic: the E2E context's `browser.visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to the shared application, runs `fn`, then disposes the page. Server and browser work share the test transaction; writes roll back when the test ends.
-
-### Run-scoped cleanup
-
-`registerRunCleanup(callback)` registers teardown for an in-process resource that needs process-wide cleanup but cannot use a child application handle. The callback runs once after the suite, including after failures, and during `SIGINT`/`SIGTERM` teardown. It is intended for narrow fixtures such as an in-process database handle that tests must access directly; it is not a general application or resource manager.
 
 Network is deterministic by default — requests are blocked unless they target loopback or Google Fonts (allowed so text renders the real web type instead of a host-dependent fallback), so a snapshot cannot silently depend on an arbitrary CDN:
 
@@ -171,7 +146,7 @@ Network is deterministic by default — requests are blocked unless they target 
 `init(page)` runs before navigation for page setup, such as seeding storage with Playwright's own API:
 
 ```tsx
-await app.visit('/deck', {
+await browser.visit('/deck', {
   stubs: { 'https://esm.sh/shiki@3.0.0': shikiStub },
   init: page => page.addInitScript(value => localStorage.setItem('mtg-deck', value), deckJson),
 }, async page => {

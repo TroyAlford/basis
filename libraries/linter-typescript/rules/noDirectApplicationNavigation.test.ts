@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noDirectApplicationNavigation')
-  expect(messages[0]?.message).toContain('app.visit')
+  expect(messages[0]?.message).toContain('browser.visit')
 }
 
 describe('noDirectApplicationNavigation', () => {
