@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { fixtureGraph, fixtureRows } from '../../../testing/e2e/graph'
 import { e2e } from '../../testing'
-import { fixtureGraph, fixtureRows } from '../testing/DatabaseFixture'
 import type { OwnerDatabase } from './Database'
 
 describe('Authorization RLS', () => {

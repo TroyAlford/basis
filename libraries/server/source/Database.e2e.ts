@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { accountDefinition, noteDefinition, numberRowDefinition, withDatabase } from '../testing/DatabaseFixture'
+import { accountDefinition, noteDefinition, numberRowDefinition } from '../../../testing/e2e/graph'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
 import type { Database } from './Database'
 import { compileEntityQuery, queryEntity } from './Database'

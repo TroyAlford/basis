@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
+import { fixtureRows } from '../../../testing/e2e/graph'
 import { e2e } from '../../testing'
-import { fixtureRows } from '../testing/DatabaseFixture'
 
 interface BatchItem {
   readonly id: string,

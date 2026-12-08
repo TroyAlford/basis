@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { fixtureRows } from '../../../testing/e2e/graph'
 import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { fixtureRows, withDatabase } from '../testing/DatabaseFixture'
+import { withDatabase } from '../testing/DatabaseFixture'
 import { MutationError } from './Mutation'
 
 const rows = fixtureRows
