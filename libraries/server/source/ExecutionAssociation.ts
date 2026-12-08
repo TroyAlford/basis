@@ -20,6 +20,8 @@ export class ExecutionAssociationError extends Error {
 export interface ExecutionAssociation {
   /** Run explicit owner work through the same guarded borrowed transaction. */
   asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T>,
+  /** Reject a top-level operation invoked inside this transaction's savepoint. */
+  assertTopLevel(): void,
   /** Restricted app-role capability exposed to direct test work. */
   readonly database: OwnerDatabase,
   /** End the association and make its token stale. */

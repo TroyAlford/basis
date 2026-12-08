@@ -300,6 +300,33 @@ e2e.serial('recovers from failed owner SQL and restores restricted access', asyn
   expect(await denied.json()).toEqual([])
 }, { actor: directActor })
 
+e2e.serial('rejects nested server and browser work inside database.tx', async ({
+  browser,
+  database,
+  server,
+}) => {
+  await database.tx(async sql => {
+    const [inside] = await sql<{ value: number }[]>`
+      SELECT 1 AS value
+    `
+    expect(inside?.value).toBe(1)
+    await expect(server.request('/api/e2e/probes')).rejects
+      .toThrow('outside an active database savepoint')
+    await expect(browser.visit('/', async () => undefined)).rejects
+      .toThrow('outside an active database savepoint')
+    expect(await database.query<{ code: string }>('MigrationProbe', {
+      fields: ['code'],
+      where: { code: 'chain-applied' },
+    })).toEqual([{ code: 'chain-applied' }])
+  })
+
+  const response = await server.request('/api/e2e/probes')
+  expect(response.status).toBe(200)
+  await browser.visit('/', async page => {
+    expect(await page.textContent('body')).toContain('Application')
+  })
+}, { actor: directActor })
+
 e2e.serial('preserves canonical raw SQL and identifier interpolation', async ({ database }) => {
   const [row] = await database.sql.unsafe<{ value: number }[]>('select 1 as value').simple()
   expect(row?.value).toBe(1)

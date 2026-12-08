@@ -611,6 +611,7 @@ describe('Server graph configuration', () => {
     const foreignToken = 'execution-association-foreign'
     registerExecution({
       asOwner: async () => { throw new Error('unused') },
+      assertTopLevel: () => undefined,
       database: {} as never,
       end: () => undefined,
       owner: server.db,
@@ -622,6 +623,7 @@ describe('Server graph configuration', () => {
     } as ExecutionAssociation)
     registerExecution({
       asOwner: async () => { throw new Error('unused') },
+      assertTopLevel: () => undefined,
       database: {} as never,
       end: () => undefined,
       owner: {},

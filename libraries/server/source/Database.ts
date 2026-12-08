@@ -585,6 +585,20 @@ const savepointScope = new AsyncLocalStorage<SavepointScope>()
 const savepointQueues = new WeakMap<object, Promise<void>[]>()
 
 /**
+ * Reject a top-level E2E operation invoked from inside a held native savepoint.
+ * @param transaction - Native transaction whose savepoint scope is active.
+ * @throws {Error} When the caller already holds a savepoint on this transaction.
+ */
+export function assertOutsideSavepoint(transaction: TransactionSQL): void {
+  const active = savepointScope.getStore()
+  if (active?.transaction === transaction) {
+    throw new Error(
+      'Basis: server and browser operations must start outside an active database savepoint',
+    )
+  }
+}
+
+/**
  * Run work after earlier savepoints at the same transaction depth settle.
  *
  * PostgreSQL releases later savepoints when an earlier sibling is released, so
@@ -656,7 +670,7 @@ const nativeTransactions = new WeakMap<object, TransactionSQL>()
  * @param transaction - Canonical transaction capability.
  * @returns The native transaction, or undefined for an unregistered client.
  */
-export function nativeTransactionFor(transaction: DatabaseTransaction): TransactionSQL | undefined {
+function nativeTransactionFor(transaction: DatabaseTransaction): TransactionSQL | undefined {
   return nativeTransactions.get(transaction)
 }
 
@@ -810,10 +824,9 @@ export interface OwnerScopeOptions {
  * Run one guarded owner-role callback inside the canonical native savepoint.
  *
  * The owner scope resets the role, runs the callback, and restores the
- * restricted role before the savepoint settles. A failed owner statement is
- * isolated in its own nested savepoint so the enclosing transaction remains
- * usable and the restricted role can be restored. Ordinary capabilities use
- * the lifecycle enter/exit callbacks to fail closed while owner work is active.
+ * restricted role before the savepoint settles. The canonical outer savepoint
+ * rolls role and owner work back on failure. Ordinary capabilities use the
+ * lifecycle enter/exit callbacks to fail closed while owner work is active.
  * @param options - Native transaction, roles, and guard state.
  * @param work - Owner-role work.
  * @returns The callback result.
@@ -998,6 +1011,7 @@ export async function withExecutionTransaction<T>(
 
       const association: ExecutionAssociation = {
         asOwner,
+        assertTopLevel: () => assertOutsideSavepoint(native),
         database,
         end: () => {
           if (!active) return

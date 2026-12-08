@@ -76,6 +76,7 @@ function registerE2E(native: NativeRegistration): E2ERegistration {
         }, async association => {
           const server: E2EServer = {
             request: async (path, init = {}) => {
+              association.assertTopLevel()
               const target = new URL(path, environment.url)
               if (target.origin !== origin) {
                 throw new Error(
@@ -91,8 +92,12 @@ function registerE2E(native: NativeRegistration): E2ERegistration {
               })
             },
           }
+          const baseVisit = createVisit(environment.url, association.token)
           const browser: E2EBrowser = {
-            visit: createVisit(environment.url, association.token),
+            visit: (async (...args: unknown[]) => {
+              association.assertTopLevel()
+              return await (baseVisit as (...values: unknown[]) => Promise<unknown>)(...args)
+            }) as Visit,
           }
           await body({ browser, database: association.database, server })
         })
