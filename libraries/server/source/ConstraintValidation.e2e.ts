@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { fixtureRows } from '../../../testing/e2e/graph'
+import { e2e } from '../../testing'
 import { withDatabase } from '../testing/DatabaseFixture'
 import type { DatabaseTransaction } from './Database'
 import { MutationError } from './Mutation'
@@ -20,121 +21,112 @@ function identify(result: { readonly id?: string }): string {
 }
 
 describe('Graph validation constraints', () => {
-  test('validates transaction-final state and rolls back final invalidity', async () => {
-    await withDatabase('validation-final', null, async database => {
-      expect(identify(await database.create('Document', {
-        flag: true,
-        name: 'Valid',
-        note: 'note',
-        owner: rows.ownerA,
-        revision: null,
-        status: 'ok',
-        title: 'Valid',
-      }))).toBeDefined()
-      expect((await database.upsert('Document', { title: 'Upsert' }, {
-        flag: true,
-        name: 'Upsert',
-        note: 'note',
-        owner: rows.ownerA,
-        revision: null,
-        status: 'ok',
-        title: 'Upsert',
-      })).created).toBe(1)
+  e2e('validates transaction-final state and rolls back final invalidity', async ({ database }) => {
+    expect(identify(await database.create('Document', {
+      flag: true,
+      name: 'Valid',
+      note: 'note',
+      owner: rows.ownerA,
+      revision: null,
+      status: 'ok',
+      title: 'Valid',
+    }))).toBeDefined()
+    expect((await database.upsert('Document', { title: 'Upsert' }, {
+      flag: true,
+      name: 'Upsert',
+      note: 'note',
+      owner: rows.ownerA,
+      revision: null,
+      status: 'ok',
+      title: 'Upsert',
+    })).created).toBe(1)
 
-      await expect(database.create('Document', {
+    await expect(database.create('Document', {
+      flag: true,
+      name: 'Invalid',
+      note: 'note',
+      owner: rows.ownerB,
+      revision: rows.revisionA,
+      status: 'ok',
+      title: 'Invalid',
+    })).rejects.toThrow('consistentRevisionOwner')
+
+    await expect(database.tx(async sql => {
+      await sql.create('Owner', { label: 'Rolled back', name: 'Rolled back' })
+      await sql.create('Document', {
         flag: true,
-        name: 'Invalid',
+        name: 'Final invalid',
         note: 'note',
         owner: rows.ownerB,
         revision: rows.revisionA,
         status: 'ok',
-        title: 'Invalid',
-      })).rejects.toThrow('consistentRevisionOwner')
-
-      await expect(database.tx(async sql => {
-        await sql.create('Owner', { label: 'Rolled back', name: 'Rolled back' })
-        await sql.create('Document', {
-          flag: true,
-          name: 'Final invalid',
-          note: 'note',
-          owner: rows.ownerB,
-          revision: rows.revisionA,
-          status: 'ok',
-          title: 'Final invalid',
-        })
-      })).rejects.toThrow('consistentRevisionOwner')
-    })
-  })
-
-  test('allows intermediate repair and skips subjects deleted before commit', async () => {
-    await withDatabase('validation-repair', null, async database => {
-      await database.tx(async sql => {
-        const document = await sql.create('Document', {
-          flag: true,
-          name: 'Repaired',
-          note: 'note',
-          owner: rows.ownerB,
-          revision: rows.revisionA,
-          status: 'ok',
-          title: 'Repaired',
-        })
-        await sql.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
+        title: 'Final invalid',
       })
-      await database.tx(async sql => {
-        const document = await sql.create('Document', {
-          flag: true,
-          name: 'Deleted',
-          note: 'note',
-          owner: rows.ownerB,
-          revision: rows.revisionA,
-          status: 'ok',
-          title: 'Deleted',
-        })
-        await sql.delete('Document', { id: identify(document) })
-      })
-    })
+    })).rejects.toThrow('consistentRevisionOwner')
   })
-
-  test('rejects UNKNOWN optional paths and validates multi-hop relational paths', async () => {
-    await withDatabase('validation-relational', null, async database => {
-      await expect(database.create('Document', {
+  e2e('allows intermediate repair and skips subjects deleted before commit', async ({ database }) => {
+    await database.tx(async sql => {
+      const document = await sql.create('Document', {
         flag: true,
-        name: 'Orphan',
+        name: 'Repaired',
         note: 'note',
-        owner: rows.ownerA,
-        revision: rows.orphanRevision,
+        owner: rows.ownerB,
+        revision: rows.revisionA,
         status: 'ok',
-        title: 'Orphan',
-      })).rejects.toThrow('consistentRevisionOwner')
-
-      const section = identify(await database.create('Section', {
-        document: rows.validDocument,
-        name: 'Section',
-        title: 'Section',
-      }))
-      const asset = identify(await database.create('Asset', {
-        name: 'Asset',
-        owner: rows.ownerA,
-        section,
-      }))
-      await expect(database.create('Asset', {
-        name: 'Bad asset',
+        title: 'Repaired',
+      })
+      await sql.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
+    })
+    await database.tx(async sql => {
+      const document = await sql.create('Document', {
+        flag: true,
+        name: 'Deleted',
+        note: 'note',
         owner: rows.ownerB,
-        section,
-      })).rejects.toThrow('consistentSectionOwner')
-      await expect(database.create('Piece', {
-        asset,
-        name: 'Bad piece',
-        owner: rows.ownerB,
-      })).rejects.toThrow('consistentAssetOwner')
-      expect(identify(await database.create('Piece', {
-        asset,
-        name: 'Good piece',
-        owner: rows.ownerA,
-      }))).toBeDefined()
+        revision: rows.revisionA,
+        status: 'ok',
+        title: 'Deleted',
+      })
+      await sql.delete('Document', { id: identify(document) })
     })
   })
+  e2e('rejects UNKNOWN optional paths and validates multi-hop relational paths', async ({ database }) => {
+    await expect(database.create('Document', {
+      flag: true,
+      name: 'Orphan',
+      note: 'note',
+      owner: rows.ownerA,
+      revision: rows.orphanRevision,
+      status: 'ok',
+      title: 'Orphan',
+    })).rejects.toThrow('consistentRevisionOwner')
 
+    const section = identify(await database.create('Section', {
+      document: rows.validDocument,
+      name: 'Section',
+      title: 'Section',
+    }))
+    const asset = identify(await database.create('Asset', {
+      name: 'Asset',
+      owner: rows.ownerA,
+      section,
+    }))
+    await expect(database.create('Asset', {
+      name: 'Bad asset',
+      owner: rows.ownerB,
+      section,
+    })).rejects.toThrow('consistentSectionOwner')
+    await expect(database.create('Piece', {
+      asset,
+      name: 'Bad piece',
+      owner: rows.ownerB,
+    })).rejects.toThrow('consistentAssetOwner')
+    expect(identify(await database.create('Piece', {
+      asset,
+      name: 'Good piece',
+      owner: rows.ownerA,
+    }))).toBeDefined()
+  })
   test('accepts valid self-revocation and rejects invalid self-revocation', async () => {
     const guard = rows.guardedWorkspace
     await withDatabase('validation-self-valid', rows.alice, async database => {
@@ -171,19 +163,16 @@ describe('Graph validation constraints', () => {
     })
   })
 
-  test('validates inherited and child MTI fields through canonical root provenance', async () => {
-    await withDatabase('validation-mti', null, async database => {
-      expect(await database.edit('Document', { id: rows.validDocument }, { title: 'Inherited edit' }))
-        .toMatchObject({ edited: 1 })
-      expect(await database.edit('Document', { id: rows.validDocument }, { note: 'Child edit' }))
-        .toMatchObject({ edited: 1 })
-      await expect(database.edit('Document', { id: rows.invalidChildDocument }, { title: 'Invalid child' }))
-        .rejects.toThrow('documentFlag')
-      await expect(database.edit('Document', { id: rows.invalidParentDocument }, { note: 'Invalid parent' }))
-        .rejects.toThrow('recordStatus')
-    })
+  e2e('validates inherited and child MTI fields through canonical root provenance', async ({ database }) => {
+    expect(await database.edit('Document', { id: rows.validDocument }, { title: 'Inherited edit' }))
+      .toMatchObject({ edited: 1 })
+    expect(await database.edit('Document', { id: rows.validDocument }, { note: 'Child edit' }))
+      .toMatchObject({ edited: 1 })
+    await expect(database.edit('Document', { id: rows.invalidChildDocument }, { title: 'Invalid child' }))
+      .rejects.toThrow('documentFlag')
+    await expect(database.edit('Document', { id: rows.invalidParentDocument }, { note: 'Invalid parent' }))
+      .rejects.toThrow('recordStatus')
   })
-
   test('restores Graph write tracking when a savepoint rolls back', async () => {
     let deleteRan = false
     await expect(withDatabase('validation-savepoint-invalid', null, async database => {
