@@ -8,6 +8,10 @@ create table "Entity" (
 "id" text primary key,
 "name" text not null,
 "entity" text not null,
+"createdAt" timestamptz,
+"createdBy.id" text,
+"lastUpdatedAt" timestamptz,
+"lastUpdatedBy.id" text,
 constraint "Entity_id_format_check" check (("id" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case
     when "id" ~ '^(0|-?[1-9][0-9]*)$' and length("id") <= 20
       then "id"::numeric between -9223372036854775808 and 9223372036854775807
@@ -15,8 +19,6 @@ constraint "Entity_id_format_check" check (("id" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-
   end)),
 constraint "Entity_entity_check" check ("entity" in ('Dog', 'Cat'))
 );
-create index if not exists "Entity_name_id_idx" on "Entity" ("name", "id");
-create index if not exists "Entity_name_trgm_idx" on "Entity" using gin ("name" public.gin_trgm_ops);
 create table "Pet" (
 "id" text primary key,
 "nickname" text not null,
@@ -114,28 +116,31 @@ begin
   return new;
 end
 $$;
-create constraint trigger "Entity_leaf_check" after insert or update on "Entity" deferrable initially deferred for each row execute function "Entity_validate_leaf"();
-create constraint trigger "Dog_leaf_check" after insert or update or delete on "Dog" deferrable initially deferred for each row execute function "Entity_validate_leaf_row"();
-create constraint trigger "Cat_leaf_check" after insert or update or delete on "Cat" deferrable initially deferred for each row execute function "Entity_validate_leaf_row"();
-create trigger "Entity_leaf_immutable" before update of "entity" on "Entity" for each row execute function "Entity_leaf_immutable"();
 
 insert into "Entity" ("id", "name", "entity")
 select value::text,
   'pet-' || lpad(value::text, 6, '0'),
   case when value % 2 = 0 then 'Dog' else 'Cat' end
-from generate_series(1, 500000) as series(value);
+from generate_series(1, 20000) as series(value);
 
 insert into "Pet" ("id", "nickname")
 select value::text, 'pet-' || value
-from generate_series(1, 500000) as series(value);
+from generate_series(1, 20000) as series(value);
 
 insert into "Dog" ("id", "breed")
 select value::text, 'breed'
-from generate_series(2, 500000, 2) as series(value);
+from generate_series(2, 20000, 2) as series(value);
 
 insert into "Cat" ("id", "indoor")
 select value::text, true
-from generate_series(1, 499999, 2) as series(value);
+from generate_series(1, 19999, 2) as series(value);
+
+create index if not exists "Entity_name_id_idx" on "Entity" ("name", "id");
+create index if not exists "Entity_name_trgm_idx" on "Entity" using gin ("name" public.gin_trgm_ops);
+create constraint trigger "Entity_leaf_check" after insert or update on "Entity" deferrable initially deferred for each row execute function "Entity_validate_leaf"();
+create constraint trigger "Dog_leaf_check" after insert or update or delete on "Dog" deferrable initially deferred for each row execute function "Entity_validate_leaf_row"();
+create constraint trigger "Cat_leaf_check" after insert or update or delete on "Cat" deferrable initially deferred for each row execute function "Entity_validate_leaf_row"();
+create trigger "Entity_leaf_immutable" before update of "entity" on "Entity" for each row execute function "Entity_leaf_immutable"();
 
 analyze "Entity";
 analyze "Pet";

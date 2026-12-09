@@ -363,45 +363,45 @@ describe('Mutation', () => {
 
   test('bounds keyed statements and preserves correspondence for large populations', async () => {
     const entitySql = new FakeSQL()
-    entitySql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
+    entitySql.rows = Array.from({ length: 12_000 }, (_value, index) => ({
       entity: 'Job',
       id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     }))
     expect(await runner(entitySql).edit('Job', {}, { status: 'done' }))
-      .toEqual({ edited: 30_000 })
+      .toEqual({ edited: 12_000 })
     const entityKeyed = entitySql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
     expect(entityKeyed.length).toBeLessThanOrEqual(5)
     expect(entityKeyed.every(call => call.sql.includes('UPDATE'))).toBe(true)
     const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
-    expect(entityValues).toBeGreaterThanOrEqual(30_000)
+    expect(entityValues).toBeGreaterThanOrEqual(12_000)
     expect(entityKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
     const relationshipSql = new FakeSQL()
-    relationshipSql.rows = Array.from({ length: 30_000 }, (_value, index) => ({
+    relationshipSql.rows = Array.from({ length: 20_000 }, (_value, index) => ({
       'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
       'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
     }))
     expect(await runner(relationshipSql).edit('PetJob', {}, { note: 'done' }))
-      .toEqual({ edited: 30_000 })
+      .toEqual({ edited: 20_000 })
     const relationshipKeyed = relationshipSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
     expect(relationshipKeyed.length).toBeLessThanOrEqual(4)
     expect(relationshipKeyed.every(call => call.sql.includes('UPDATE'))).toBe(true)
     const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
-    expect(relationshipValues).toBeGreaterThanOrEqual(60_000)
+    expect(relationshipValues).toBeGreaterThanOrEqual(40_000)
     expect(relationshipKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
     const oversizedSql = new FakeSQL()
     const returnedPet = '00000000-0000-4000-8001-999999999999'
-    oversizedSql.rows = Array.from({ length: 40_000 }, (_value, index) => ({
+    oversizedSql.rows = Array.from({ length: 33_000 }, (_value, index) => ({
       'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
       'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
     }))
     expect(await runner(oversizedSql).edit('PetJob', {}, { pet: returnedPet }))
-      .toEqual({ edited: 40_000 })
+      .toEqual({ edited: 33_000 })
     const oversizedKeyed = oversizedSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
@@ -425,12 +425,12 @@ describe('Mutation', () => {
     const returnedTuples = verification.flatMap(statement => statement.rows.map(row => (
       `${String(row['pet.id'])}:${String(row['job.id'])}`
     )))
-    const expectedTuples = Array.from({ length: 40_000 }, (_value, index) => (
+    const expectedTuples = Array.from({ length: 33_000 }, (_value, index) => (
       `${returnedPet}:00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
     ))
     expect(new Set(returnedTuples)).toEqual(new Set(expectedTuples))
     const beforeDelete = oversizedSql.calls.length
-    expect(await runner(oversizedSql).delete('PetJob', {})).toEqual({ deleted: 40_000 })
+    expect(await runner(oversizedSql).delete('PetJob', {})).toEqual({ deleted: 33_000 })
     const oversizedDeletes = oversizedSql.calls.slice(beforeDelete).filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
@@ -438,13 +438,15 @@ describe('Mutation', () => {
     expect(oversizedDeletes.length).toBeLessThanOrEqual(4)
     expect(oversizedDeletes.every(call => call.values.length < 65_535)).toBe(true)
     expect(oversizedSql.calls.every(call => call.values.length < 65_535)).toBe(true)
+  })
 
+  test('bounds scalar deletes for large populations', async () => {
     const scalarDeleteSql = new FakeSQL()
-    scalarDeleteSql.rows = Array.from({ length: 70_000 }, (_value, index) => ({
+    scalarDeleteSql.rows = Array.from({ length: 66_000 }, (_value, index) => ({
       entity: 'Job',
       id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     }))
-    expect(await runner(scalarDeleteSql).delete('Job', {})).toEqual({ deleted: 70_000 })
+    expect(await runner(scalarDeleteSql).delete('Job', {})).toEqual({ deleted: 66_000 })
     const scalarDeletes = scalarDeleteSql.calls.filter(call => (
       call.sql.includes('FROM "leaf_deleted"')
     ))

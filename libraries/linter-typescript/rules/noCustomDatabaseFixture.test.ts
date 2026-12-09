@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noCustomDatabaseFixture')
-  expect(messages[0]?.message).toContain('useDatabaseFixture')
+  expect(messages[0]?.message).toContain('e2e()')
 }
 
 describe('noCustomDatabaseFixture', () => {
@@ -49,13 +49,6 @@ describe('noCustomDatabaseFixture', () => {
 
   test('reports a podman postgres launcher', () => {
     expectsReport('import { runAsync } from \'basis/utilities\'\nrunAsync(\'podman\', [\'run\', \'postgres\'])')
-  })
-
-  test('allows the Basis database fixture', () => {
-    expect(lint([
-      'import { useDatabaseFixture } from \'basis/testing\'',
-      'await useDatabaseFixture(\'test\')',
-    ].join('\n'))).toHaveLength(0)
   })
 
   test('allows the internal Basis database fixture', () => {

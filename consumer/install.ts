@@ -1,39 +1,14 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { basisServerUnsupportedReason } from './bun-version'
+import { ensureDevelopmentEnvironment } from './development-environment'
 import { requireHostDependencies } from './host-dependencies'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
-import { ensureServeStaticConfig } from './serve-static'
 
 /**
- * Register Basis's development-server plugin in the consuming app's
- * `bunfig.toml`, so Bun's dev server can compile Basis's SASS and Markdown
- * modules (the prerequisite for development HMR). Idempotent and
- * comment-preserving; it only fails loudly when it cannot edit safely.
- *
- * The Basis monorepo configures its own `bunfig.toml` directly, so this is a
- * no-op there.
- * @param rootDir - The consuming project root.
- * @param basisDir - The installed Basis package root.
- */
-const configureDevelopmentHMR = (rootDir: string, basisDir: string): void => {
-  if (rootDir === basisDir) return
-
-  const bunfig = join(rootDir, 'bunfig.toml')
-  const existing = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
-  const result = ensureServeStaticConfig(existing)
-  if (!result.changed) return
-
-  writeFileSync(bunfig, result.text)
-  process.stdout.write('[basis] registered the development HMR plugin in bunfig.toml\n')
-}
-
-/**
- * Trusted install hook that validates the host capabilities the consumer
- * declares and makes Basis-owned transitive patches effective in a consuming
- * project.
+ * Trusted install hook that establishes the Basis development paradigm in a
+ * consuming project.
  *
  * A consumer declares non-npm host capabilities as static metadata in its own
  * root `package.json` (`basis.hostDependencies`); Basis resolves each on `PATH`
@@ -46,9 +21,10 @@ const configureDevelopmentHMR = (rootDir: string, basisDir: string): void => {
  * applies Basis's exact patch files with `git apply` once the dependencies are
  * on disk, matched by exact `name@version`.
  *
- * Finally, it registers Basis's development-server plugin in the consumer's
- * `bunfig.toml`, the switch that lets Bun's dev server compile Basis's SASS and
- * Markdown modules for development HMR.
+ * Finally, it establishes the mandatory development environment: the
+ * development-server plugin, the test preload, the Basis-owned agent guidance,
+ * and the Git pre-commit compliance hook. The Basis source checkout configures
+ * itself directly, so this step is skipped there.
  */
 const main = (): void => {
   const basisDir = join(import.meta.dir, '..')
@@ -86,11 +62,26 @@ const main = (): void => {
     process.exit(1)
   }
 
+  if (rootDir === basisDir) return
+
   try {
-    configureDevelopmentHMR(rootDir, basisDir)
+    const environment = ensureDevelopmentEnvironment(rootDir, true)
+    for (const change of environment.changes) {
+      process.stdout.write(`[basis] ${change}\n`)
+    }
+
+    const verified = ensureDevelopmentEnvironment(rootDir, false)
+    const failures = verified.checks.filter(check => !check.ok)
+    if (failures.length > 0) {
+      throw new Error(failures.map(check => `${check.name}: ${check.detail}`).join('\n'))
+    }
+    const hook = verified.checks.find(check => check.name === 'Git pre-commit hook')
+    if (hook?.detail.startsWith('not a Git work tree') === true) {
+      process.stdout.write('[basis] Git pre-commit enforcement is not installed for this non-Git project\n')
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    process.stderr.write(`[basis] failed to configure development HMR: ${message}\n`)
+    process.stderr.write(`[basis] failed to establish the development environment: ${message}\n`)
     process.exit(1)
   }
 }

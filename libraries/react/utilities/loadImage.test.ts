@@ -31,7 +31,7 @@ describe('loadImage', () => {
   test('resolves with image element on successful load', async () => {
     imageSpy.mockImplementation(() => {
       const img = createImage()
-      setTimeout(() => img.onload?.(new Event('load')), 0)
+      queueMicrotask(() => img.onload?.(new Event('load')))
       return img
     })
 
@@ -43,7 +43,7 @@ describe('loadImage', () => {
   test('resolves with null on failed load', async () => {
     imageSpy.mockImplementation(() => {
       const img = createImage()
-      setTimeout(() => img.onerror?.(new Event('error')), 0)
+      queueMicrotask(() => img.onerror?.(new Event('error')))
       return img
     })
 
@@ -56,7 +56,7 @@ describe('loadImage', () => {
     imageSpy.mockImplementation(() => {
       callCount++
       const img = createImage()
-      setTimeout(() => img.onload?.(new Event('load')), 0)
+      queueMicrotask(() => img.onload?.(new Event('load')))
       return img
     })
 

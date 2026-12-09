@@ -1,0 +1,446 @@
+import { createHash } from 'node:crypto'
+import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { get } from 'node:http'
+import { join, resolve as resolvePath } from 'node:path'
+import { tempDirectory } from './tempDirectory'
+import type { Visit } from './visit'
+import { createVisit } from './visit'
+
+/** Stable installation identity owned by the internal child-server lifecycle. */
+let serverInstall: string | null = null
+
+/**
+ * Resolve the stable installation identity for internal child servers.
+ * @returns The run-owned installation path.
+ */
+function databaseInstall(): string {
+  serverInstall ??= tempDirectory('app-server')
+  return serverInstall
+}
+
+/** Options for {@link startServer}. */
+export interface StartServerOptions {
+  /** Working directory for the server process. Defaults to `process.cwd()`. */
+  cwd?: string,
+  /** Run the development server so Bun owns HMR. Defaults to `false`. */
+  development?: boolean,
+  /** Path to the server entry module, relative to `cwd`. */
+  entry: string,
+  /** Extra environment for the server process. */
+  env?: Record<string, string>,
+  /** Decide whether a parsed readiness body means the application is ready. */
+  readyBody?: (body: unknown) => boolean,
+  /** HTTP path polled for readiness. Defaults to `/api/health`. */
+  readyPath?: string,
+  /**
+   * Decide whether a probed HTTP status means the application is ready.
+   * Defaults to any 2xx or 3xx response. Error-state fixtures can accept a
+   * known 5xx readiness response without bypassing the fixture lifecycle.
+   */
+  readyStatus?: (status: number) => boolean,
+  /** Readiness timeout in milliseconds. Defaults to `30000`. */
+  timeoutMs?: number,
+}
+
+/** A running application under test. */
+export interface ServerHandle {
+  /** Stop the application and return its child exit code; idempotent. */
+  stop: () => Promise<number>,
+  /** The base URL of the running application. */
+  url: string,
+  /**
+   * Open a deterministic page at `path`, run a callback, then dispose it.
+   *
+   * Non-loopback requests are blocked unless allowed or stubbed, so a snapshot
+   * cannot silently depend on a CDN. `options.init` runs before navigation.
+   */
+  visit: Visit,
+}
+
+/** A reserved loopback port that must be released when its server stops. */
+export interface PortReservation {
+  /** The reserved port. */
+  port: number,
+  /** Release the reservation. */
+  release: () => void,
+}
+
+/** Directory containing cross-process port reservations for this test host. */
+const portLocks = join(process.cwd(), '.basis', 'test-ports')
+
+/**
+ * Whether a lock belongs to a process that has already exited.
+ * @param file - The lock file.
+ * @returns Whether the lock is stale.
+ */
+function stalePortLock(file: string): boolean {
+  let pid: number
+  try {
+    pid = Number(readFileSync(file, 'utf8'))
+  } catch {
+    return true
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return true
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+/**
+ * Reserve a free loopback port across test processes.
+ * @returns The port and its release callback.
+ */
+export function reservePort(): PortReservation {
+  mkdirSync(portLocks, { recursive: true })
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const probe = Bun.serve({
+      fetch: () => new Response(null, { status: 204 }),
+      hostname: '127.0.0.1',
+      port: 0,
+    })
+    const { port } = probe
+    probe.stop(true)
+    const lock = join(portLocks, `${port}.lock`)
+    try {
+      const descriptor = openSync(lock, 'wx')
+      writeFileSync(descriptor, String(process.pid))
+      closeSync(descriptor)
+      return {
+        port,
+        release: () => {
+          try {
+            unlinkSync(lock)
+          } catch {
+            // Another owner may already have removed a stale lock.
+          }
+        },
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST') throw error
+      if (stalePortLock(lock)) {
+        try {
+          unlinkSync(lock)
+        } catch {
+          // A concurrent process won the stale-lock cleanup race.
+        }
+      }
+    }
+  }
+  throw new Error('unable to reserve a free loopback port')
+}
+
+/**
+ * Probe a URL for its HTTP status and body, bypassing any test-global fetch shim.
+ * @param url - URL to probe.
+ * @returns The response status and body, or a rejection when the request fails.
+ */
+function httpProbe(url: string): Promise<{ body: string, status: number }> {
+  return new Promise((resolve, reject) => {
+    const request = get(url, response => {
+      let body = ''
+      response.setEncoding('utf8')
+      response.on('data', chunk => { body += chunk })
+      response.on('end', () => resolve({ body, status: response.statusCode ?? 0 }))
+    })
+    request.setTimeout(2_000, () => request.destroy(new Error('probe timeout')))
+    request.on('error', reject)
+  })
+}
+
+/**
+ * Poll a URL until it answers successfully.
+ * @param url - URL to poll.
+ * @param timeoutMs - Readiness timeout.
+ * @param output - Captured process output, included in the failure message.
+ * @param ready - Predicate for an acceptable readiness status and body.
+ */
+async function waitForReady(
+  url: string,
+  timeoutMs: number,
+  output: () => string,
+  ready: (status: number, body: string) => boolean,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let lastError = 'no response'
+
+  while (Date.now() < deadline) {
+    try {
+      const probe = await httpProbe(url)
+      if (ready(probe.status, probe.body)) return
+      lastError = `HTTP ${probe.status}`
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+    await Bun.sleep(100)
+  }
+
+  const tail = output().trim().split('\n').slice(-20).join('\n')
+  throw new Error(
+    `startServer: ${url} was not ready within ${timeoutMs}ms (${lastError})` +
+      (tail ? `\n--- server output ---\n${tail}` : ''),
+  )
+}
+
+/**
+ * Boot the application's server entry on an ephemeral loopback port.
+ *
+ * The entry is spawned as a child process (the same shape as a managed
+ * deployment), so it can be the consumer's real server module. `HOST` and a
+ * free `PORT` are injected; `NODE_ENV` defaults to `production` for
+ * deterministic output and can be overridden through `env`.
+ * @param options - Startup options.
+ * @returns A handle with the base URL, an idempotent stop, and `visit`.
+ */
+export async function startServer(
+  options: StartServerOptions,
+): Promise<ServerHandle> {
+  const {
+    cwd = process.cwd(),
+    development = false,
+    entry,
+    env = {},
+    readyBody,
+    readyPath = '/api/health',
+    readyStatus = status => status >= 200 && status < 400,
+    timeoutMs = 30_000,
+  } = options
+  const reservation = reservePort()
+  const { port } = reservation
+  const proc = Bun.spawn([process.execPath, entry], {
+    cwd,
+    env: {
+      ...process.env,
+      ...env,
+      HOST: '127.0.0.1',
+      NODE_ENV: env.NODE_ENV ?? (development ? 'development' : 'production'),
+      PORT: String(port),
+    },
+    stderr: 'pipe',
+    stdout: 'pipe',
+  })
+
+  const decoder = new TextDecoder()
+  let output = ''
+  const drain = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
+    for await (const chunk of stream) output += decoder.decode(chunk)
+  }
+  void drain(proc.stdout)
+  void drain(proc.stderr)
+
+  const url = `http://127.0.0.1:${port}`
+  let exitCode: number | null = null
+  let exit: Promise<number> | null = null
+  const exited = proc.exited.then(code => {
+    exitCode = code
+    return code
+  })
+  const stop = async (): Promise<number> => {
+    if (exit) return exit
+    proc.kill()
+    exit = exited
+    const code = await exit
+    reservation.release()
+    return code
+  }
+
+  try {
+    const ready = waitForReady(
+      `${url}${readyPath}`,
+      timeoutMs,
+      () => output,
+      (status, body) => {
+        if (!readyStatus(status)) return false
+        if (readyBody === undefined) return true
+        try {
+          return readyBody(JSON.parse(body))
+        } catch {
+          return false
+        }
+      },
+    )
+    void ready.catch(() => undefined)
+    await Promise.race([
+      ready,
+      exited.then(code => {
+        throw new Error(
+          `startServer: ${url} exited before ready (code ${code})` +
+            (output.trim() ? `\n--- server output ---\n${output.trim()}` : ''),
+        )
+      }),
+    ])
+    /*
+     * A different process can win the free port after the probe releases it.
+     * If this child lost that race it exits immediately; reject instead of
+     * handing the caller a dead URL.
+     */
+    await Bun.sleep(20)
+    if (exitCode !== null) {
+      throw new Error(
+        `startServer: ${url} exited before ready (code ${exitCode})` +
+          (output.trim() ? `\n--- server output ---\n${output.trim()}` : ''),
+      )
+    }
+  } catch (error) {
+    await stop()
+    throw error
+  }
+
+  return { stop, url, visit: createVisit(url) }
+}
+
+/** The normalized identity of one server fixture. */
+interface ServerIdentity {
+  /** Resolved application working directory. */
+  readonly cwd: string,
+  /** Effective server development mode. */
+  readonly development: boolean,
+  /** Resolved application entry. */
+  readonly entry: string,
+  /** Effective child environment. */
+  readonly env: Readonly<Record<string, string>>,
+}
+
+/**
+ * Build the normalized identity for one application.
+ * @param options - Startup options.
+ * @param cwd - Resolved working directory.
+ * @param entry - Resolved entry.
+ * @returns The normalized identity.
+ */
+function serverIdentity(
+  options: StartServerOptions,
+  cwd: string,
+  entry: string,
+): ServerIdentity {
+  return {
+    cwd,
+    development: options.development ?? false,
+    entry,
+    env: options.env ?? {},
+  }
+}
+
+/**
+ * Hash one normalized server identity.
+ * @param identity - Normalized identity.
+ * @returns A stable key.
+ */
+function serverIdentityKey(identity: ServerIdentity): string {
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+}
+
+/*
+ * Run-scoped server fixture.
+ *
+ * `startServer` is the low-level primitive. `withServer` memoises one
+ * handle per server identity for the whole Bun test process; the testing
+ * preload stops every handle at teardown, including after failures and
+ * `SIGINT`/`SIGTERM`. No application server outlives the run.
+ */
+
+/** The `globalThis` property that holds the process-wide application registry. */
+const REGISTRY_PROPERTY = '__basisTestingServers'
+
+/** The process-local application registry. */
+interface ServerRegistry {
+  /** Handles being booted or already running, keyed by server identity. */
+  handles: Map<string, Promise<ServerHandle>>,
+  /** Whether teardown has run; guards the idempotent stop and post-stop boots. */
+  stopped: boolean,
+}
+
+/**
+ * The process-wide registry, created on first use.
+ * @returns The shared registry.
+ */
+function registry(): ServerRegistry {
+  const scope = globalThis as unknown as Record<string, unknown>
+  const existing = scope[REGISTRY_PROPERTY] as ServerRegistry | undefined
+  if (existing) return existing
+
+  const created: ServerRegistry = { handles: new Map(), stopped: false }
+  scope[REGISTRY_PROPERTY] = created
+  return created
+}
+
+/**
+ * Boot one application for this test run.
+ *
+ * Every test file in the run shares the process-local handle; the testing
+ * preload stops it at teardown, including after failures and `SIGINT`/`SIGTERM`.
+ *
+ * The identity is the **resolved** `(cwd, entry)` plus the environment and
+ * development mode, so equivalent entry spellings address one application.
+ * @param options - Startup options; `cwd` and `entry` identify the application.
+ * @returns The shared application handle.
+ * @throws {Error} When called after the process-local applications have been
+ *   stopped, so a post-teardown caller cannot create a server the preload will
+ *   not own.
+ */
+export async function withServer(
+  options: StartServerOptions,
+): Promise<ServerHandle> {
+  const { handles, stopped } = registry()
+  if (stopped) {
+    throw new Error(
+      'withServer cannot boot after the process-local applications were stopped',
+    )
+  }
+
+  const cwd = resolvePath(options.cwd ?? process.cwd())
+  const entry = resolvePath(cwd, options.entry)
+  const identity = serverIdentity(options, cwd, entry)
+  const key = serverIdentityKey(identity)
+  const existing = handles.get(key)
+  if (existing) return await existing
+
+  const booting = startServer({
+    ...options,
+    cwd,
+    development: identity.development,
+    entry,
+    env: {
+      ...options.env,
+      BASIS_MANAGED_DATABASE_INSTALL: databaseInstall(),
+    },
+  }).then(handle => {
+    const stop = handle.stop
+    handle.stop = async () => {
+      const code = await stop()
+      /*
+       * A stopped handle must not satisfy a later withServer call. Test
+       * files commonly share one server identity and can stop it before
+       * another file asks for it in the same process.
+       */
+      if (handles.get(key) === booting) handles.delete(key)
+      return code
+    }
+    return handle
+  })
+  handles.set(key, booting)
+
+  try {
+    return await booting
+  } catch (error) {
+    handles.delete(key)
+    throw error
+  }
+}
+
+/**
+ * Stop every process-local application. Idempotent, so normal end-of-run
+ * teardown and interruption handlers cannot double-stop.
+ */
+export async function stopServers(): Promise<void> {
+  const scope = registry()
+  if (scope.stopped) return
+  scope.stopped = true
+
+  const pending = [...scope.handles.values()]
+  scope.handles.clear()
+  await Promise.allSettled(pending.map(handle => handle.then(app => app.stop(), () => undefined)))
+}

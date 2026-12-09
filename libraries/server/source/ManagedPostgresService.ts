@@ -5,6 +5,7 @@ import { chmod, open, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { Directory } from '../../utilities'
 import { directories } from '../../utilities'
+import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
 
 /**
  * Resolve the stable per-installation managed database identity.
@@ -53,6 +54,8 @@ export interface ManagedServiceConnection {
 export interface ManagedPostgresServiceOptions {
   /** Managed PostgreSQL image; defaults to `postgres:17-alpine`. */
   readonly image?: string,
+  /** Installation root; defaults to the process working directory. */
+  readonly installation?: string,
 }
 
 /** Durable phase of an interrupted cutover. */
@@ -72,14 +75,77 @@ export interface CutoverJournal {
   readonly version: 1,
 }
 
+/** The service operations needed to reconcile one interrupted cutover journal. */
+export interface CutoverRecoveryService {
+  clearCutover(): Promise<void>,
+  readonly containerName: string,
+  containerState(): Promise<ManagedContainerState>,
+  copyVolume(source: string, target: string, image: string): Promise<void>,
+  createContainer(name: string, volume: string, image: string, secret: string): Promise<void>,
+  createVolume(name?: string): Promise<void>,
+  removeContainer(name?: string): Promise<void>,
+  removeVolume(name?: string): Promise<void>,
+  secret(create: boolean): Promise<{ readonly file: string, readonly password: string }>,
+  volumeExists(name?: string): Promise<boolean>,
+  readonly volumeName: string,
+  waitReady(name?: string): Promise<void>,
+}
+
 /**
- * Extract the published localhost port from `docker port` output.
- * @param output - Output such as `127.0.0.1:49152`.
- * @returns The port, or null when no port was published.
+ * Reconcile one interrupted cutover journal through the managed service.
+ * @param journal - Persisted cutover journal, or null when none exists.
+ * @param service - Service operations used for discovery and recovery.
+ * @throws {Error} When a committed source or recovery volume is missing.
  */
-export function publishedPort(output: string): number | null {
-  const match = /:(\d+)\s*$/m.exec(output.trim())
-  return match ? Number(match[1]) : null
+export async function reconcileCutoverJournal(
+  journal: CutoverJournal | null,
+  service: CutoverRecoveryService,
+): Promise<void> {
+  if (!journal) return
+  if (journal.phase === 'committed') {
+    if (!await service.volumeExists()) {
+      throw new Error(
+        'Database cutover was committed but the stable volume is missing; refusing to provision an empty replacement',
+      )
+    }
+    await service.clearCutover()
+    return
+  }
+  const hasSource = await service.volumeExists()
+  if (journal.phase === 'prepared' && hasSource) {
+    const state = await service.containerState()
+    if (state === 'missing') {
+      const secret = await service.secret(false)
+      await service.createContainer(
+        service.containerName,
+        service.volumeName,
+        journal.sourceImage,
+        secret.file,
+      )
+      await service.waitReady()
+    }
+    await service.clearCutover()
+    return
+  }
+  if (!await service.volumeExists(journal.recoveryVolume)) {
+    throw new Error(
+      `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
+      'refusing to provision an empty replacement',
+    )
+  }
+  await service.removeContainer()
+  await service.removeVolume()
+  await service.createVolume()
+  await service.copyVolume(journal.recoveryVolume, service.volumeName, journal.sourceImage)
+  const secret = await service.secret(false)
+  await service.createContainer(
+    service.containerName,
+    service.volumeName,
+    journal.sourceImage,
+    secret.file,
+  )
+  await service.waitReady()
+  await service.clearCutover()
 }
 
 /**
@@ -106,20 +172,23 @@ export class ManagedPostgresService {
    * @param options - Image override.
    */
   constructor(options: ManagedPostgresServiceOptions = {}) {
-    this.installation = resolve(process.cwd())
+    this.installation = resolve(
+      options.installation ?? Bun.env.BASIS_MANAGED_DATABASE_INSTALL ?? process.cwd(),
+    )
     this.identity = managedDatabaseIdentity(this.installation)
     this.containerName = `basis-postgres-${this.identity}`
     this.volumeName = this.containerName
     this.image = options.image ?? MANAGED_IMAGE
-    this.#database = directories('database')
+    this.#database = directories('database', this.installation)
   }
 
   /**
    * Reconcile the stable service and resolve its administrative connection.
    * @param authorization - Whether to provision the restricted app role.
+   * @param schema - Application schema for the restricted role search path.
    * @returns Owner and optional application URLs.
    */
-  async ensure(authorization = false): Promise<ManagedServiceConnection> {
+  async ensure(authorization = false, schema?: string): Promise<ManagedServiceConnection> {
     if (!Bun.which('docker')) throw new Error(DOCKER_REQUIRED)
     await this.#reconcileCutover()
     const state = await this.containerState()
@@ -135,7 +204,12 @@ export class ManagedPostgresService {
     const port = await this.publishedPort(this.containerName)
     const ownerUrl = this.databaseUrl(MANAGED_DATABASE, secret.password, port)
     if (!authorization) return { ownerUrl, port }
-    const appUrl = await this.provisionApplicationRole(ownerUrl)
+    const appUrl = await this.provisionApplicationRole(
+      ownerUrl,
+      MANAGED_APP_ROLE,
+      port,
+      schema,
+    )
     return { appUrl, ownerUrl, port }
   }
 
@@ -162,12 +236,14 @@ export class ManagedPostgresService {
    * @param ownerUrl - Administrative owner connection.
    * @param appRole - Application role name.
    * @param port - Published loopback port; defaults to the stable service.
+   * @param schema - Application schema for the role search path.
    * @returns The restricted application URL.
    */
   async provisionApplicationRole(
     ownerUrl: string,
     appRole = MANAGED_APP_ROLE,
     port?: number,
+    schema?: string,
   ): Promise<string> {
     const password = await this.applicationSecret()
     const admin = new BunSQL(ownerUrl)
@@ -187,6 +263,13 @@ export class ManagedPostgresService {
         END $$;
       `).simple()
       await admin.unsafe(`GRANT CONNECT ON DATABASE "${MANAGED_DATABASE}" TO "${appRole}"`).simple()
+      const quotedRole = `"${appRole.replaceAll('"', '""')}"`
+      const searchPath = schema !== undefined && schema !== 'public'
+        ? `"${schema.replaceAll('"', '""')}", public, basis, pg_temp`
+        : 'public, basis, pg_temp'
+      await admin.unsafe(
+        `ALTER ROLE ${quotedRole} SET search_path TO ${searchPath}`,
+      ).simple()
     } finally {
       await admin.close()
     }
@@ -285,52 +368,7 @@ export class ManagedPostgresService {
    * @throws {Error} When the recovery volume or journal is missing or malformed.
    */
   async #reconcileCutover(): Promise<void> {
-    const journal = await this.#readCutover()
-    if (!journal) return
-    if (journal.phase === 'committed') {
-      if (!await this.volumeExists()) {
-        throw new Error(
-          'Database cutover was committed but the stable volume is missing; refusing to provision an empty replacement',
-        )
-      }
-      await this.clearCutover()
-      return
-    }
-    const hasSource = await this.volumeExists()
-    if (journal.phase === 'prepared' && hasSource) {
-      const state = await this.containerState()
-      if (state === 'missing') {
-        const secret = await this.secret(false)
-        await this.createContainer(
-          this.containerName,
-          this.volumeName,
-          journal.sourceImage,
-          secret.file,
-        )
-        await this.waitReady()
-      }
-      await this.clearCutover()
-      return
-    }
-    if (!await this.volumeExists(journal.recoveryVolume)) {
-      throw new Error(
-        `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
-        'refusing to provision an empty replacement',
-      )
-    }
-    await this.removeContainer()
-    await this.removeVolume()
-    await this.createVolume()
-    await this.copyVolume(journal.recoveryVolume, this.volumeName, journal.sourceImage)
-    const secret = await this.secret(false)
-    await this.createContainer(
-      this.containerName,
-      this.volumeName,
-      journal.sourceImage,
-      secret.file,
-    )
-    await this.waitReady()
-    await this.clearCutover()
+    await reconcileCutoverJournal(await this.#readCutover(), this)
   }
 
   /**
@@ -529,7 +567,7 @@ export class ManagedPostgresService {
   async publishedPort(name = this.containerName): Promise<number> {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const result = await runAsync`docker port ${name} ${`${MANAGED_PORT}/tcp`}`
-      const port = publishedPort(result.stdout)
+      const port = parsePublishedPort(result.stdout)
       if (port !== null) return port
       await Bun.sleep(READY_POLL_MS)
     }

@@ -1,42 +1,86 @@
 import { afterAll } from 'bun:test'
-import { stopApplications } from './application'
-import { closeRuntime, getBrowser } from './browser'
-import { cleanupRun } from './lifecycle'
+import { closeRuntime, prepareBrowser } from './browser'
+import { disposeE2E, prepareE2E } from './e2eEnvironment'
+import { preparedLane } from './lane'
+import { cleanupRun, cleanupStep } from './lifecycle'
+import { stopServers } from './server'
 import { cleanupTempDirectories, isolateTempDirectories } from './tempDirectory'
 import { pruneSnapshots } from './test'
 
-import './happydom'
-import '../react/testing/bun/register'
-
 /*
- * Isolate the process temp directory before the suite runs, so every test — and
- * every dependency or spawned child — writes inside `./.basis/tmp`, which the
- * run removes when it ends.
+ * One preload owns the run lane and, eventually, the complete E2E environment.
+ * The invoking command selects the lane; test registration rejects files from
+ * any other lane.
  */
-isolateTempDirectories()
 
-/* Warm the run-scoped browser during preload when an integration lane opts in. */
-if (Bun.env.BASIS_SNAPSHOT_PRELOAD === '1') void getBrowser().catch(() => undefined)
+const lane = preparedLane()
 
-afterAll(() => { pruneSnapshots() })
-afterAll(cleanupRun)
-afterAll(stopApplications)
-afterAll(closeRuntime)
-afterAll(cleanupTempDirectories)
+let teardownRun: Promise<void> | null = null
 
 /**
- * Stop run-scoped application servers and the snapshot runtime, remove the
- * project temp root and its managed Docker resources, then exit, when the run
- * is interrupted.
- * @param code - The exit code to report after teardown.
+ * Tear down the run exactly once, in dependency order.
+ *
+ * Every operation is attempted even when an earlier one fails. The retained
+ * promise makes repeated calls (test completion, a signal, and a failed
+ * preparation) share one cleanup.
+ * @returns A promise that settles when teardown finishes.
+ */
+const teardown = (): Promise<void> => {
+  if (teardownRun) return teardownRun
+  const errors: Error[] = []
+  teardownRun = (async () => {
+    await cleanupStep('snapshot pruning', pruneSnapshots, errors)
+    await cleanupStep('browser shutdown', closeRuntime, errors)
+    await cleanupStep('server shutdown', stopServers, errors)
+    await cleanupStep('E2E environment shutdown', disposeE2E, errors)
+    await cleanupStep('registered run cleanup', cleanupRun, errors)
+    await cleanupStep('temporary directory cleanup', cleanupTempDirectories, errors)
+    if (errors.length > 0) {
+      throw new AggregateError(errors, `Basis: ${errors.length} teardown operation(s) failed`)
+    }
+  })()
+  return teardownRun
+}
+
+afterAll(teardown)
+
+/**
+ * Run the same teardown path after an interruption.
+ * @param code - Exit code to report.
  */
 const onSignal = (code: number): void => {
-  void Promise.allSettled([cleanupRun(), stopApplications(), closeRuntime()])
-    .finally(() => {
-      cleanupTempDirectories()
-      process.exit(code)
-    })
+  void teardown()
+    .catch(error => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`))
+    .finally(() => process.exit(code))
 }
 
 process.once('SIGINT', () => onSignal(130))
 process.once('SIGTERM', () => onSignal(143))
+
+const preparation = (async () => {
+  isolateTempDirectories()
+  if (lane === 'e2e') {
+    await import('../react/testing/bun/register')
+    await prepareE2E()
+    return
+  }
+  await import('./happydom')
+  await import('../react/testing/bun/register')
+  if (lane === 'screenshots') await prepareBrowser()
+})()
+
+try {
+  await preparation
+} catch (error) {
+  try {
+    await teardown()
+  } catch (cleanupError) {
+    const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+    if (error instanceof Error) {
+      error.message = `${error.message}\n\nBasis: teardown also failed:\n${detail}`
+    } else {
+      process.stderr.write(`Basis: teardown also failed: ${detail}\n`)
+    }
+  }
+  throw error
+}

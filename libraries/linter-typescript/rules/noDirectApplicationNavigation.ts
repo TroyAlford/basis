@@ -1,8 +1,8 @@
 /**
  * Bans direct navigation in browser-backed consumer tests.
  *
- * `useApplication` returns the shared application handle. Browser journeys
- * navigate through `app.visit(path, fn)`; there is no second navigation API.
+ * The `e2e()` context exposes `browser.visit(path, fn)`; there is no second
+ * application navigation API.
  */
 
 import type { Rule, Scope } from 'eslint'
@@ -157,7 +157,7 @@ export const noDirectApplicationNavigation: Rule.RuleModule = {
     messages: {
       noDirectApplicationNavigation: [
         'Direct application navigation through `{{method}}()` is not allowed.',
-        ' Use `useApplication` from `basis/testing` and navigate with `app.visit(path, fn)` instead.',
+        ' Use `browser.visit(path, fn)` from the canonical `e2e()` context.',
       ].join(''),
     },
     schema: [],

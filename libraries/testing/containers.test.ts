@@ -1,79 +1,48 @@
-import type { CommandResult } from 'basis/utilities'
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
-import type { CommandRunner } from './containers'
 import { reapDeadOwners, reapInstallRoots } from './containers'
-import { tempDirectory, tempRoot } from './tempDirectory'
+import { projectTempRoot, tempDirectory } from './tempDirectory'
 
-/** One fake container in the runner's Docker state. */
-interface FakeContainer {
-  /** Container id. */
-  readonly id: string,
-  /** Installation label value, when present. */
-  readonly install?: string,
-  /** Owner pid label value, when present. */
-  readonly owner?: string,
+/** One mocked Docker command result. */
+interface DockerReply {
+  /** Process exit code. */
+  exitCode: number,
+  /** Standard error text. */
+  stderr?: string,
+  /** Standard output text. */
+  stdout?: string,
 }
 
-/** One fake volume in the runner's Docker state. */
-interface FakeVolume {
-  /** Installation label value, when present. */
-  readonly install?: string,
-  /** Volume name. */
-  readonly name: string,
-}
-
-/** Fake Docker state plus the commands the reaper issued. */
-interface FakeDocker {
-  /** Every command issued, including the leading `docker`. */
-  readonly calls: string[][],
-  /** Containers the fake daemon reports. */
-  readonly containers: readonly FakeContainer[],
-  /** Volumes the fake daemon reports. */
-  readonly volumes: readonly FakeVolume[],
-}
+/** The active Bun.spawnSync spy, restored after each case. */
+let activeSpy: ReturnType<typeof spyOn> | null = null
 
 /**
- * Build a successful Docker result.
- * @param lines - Output lines.
- * @returns The captured result.
+ * Install one scoped Bun.spawnSync fake for the reaper commands.
+ * @param handler - Reply for one argv, including the leading `docker`.
+ * @returns The command calls recorded during the test.
  */
-function result(lines: string[] = []): CommandResult {
-  return { exitCode: 0, lines, stderr: '', stdout: lines.join('\n') }
+function mockDocker(handler: (argv: readonly string[]) => DockerReply): string[][] {
+  const calls: string[][] = []
+  activeSpy = spyOn(Bun, 'spawnSync').mockImplementation(((command: string[]) => {
+    calls.push([...command])
+    const reply = handler(command)
+    return {
+      exitCode: reply.exitCode,
+      stderr: Buffer.from(reply.stderr ?? ''),
+      stdout: Buffer.from(reply.stdout ?? ''),
+    }
+  }) as typeof Bun.spawnSync)
+  return calls
 }
 
-/**
- * Build a runner that answers the reaper's listing commands from fake state.
- * @param state - Fake Docker state; records every issued command.
- * @returns The injectable runner.
- */
-function runnerFor(state: FakeDocker): CommandRunner {
-  return (command, args) => {
-    state.calls.push([command, ...args])
-    const filterAt = args.indexOf('--filter')
-    const filter = filterAt >= 0 ? args[filterAt + 1] : ''
-    if (args[0] === 'ps' && filter === 'label=basis.test=1') {
-      return result(state.containers
-        .filter(container => container.owner !== undefined)
-        .map(container => `${container.id}\t${container.owner}`))
-    }
-    if (args[0] === 'ps' && filter === 'label=basis.install') {
-      return result(state.containers
-        .filter(container => container.install !== undefined)
-        .map(container => `${container.id}\t${container.install}`))
-    }
-    if (args[0] === 'volume' && args[1] === 'ls') {
-      return result(state.volumes
-        .filter(volume => volume.install !== undefined)
-        .map(volume => `${volume.name}\t${volume.install}`))
-    }
-    return result()
-  }
-}
+afterEach(() => {
+  activeSpy?.mockRestore()
+  activeSpy = null
+})
 
 /**
- * Collect the removal commands a fake runner recorded.
- * @param calls - Commands issued to the fake runner.
+ * Collect removal commands from the recorded invocations.
+ * @param calls - Recorded argv arrays.
  * @returns Removal argv arrays.
  */
 function removals(calls: readonly string[][]): string[][] {
@@ -81,56 +50,128 @@ function removals(calls: readonly string[][]): string[][] {
 }
 
 describe('testing/containers reaper', () => {
-  test('removes managed resources installed under the project temp root', () => {
-    const install = tempDirectory('basis-context-owned-')
-    const state: FakeDocker = {
-      calls: [],
-      containers: [{ id: 'owned-container', install }],
-      volumes: [{ install, name: 'owned-volume' }],
-    }
+  test('removes only resources installed under the owned root', async () => {
+    const owned = tempDirectory('basis-context-owned-')
+    const sibling = join(projectTempRoot(), 'sibling-root')
+    const production = join(import.meta.dir, 'stable-checkout')
+    const calls = mockDocker(argv => {
+      if (argv[1] === 'ps' && argv.some(value => value === 'label=basis.install')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            `owned-container\t${owned}`,
+            `sibling-container\t${sibling}`,
+            `production-container\t${production}`,
+          ].join('\n'),
+        }
+      }
+      if (argv[1] === 'volume' && argv[2] === 'ls') {
+        return {
+          exitCode: 0,
+          stdout: [
+            `owned-volume\t${owned}`,
+            `sibling-volume\t${sibling}`,
+          ].join('\n'),
+        }
+      }
+      return { exitCode: 0 }
+    })
 
-    reapInstallRoots([tempRoot()], runnerFor(state))
+    await reapInstallRoots([owned])
 
-    expect(removals(state.calls)).toEqual([
+    expect(removals(calls)).toEqual([
       ['docker', 'rm', '-f', '-v', 'owned-container'],
       ['docker', 'volume', 'rm', '-f', 'owned-volume'],
     ])
   })
 
-  test('leaves another project and a stable checkout alone', () => {
-    const other = join(import.meta.dir, 'foreign-checkout')
-    const stable = join(import.meta.dir, 'stable-checkout')
-    const state: FakeDocker = {
-      calls: [],
-      containers: [
-        { id: 'foreign-container', install: other },
-        { id: 'stable-container', install: stable },
-      ],
-      volumes: [
-        { install: other, name: 'foreign-volume' },
-        { install: stable, name: 'stable-volume' },
-      ],
-    }
+  test('continues volume cleanup after container discovery fails', async () => {
+    const owned = tempDirectory('basis-context-list-failure-')
+    const calls = mockDocker(argv => {
+      if (argv[1] === 'ps') {
+        return { exitCode: 1, stderr: 'container list failed' }
+      }
+      if (argv[1] === 'volume' && argv[2] === 'ls') {
+        return { exitCode: 0, stdout: `owned-volume\t${owned}` }
+      }
+      return { exitCode: 0 }
+    })
 
-    reapInstallRoots([tempRoot()], runnerFor(state))
-
-    expect(removals(state.calls)).toEqual([])
+    await expect(reapInstallRoots([owned])).rejects.toThrow('container list failed')
+    expect(removals(calls)).toEqual([
+      ['docker', 'volume', 'rm', '-f', 'owned-volume'],
+    ])
   })
 
-  test('removes test containers whose owner process is gone', () => {
+  test('continues volume cleanup after container removal fails', async () => {
+    const owned = tempDirectory('basis-context-remove-failure-')
+    const calls = mockDocker(argv => {
+      if (argv[1] === 'ps') {
+        return { exitCode: 0, stdout: `owned-container\t${owned}` }
+      }
+      if (argv[1] === 'volume' && argv[2] === 'ls') {
+        return { exitCode: 0, stdout: `owned-volume\t${owned}` }
+      }
+      if (argv[1] === 'rm') {
+        return { exitCode: 1, stderr: 'container removal failed' }
+      }
+      return { exitCode: 0 }
+    })
+
+    await expect(reapInstallRoots([owned])).rejects.toThrow('container removal failed')
+    expect(removals(calls)).toEqual([
+      ['docker', 'rm', '-f', '-v', 'owned-container'],
+      ['docker', 'volume', 'rm', '-f', 'owned-volume'],
+    ])
+  })
+
+  test('continues after run throws while removing one owned container', async () => {
+    const owned = tempDirectory('basis-context-thrown-removal-')
+    const calls = mockDocker(argv => {
+      if (argv[1] === 'ps') {
+        return {
+          exitCode: 0,
+          stdout: [
+            `owned-a\t${owned}`,
+            `owned-b\t${owned}`,
+          ].join('\n'),
+        }
+      }
+      if (argv[1] === 'volume' && argv[2] === 'ls') {
+        return { exitCode: 0, stdout: `owned-volume\t${owned}` }
+      }
+      if (argv[1] === 'rm' && argv.includes('owned-a')) {
+        throw new Error('spawn exploded')
+      }
+      return { exitCode: 0 }
+    })
+
+    await expect(reapInstallRoots([owned])).rejects.toThrow('spawn exploded')
+    expect(removals(calls)).toEqual([
+      ['docker', 'rm', '-f', '-v', 'owned-a'],
+      ['docker', 'rm', '-f', '-v', 'owned-b'],
+      ['docker', 'volume', 'rm', '-f', 'owned-volume'],
+    ])
+  })
+
+  test('removes test containers whose owner process is gone', async () => {
     const dead = 2_147_483_647
-    const state: FakeDocker = {
-      calls: [],
-      containers: [
-        { id: 'dead-owner', owner: String(dead) },
-        { id: 'live-owner', owner: String(process.pid) },
-      ],
-      volumes: [],
-    }
+    const calls = mockDocker(argv => {
+      if (argv[1] === 'ps' && argv.some(value => value === 'label=basis.test=1')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            `dead-owner\t${dead}`,
+            `live-owner\t${process.pid}`,
+          ].join('\n'),
+        }
+      }
+      return { exitCode: 0 }
+    })
 
-    reapDeadOwners(runnerFor(state))
+    await reapDeadOwners()
 
-    expect(removals(state.calls)).toEqual([
+    expect(removals(calls)).toEqual([
       ['docker', 'rm', '-f', '-v', 'dead-owner'],
     ])
   })

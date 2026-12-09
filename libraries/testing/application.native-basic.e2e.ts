@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { useApplication } from './application'
+import { withServer } from './server'
 
 const fixture = new URL('../../testing/native-production/basic', import.meta.url).pathname
 
@@ -8,7 +8,7 @@ const fixture = new URL('../../testing/native-production/basic', import.meta.url
  * @param entry - Fixture server entrypoint.
  */
 async function verify(entry: string): Promise<void> {
-  const app = await useApplication({ cwd: fixture, entry, timeoutMs: 15_000 })
+  const app = await withServer({ cwd: fixture, entry, timeoutMs: 15_000 })
 
   try {
     const sockets: string[] = []
@@ -43,8 +43,8 @@ async function verify(entry: string): Promise<void> {
 
 test('serves a standalone TypeScript HTML application in production mode', async () => {
   await verify('./serve.ts')
-}, 45_000)
+})
 
 test('has the same basic result through a Bun.serve monkeypatch', async () => {
   await verify('./serve-monkey.ts')
-}, 45_000)
+})

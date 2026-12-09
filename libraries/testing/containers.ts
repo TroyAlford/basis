@@ -1,7 +1,7 @@
 import { Logger } from 'basis/logger'
-import type { CommandResult } from 'basis/utilities'
 import { run } from 'basis/utilities'
 import { resolve, sep } from 'node:path'
+import { cleanupStep } from './lifecycle'
 
 /** Label marking a Docker resource as owned by a test run. */
 const TEST_LABEL = 'basis.test'
@@ -10,10 +10,7 @@ const OWNER_LABEL = 'basis.test.owner'
 /** Label recording the installation directory that owns a managed resource. */
 const INSTALL_LABEL = 'basis.install'
 
-/** A synchronous command runner whose output can be supplied by a test. */
-export type CommandRunner = (command: string, args: readonly string[]) => CommandResult
-
-/** Quiet runner used by housekeeping sweeps so cleanup never adds test noise. */
+/** Quiet logger used by housekeeping sweeps so cleanup never adds test noise. */
 const quiet = new Logger({ silent: true })
 
 /** One listed Docker resource and the value of the label being read. */
@@ -26,14 +23,6 @@ interface ListedResource {
 
 /** Whether the fixture sweep has already run in this process. */
 let swept = false
-
-/**
- * Run one Docker command without logging.
- * @param command - Executable name.
- * @param args - Command arguments.
- * @returns The captured result.
- */
-const defaultRunner: CommandRunner = (command, args) => run(command, args, { logger: quiet })
 
 /**
  * Docker labels applied to every run-scoped test container.
@@ -72,35 +61,37 @@ function splitRow(line: string): ListedResource {
 
 /**
  * List containers matching a filter, with one label value per row.
- * @param runner - Command runner.
  * @param filter - Docker label filter expression.
  * @param label - Label key to read.
  * @returns The matching containers.
+ * @throws {Error} When Docker cannot list containers.
  */
-function listContainers(
-  runner: CommandRunner,
-  filter: string,
-  label: string,
-): readonly ListedResource[] {
+function listContainers(filter: string, label: string): readonly ListedResource[] {
   const format = `{{.ID}}\t{{.Label "${label}"}}`
-  const result = runner('docker', ['ps', '-a', '--filter', filter, '--format', format])
+  const result = run('docker', ['ps', '-a', '--filter', filter, '--format', format], {
+    logger: quiet,
+  })
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.trim() || `docker ps exited with ${result.exitCode}`)
+  }
   return result.lines.map(splitRow)
 }
 
 /**
  * List volumes matching a filter, with one label value per row.
- * @param runner - Command runner.
  * @param filter - Docker label filter expression.
  * @param label - Label key to read.
  * @returns The matching volumes.
+ * @throws {Error} When Docker cannot list volumes.
  */
-function listVolumes(
-  runner: CommandRunner,
-  filter: string,
-  label: string,
-): readonly ListedResource[] {
+function listVolumes(filter: string, label: string): readonly ListedResource[] {
   const format = `{{.Name}}\t{{.Label "${label}"}}`
-  const result = runner('docker', ['volume', 'ls', '--filter', filter, '--format', format])
+  const result = run('docker', ['volume', 'ls', '--filter', filter, '--format', format], {
+    logger: quiet,
+  })
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.trim() || `docker volume ls exited with ${result.exitCode}`)
+  }
   return result.lines.map(splitRow)
 }
 
@@ -117,66 +108,115 @@ function within(candidate: string, root: string): boolean {
 }
 
 /**
+ * Remove one owned container and fail on a non-zero exit.
+ * @param id - Container id.
+ * @throws {Error} When Docker cannot remove the container.
+ */
+function removeContainer(id: string): void {
+  const result = run('docker', ['rm', '-f', '-v', id], { logger: quiet })
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.trim() || `docker rm exited with ${result.exitCode}`)
+  }
+}
+
+/**
+ * Remove one owned volume and fail on a non-zero exit.
+ * @param name - Volume name.
+ * @throws {Error} When Docker cannot remove the volume.
+ */
+function removeVolume(name: string): void {
+  const result = run('docker', ['volume', 'rm', '-f', name], { logger: quiet })
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.trim() || `docker volume rm exited with ${result.exitCode}`)
+  }
+}
+
+/**
+ * Throw collected cleanup failures after every independent operation was attempted.
+ * @param errors - Collected failures.
+ */
+function report(errors: readonly Error[]): void {
+  if (errors.length > 0) {
+    throw new AggregateError(
+      errors,
+      `Basis: ${errors.length} container cleanup operation(s) failed: ` +
+        errors.map(error => error.message).join('; '),
+    )
+  }
+}
+
+/**
  * Remove test containers whose owning test process is gone.
  *
  * A process cannot handle `SIGKILL`, so the next test run removes abandoned
  * labeled containers and their anonymous volumes. Containers owned by a live
  * process are left alone.
- * @param runner - Command runner.
+ * @throws {Error} When discovery or removal fails.
  */
-export function reapDeadOwners(runner: CommandRunner = defaultRunner): void {
-  for (const { id, label } of listContainers(runner, `label=${TEST_LABEL}=1`, OWNER_LABEL)) {
+export async function reapDeadOwners(): Promise<void> {
+  const errors: Error[] = []
+  let containers: readonly ListedResource[] = []
+  await cleanupStep('test container discovery', () => {
+    containers = listContainers(`label=${TEST_LABEL}=1`, OWNER_LABEL)
+  }, errors)
+  for (const { id, label } of containers) {
     const pid = Number(label)
     if (Number.isInteger(pid) && pid > 0 && alive(pid)) continue
-    void runner('docker', ['rm', '-f', '-v', id])
+    await cleanupStep(`test container ${id} removal`, () => removeContainer(id), errors)
   }
+  report(errors)
 }
 
 /**
  * Remove managed containers and named volumes owned by this run's temp roots.
  *
  * Managed PostgreSQL resources are labeled with the installation root that
- * owns them. A fixture that runs inside a `basis-run-*` temp directory owns
- * every resource installed below that root, so this sweep removes exactly
- * those containers and volumes at teardown — including the named data volume,
- * which `docker rm -v` does not remove on its own.
+ * owns them. A fixture that runs inside a process-private temp root owns every
+ * resource installed below that root, so this sweep removes exactly those
+ * containers and volumes at teardown — including the named data volume, which
+ * `docker rm -v` does not remove on its own.
  *
- * The sweep is scoped to the roots the current process created. A concurrent
- * run in another checkout, worktree, or sandbox — including one with a
- * different PID namespace or a private `/tmp` — owns different roots and is
- * never touched. Installations outside a run root (a worktree, an application
- * checkout, `BASIS_TEST_FIXTURE_ROOT`) are also never touched.
+ * Discovery and removal failures are collected independently. Callers retain
+ * the root when this throws so remediation remains possible.
  * @param roots - Temp roots created by the current process.
- * @param runner - Command runner.
+ * @throws {Error} When discovery or removal fails.
  */
-export function reapInstallRoots(
-  roots: readonly string[],
-  runner: CommandRunner = defaultRunner,
-): void {
+export async function reapInstallRoots(roots: readonly string[]): Promise<void> {
   if (roots.length === 0) return
   const owned = (installation: string): boolean => (
     installation !== '' && roots.some(root => within(installation, root))
   )
+  const errors: Error[] = []
+  let containers: readonly ListedResource[] = []
+  let volumes: readonly ListedResource[] = []
 
-  for (const { id, label } of listContainers(runner, `label=${INSTALL_LABEL}`, INSTALL_LABEL)) {
+  await cleanupStep('managed container discovery', () => {
+    containers = listContainers(`label=${INSTALL_LABEL}`, INSTALL_LABEL)
+  }, errors)
+  for (const { id, label } of containers) {
     if (!owned(label)) continue
-    void runner('docker', ['rm', '-f', '-v', id])
+    await cleanupStep(`managed container ${id} removal`, () => removeContainer(id), errors)
   }
 
-  for (const { id, label } of listVolumes(runner, `label=${INSTALL_LABEL}`, INSTALL_LABEL)) {
+  await cleanupStep('managed volume discovery', () => {
+    volumes = listVolumes(`label=${INSTALL_LABEL}`, INSTALL_LABEL)
+  }, errors)
+  for (const { id, label } of volumes) {
     if (!owned(label)) continue
-    void runner('docker', ['volume', 'rm', '-f', id])
+    await cleanupStep(`managed volume ${id} removal`, () => removeVolume(id), errors)
   }
+
+  report(errors)
 }
 
 /**
  * Reclaim test containers abandoned by an earlier run.
  *
  * Runs at most once per process, from the database and browser fixtures.
- * @param runner - Command runner, injectable for tests.
+ * @throws {Error} When discovery or removal fails.
  */
-export function reapDeadTestContainers(runner: CommandRunner = defaultRunner): void {
+export async function reapDeadTestContainers(): Promise<void> {
   if (swept) return
   swept = true
-  reapDeadOwners(runner)
+  await reapDeadOwners()
 }

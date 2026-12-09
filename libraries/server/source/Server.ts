@@ -24,7 +24,7 @@ import type { RouteContext } from '../types/RouteContext'
 import type { RouteRegistrar } from '../types/RouteRegistrar'
 import type { Socket, SocketHandlers } from '../types/Socket'
 import type { SseHandler } from '../types/SseChannel'
-import { runAsActor } from './ActorContext'
+import { runAsRequestActor } from './ActorContext'
 import { Authorization } from './Authorization'
 import type { ControllerClass } from './Controller'
 import type { ComposedRoute } from './ControllerRoutes'
@@ -34,6 +34,7 @@ import { Cookies, serializeCookie } from './Cookies'
 import type { Database, DatabaseOptions, ManagedDatabaseOptions, OwnerDatabase } from './Database'
 import { createDatabase, databaseOperations, NullDatabase, openAdmin } from './Database'
 import { DEV_SHELL_ROUTE, devShellDirectory, VENDOR_MARKER, writeDevShell, writeHydrationEntry } from './DevShell'
+import { EXECUTION_HEADER, ExecutionAssociationError, runWithExecution } from './ExecutionAssociation'
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
 import type { Graph } from './Graph'
@@ -149,6 +150,8 @@ export interface ServerOptions {
    * `PUBLIC_ORIGIN`, then the incoming request origin.
    */
   publicOrigin?: string,
+  /** Whether `start` installs process SIGINT/SIGTERM handlers. Defaults to true. */
+  signals?: boolean,
   /**
    * Release version reported by `/api/health` and embedded as runtime context.
    * Defaults to `VERSION`, then `development`. Alforge supplies this as the
@@ -157,6 +160,16 @@ export interface ServerOptions {
    * `package.json.version` is never the source.
    */
   version?: string,
+}
+
+/** One prepared database and reviewed migration artifact for embedded startup. */
+export interface PreparedServerInput {
+  /** The reviewed migration artifact already applied to the database. */
+  readonly artifact: MigrationArtifact,
+  /** The already connected canonical database capability. */
+  readonly database: Database,
+  /** Whether to require transactional E2E request associations. */
+  readonly execution?: boolean,
 }
 
 /**
@@ -188,6 +201,7 @@ export class Server<
   #closing: Promise<void> | null = null
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
+  #executionEnabled = false
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
   #lifecycleStartup: LifecycleHandler[] = []
@@ -341,6 +355,18 @@ export class Server<
   }
 
   /**
+   * Resolve the verified request identity without inheriting a test actor.
+   * @param request - The incoming request.
+   * @returns The canonical verified user id, or null.
+   */
+  async #resolveRequestIdentity(request: Request): Promise<string | null> {
+    const verified = this.#identity?.get(request) ?? null
+    if (!this.#authorization) return verified
+    const authorization = this.#authorization
+    return await runAsRequestActor({ id: null }, () => authorization.resolve(verified))
+  }
+
+  /**
    * Resolves the application context once for a request.
    * @param request - The incoming request.
    * @param identity - The verified canonical user id, or null.
@@ -413,20 +439,19 @@ export class Server<
     if (!match) return null
 
     if (!match.route.requiresContext) {
-      return match.route.handler(match.params, {
-        context: {} as AppContext,
-        db: this.#database,
-        identity: null,
-        logger: this.#logger,
-        request,
-      })
+      return await runAsRequestActor({ id: null }, async () => (
+        match.route.handler(match.params, {
+          context: {} as AppContext,
+          db: this.#database,
+          identity: null,
+          logger: this.#logger,
+          request,
+        })
+      ))
     }
 
-    const verified = this.#identity?.get(request) ?? null
-    const identity = this.#authorization
-      ? await this.#authorization.resolve(verified)
-      : verified
-    return runAsActor({ id: identity }, async () => {
+    const identity = await this.#resolveRequestIdentity(request)
+    return await runAsRequestActor({ id: identity }, async () => {
       const resolved = await this.#resolveContext(request, identity)
       const context: RouteContext<AppContext> = {
         context: resolved.context,
@@ -468,6 +493,12 @@ export class Server<
       for (const [template, handler] of this.#sse.entries()) {
         const params = parseTemplateURI(target, template)
         if (!params) continue
+        if (this.#executionEnabled) {
+          return new Response(
+            'Basis: SSE execution is not supported in transactional E2E',
+            { status: 501 },
+          )
+        }
         if (request.method !== 'GET') {
           return new Response(null, {
             headers: { allow: 'GET' },
@@ -475,11 +506,8 @@ export class Server<
             statusText: 'Method Not Allowed',
           })
         }
-        const verified = this.#identity?.get(request) ?? null
-        const identity = this.#authorization
-          ? await this.#authorization.resolve(verified)
-          : verified
-        return runAsActor({ id: identity }, async () => {
+        const identity = await this.#resolveRequestIdentity(request)
+        return await runAsRequestActor({ id: identity }, async () => {
           const resolved = await this.#resolveContext(request, identity)
           const context = {
             context: resolved.context,
@@ -638,11 +666,10 @@ export class Server<
    * @returns The UI response.
    */
   async handleUI(request?: Request): Promise<Response> {
-    const verified = request && this.#identity ? this.#identity.get(request) : null
-    const identity = this.#authorization ? await this.#authorization.resolve(verified) : verified
+    const identity = request ? await this.#resolveRequestIdentity(request) : null
     const runtime: BasisRuntime = { ...this.runtime, identity }
 
-    return runAsActor({ id: identity }, async () => {
+    return await runAsRequestActor({ id: identity }, async () => {
       const resolved = request
         ? await this.#resolveContext(request, identity)
         : { context: {} as AppContext, cookies: [], headers: new Headers() }
@@ -988,19 +1015,25 @@ export class Server<
    * @param options.idleTimeout - HTTP idle timeout in seconds (`idleTimeout` for `Bun.serve`).
    * @param options.logger - Log sink for lifecycle output.
    * @param options.port - The port to bind.
+   * @param options.signals - Whether to install process signal handlers; defaults to true.
    * @param options.publicOrigin - Trusted public origin for vendor scripts.
    * @param options.version - The release version reported by `/api/health`.
+   * @param prepared - Prepared database and artifact for embedded startup.
    * @returns The server.
    */
-  start = ({
-    hmr,
-    hostname = Bun.env.HOST ?? '127.0.0.1',
-    idleTimeout,
-    logger,
-    port = Number(Bun.env.PORT ?? 80),
-    publicOrigin = nonEmpty(Bun.env.PUBLIC_ORIGIN) ?? undefined,
-    version = Bun.env.VERSION ?? 'development',
-  }: ServerOptions = {}): this => {
+  start = (options: ServerOptions = {}, prepared?: PreparedServerInput): this => {
+    const {
+      hmr,
+      hostname = Bun.env.HOST ?? '127.0.0.1',
+      idleTimeout,
+      logger,
+      port = Number(Bun.env.PORT ?? 80),
+      publicOrigin = nonEmpty(Bun.env.PUBLIC_ORIGIN) ?? undefined,
+      signals = true,
+      version = Bun.env.VERSION ?? 'development',
+    } = options
+    if (prepared) this.#assertPreparedArtifact(prepared.artifact)
+    this.#executionEnabled = prepared?.execution ?? false
     assertBasisServerCompatible()
     this.#lifecycleStartupRun = null
     this.#lifecycleShutdownRun = null
@@ -1050,22 +1083,28 @@ export class Server<
       this.#assets ? [this.#assets] : [],
     )
 
-    let databaseOptions: ManagedDatabaseOptions = this.#databaseOptions ?? {}
-    if (this.#graph) {
-      databaseOptions = {
-        ...databaseOptions,
-        authorization: true,
-        entities: this.#graph.definitions,
+    if (prepared) {
+      this.#database = prepared.database
+      this.#schemaExpectation = prepared.artifact
+    } else {
+      let databaseOptions: ManagedDatabaseOptions = this.#databaseOptions ?? {}
+      if (this.#graph) {
+        databaseOptions = {
+          ...databaseOptions,
+          authorization: true,
+          entities: this.#graph.definitions,
+          schema: this.#graph.schema,
+        }
+      }
+      if (this.#databaseOptions || this.#graph) {
+        this.#database = createDatabase(databaseOptions)
       }
     }
-    if (this.#databaseOptions || this.#graph) {
-      this.#database = createDatabase(databaseOptions)
-      if (this.#graph) {
-        this.#authorization = new Authorization({
-          database: this.#database,
-          graph: this.#graph,
-        })
-      }
+    if (this.#graph) {
+      this.#authorization = new Authorization({
+        database: this.#database,
+        graph: this.#graph,
+      })
     }
     const databaseReady = this.#databaseReady()
 
@@ -1100,8 +1139,10 @@ export class Server<
       },
     } as Bun.Serve.Options<SocketData>)
 
-    process.on('SIGINT', this.#handleSignal)
-    process.on('SIGTERM', this.#handleSignal)
+    if (signals) {
+      process.on('SIGINT', this.#handleSignal)
+      process.on('SIGTERM', this.#handleSignal)
+    }
 
     // The Bun dev shell builds lazily; prove one build before reporting healthy.
     this.#warmShell(databaseReady, watcherReady, vendorReady)
@@ -1214,7 +1255,7 @@ export class Server<
         }
         const enrolled = await this.#authorization.enrollIdentity(provider, subject, profile)
         if (enrolled === null || onEnrolled === undefined) return enrolled
-        await runAsActor({ id: enrolled }, async () => {
+        await runAsRequestActor({ id: enrolled }, async () => {
           await onEnrolled({ db: databaseOperations(this.#database), id: enrolled })
         })
         return enrolled
@@ -1593,6 +1634,41 @@ export class Server<
   }
 
   /**
+   * Prove one reviewed artifact matches the configured Graph and migration.
+   * @param artifact - Reviewed migration artifact.
+   */
+  #assertPreparedArtifact(artifact: MigrationArtifact): void {
+    if (!this.#graph) {
+      throw new Error(
+        'Server: a prepared database input requires the application Graph configured on the server',
+      )
+    }
+    this.#assertArtifactMatchesGraph(artifact)
+    if (
+      this.#schemaExpectation !== null
+      && this.#schemaExpectation.checksum !== artifact.checksum
+    ) {
+      throw new Error('Server: the prepared migration artifact conflicts with the configured migration')
+    }
+  }
+
+  /**
+   * Prove one reviewed artifact matches the configured Graph when one exists.
+   * @param artifact - Reviewed migration artifact.
+   */
+  #assertArtifactMatchesGraph(artifact: MigrationArtifact): void {
+    if (!this.#graph) return
+    const expected = physicalHash(
+      this.#graph.physicalSchema(artifact.appRole, artifact.superuser),
+    )
+    if (expected !== artifact.targetHash) {
+      throw new Error(
+        'Server: the prepared migration artifact does not match the configured application Graph',
+      )
+    }
+  }
+
+  /**
    * Connect the database and validate any configured schema expectation.
    * @returns A promise that resolves when the database path is ready.
    */
@@ -1614,15 +1690,7 @@ export class Server<
         return
       }
       const artifact = this.#schemaExpectation
-      if (this.#graph) {
-        const expected = this.#graph.physicalSchema(artifact.appRole, artifact.superuser)
-        if (physicalHash(expected) !== artifact.targetHash) {
-          throw new Error(
-            'Approved migration artifact does not match the configured Graph; ' +
-            'review and apply a migration for the current Graph',
-          )
-        }
-      }
+      this.#assertArtifactMatchesGraph(artifact)
       const admin = await openAdmin(this.#database)
       try {
         const result = await DDL.readiness(admin.sql, artifact)
@@ -1659,13 +1727,19 @@ export class Server<
   }
 
   /**
-   * Handles an incoming request across both modes.
+   * Dispatch one already-associated request across both modes.
    * @param request - The incoming request.
    * @returns The response, or `undefined` when a WebSocket upgrade is handled.
    */
-  handle = async (request: Request): Promise<Response | undefined> => {
+  #dispatch = async (request: Request): Promise<Response | undefined> => {
     // Every WebSocket upgrade is dispatched to a registered socket route.
     if (request.headers.get('upgrade') === 'websocket') {
+      if (this.#executionEnabled) {
+        return new Response(
+          'Basis: WebSocket execution is not supported in transactional E2E',
+          { status: 501 },
+        )
+      }
       const uri = parseURI(request.url)
       const match = this.#matchSocket(uri.path)
       if (match === null) {
@@ -1712,6 +1786,34 @@ export class Server<
       case 'api': return Server.BadRequest
       case 'assets': return this.handleAsset(uri, request)
       default: return this.handleUI(request)
+    }
+  }
+
+  /**
+   * Handle one incoming request, enforcing the prepared transactional association.
+   * @param request - The incoming request.
+   * @returns The response, or `undefined` when a WebSocket upgrade is handled.
+   */
+  handle = async (request: Request): Promise<Response | undefined> => {
+    if (!this.#executionEnabled) return await this.#dispatch(request)
+
+    const token = request.headers.get(EXECUTION_HEADER)
+    if (!token) {
+      return new Response(
+        'Basis: transactional E2E request is missing its execution association',
+        { status: 409 },
+      )
+    }
+    try {
+      return await runWithExecution(token, this.#database, () => this.#dispatch(request))
+    } catch (error) {
+      if (error instanceof ExecutionAssociationError) {
+        return new Response(`Basis: ${error.message}`, { status: 409 })
+      }
+      this.#logger.error(
+        error instanceof Error ? error.stack ?? error.message : String(error),
+      )
+      return new Response('Internal Server Error', { status: 500 })
     }
   }
 

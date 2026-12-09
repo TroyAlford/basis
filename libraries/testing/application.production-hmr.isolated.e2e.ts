@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { withServer } from './server'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -72,7 +72,7 @@ export class Application extends Component {
 
 test('isolates production HMR from vendor resolution', async () => {
   const directory = fixture()
-  const app = await useApplication({
+  const app = await withServer({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -133,4 +133,4 @@ test('isolates production HMR from vendor resolution', async () => {
   } finally {
     await app.stop()
   }
-}, 30_000)
+})

@@ -1,10 +1,10 @@
 /**
  * Bans test-owned application servers.
  *
- * Basis owns the application fixture: it starts the server, waits for
+ * Basis owns the server fixture: it starts the server, waits for
  * readiness, exposes it to the browser, and tears it down after the run. A
  * bounded runner such as `runAsync` does not change that; it is a command
- * runner, not an application fixture.
+ * runner, not an server fixture.
  */
 
 import type { Rule } from 'eslint'
@@ -17,8 +17,8 @@ const SERVER_MODULES: readonly string[] = ['http', 'http2', 'https', 'net', 'tls
 
 const SERVER_EXPORTS: ReadonlySet<string> = new Set(['createSecureServer', 'createServer'])
 
-// Application test lanes own the shared Basis application fixture.
-const APPLICATION_LANE = /\.(?:e2e|screenshot|spec)\.[cm]?[jt]sx?$/i
+// Application test lanes own the shared Basis server fixture.
+const APPLICATION_LANE = /\.(?:e2e|screenshot)\.[cm]?[jt]sx?$/i
 
 // Basis's first-party server and managed-database constructors.
 const BASIS_SERVER_SOURCES: readonly string[] = ['basis/server', '@basis/server']
@@ -33,7 +33,7 @@ const DATABASE_PROVISIONERS: ReadonlySet<string> = new Set([
 ])
 
 // Test artifacts that mention a server are still test commands, not launches.
-const TEST_ARTIFACT = /\.(?:e2e|screenshot|spec|test)\.[cm]?[jt]sx?/i
+const TEST_ARTIFACT = /\.(?:e2e|screenshot|test)\.[cm]?[jt]sx?/i
 
 // Commands that never start an application server.
 const NON_SERVER_COMMAND = new RegExp([
@@ -163,11 +163,11 @@ export const noCustomTestServer: Rule.RuleModule = {
     messages: {
       noCustomTestDatabase: [
         'Tests must not provision a managed database.',
-        ' Use `withDatabase` from `basis/testing` instead.',
+        ' Use `e2e()` from `basis/testing` instead.',
       ].join(''),
       noCustomTestServer: [
         'Tests must not start or own an application server.',
-        ' Use `useApplication` from `basis/testing` and drive the app through `visit()` instead.',
+        ' Use `e2e()` from `basis/testing` and drive the app through `server` or `browser` instead.',
       ].join(''),
     },
     schema: [],

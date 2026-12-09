@@ -1,156 +1,29 @@
-import { describe, expect, test } from 'bun:test'
-import { randomUUID } from 'node:crypto'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
-import { currentActor, runAsActor } from './ActorContext'
-import { Constraint } from './EntityDefinitions'
-import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
+import type { OwnerDatabase } from 'basis/server'
+import { Operator } from 'basis/server'
+import { e2e } from 'basis/testing'
+import { expect } from 'bun:test'
+import { fixtureRows } from '../../../testing/e2e/graph'
+import { preparedE2E } from '../../testing/e2eEnvironment'
+import { runAsRequestActor } from './ActorContext'
 
-const actorA = '00000000-0000-4000-8000-000000000201'
-const actorB = '00000000-0000-4000-8000-000000000202'
-const actorC = '00000000-0000-4000-8000-000000000203'
+const { labels, tickets, users, workspaces } = fixtureRows
 
-const publicActions = {
-  [Action.Create]: Security.Public,
-  [Action.Delete]: Security.Public,
-  [Action.Read]: Security.Public,
-  [Action.Update]: Security.Public,
-}
+const auditLifecycleLabel = '00000000-0000-4000-8000-000000006001'
 
-const graph = new Graph({
-  entities: [
-    {
-      constraints: [{
-        description: 'Blocked identities cannot be deactivated.',
-        name: 'activeBlocked',
-        type: Constraint.Validation,
-        where: "deletedAt = null or label != 'Blocked'",
-      }],
-      fields: [
-        { field: 'id', format: 'UUID' },
-        { field: 'label', type: 'String' },
-      ],
-      name: 'User',
-      security: {
-        [Action.Delete]: Security.Public,
-        [Action.Read]: Security.Public,
-      },
-    },
-    { extends: 'User', fields: [], name: 'MemberUser' },
-    {
-      fields: [
-        { field: 'id', format: 'UUID' },
-        { field: 'title', type: 'String' },
-      ],
-      name: 'Item',
-      security: publicActions,
-    },
-    {
-      fields: [
-        { field: 'id', format: 'UUID' },
-        { field: 'title', type: 'String' },
-      ],
-      name: 'BaseRecord',
-      security: publicActions,
-    },
-    {
-      extends: 'BaseRecord',
-      fields: [{ field: 'detail', type: 'String' }],
-      name: 'DetailedRecord',
-    },
-  ],
-  relationships: [{
-    between: [
-      { field: 'user', target: 'User' },
-      { field: 'item', target: 'Item' },
-    ],
-    fields: [{ field: 'role', type: 'String' }],
-    name: 'Membership',
-  }],
-  security: { Membership: publicActions },
-})
-
-/** One persisted audit projection. */
 interface AuditRow {
-  /** Creation time. */
   readonly createdAt: string,
-  /** Creation actor id. */
   readonly createdBy: string | null,
-  /** Last update time. */
   readonly lastUpdatedAt: string,
-  /** Last update actor id. */
   readonly lastUpdatedBy: string | null,
 }
 
 /**
- * Seed the audit fixture actors and identity rows.
- * @param database - Active fixture context.
- */
-async function seedAudit(database: DatabaseContext): Promise<void> {
-  await database.sql`
-    SELECT set_config('actor.id', '', TRUE)
-  `
-  await database.sql`
-    INSERT INTO "Entity" ("id", "name", "entity")
-    VALUES
-      (${actorA}, 'Actor A', 'MemberUser'),
-      (${actorB}, 'Actor B', 'MemberUser'),
-      (${actorC}, 'Actor C', 'MemberUser')
-  `
-  await database.sql`
-    INSERT INTO "User" ("id", "label")
-    VALUES
-      (${actorA}, 'Actor A'),
-      (${actorB}, 'Actor B'),
-      (${actorC}, 'Actor C')
-  `
-  await database.sql`
-    INSERT INTO "MemberUser" ("id")
-    VALUES (${actorA}), (${actorB}), (${actorC})
-  `
-  await database.sql`
-    INSERT INTO "UserRole" ("user.id", "role.id")
-    VALUES (${actorC}, ${ADMIN_ROLE_ID})
-  `
-  const identity = randomUUID()
-  await database.sql`
-    INSERT INTO "Entity" ("id", "name", "entity")
-    VALUES (${identity}, 'test:actor-a', 'ExternalIdentity')
-  `
-  await database.sql`
-    INSERT INTO "ExternalIdentity" ("id", "provider", "subject", "revoked", "user.id")
-    VALUES (${identity}, 'test', 'actor-a', FALSE, ${actorA})
-  `
-}
-
-/** Canonical audit fixture options. */
-const auditFixture = { graph, setup: seedAudit }
-
-/**
- * Run work as one actor with matching database actor context.
- * @param database - Active fixture context.
- * @param actor - Actor id, or null for anonymous.
- * @param work - Work to run.
- * @returns The work result.
- */
-async function asActor<T>(
-  database: DatabaseContext,
-  actor: string | null,
-  work: () => Promise<T>,
-): Promise<T> {
-  await database.sql`
-    SELECT set_config('actor.id', ${actor ?? ''}, TRUE)
-  `
-  return runAsActor({ id: actor }, work)
-}
-
-/**
  * Read one entity's audit metadata.
- * @param database - Active fixture context.
- * @param id - Entity id.
- * @returns The audit projection.
+ * @param database - Owner transaction capability.
+ * @param id - Entity identity.
+ * @returns The persisted audit projection.
  */
-async function auditRow(database: DatabaseContext, id: string): Promise<AuditRow> {
+async function entityAudit(database: OwnerDatabase, id: string): Promise<AuditRow> {
   const [row] = await database.sql<AuditRow[]>`
     SELECT
       e."createdAt"::TEXT AS "createdAt",
@@ -166,13 +39,15 @@ async function auditRow(database: DatabaseContext, id: string): Promise<AuditRow
 
 /**
  * Read one relationship edge's audit metadata.
- * @param database - Active fixture context.
- * @param item - Item endpoint id.
- * @returns The audit projection, or null when the edge is gone.
+ * @param database - Owner transaction capability.
+ * @param workspace - Workspace identity.
+ * @param user - User identity.
+ * @returns The persisted audit projection, or null when the edge is absent.
  */
 async function membershipAudit(
-  database: DatabaseContext,
-  item: string,
+  database: OwnerDatabase,
+  workspace: string,
+  user: string,
 ): Promise<AuditRow | null> {
   const [row] = await database.sql<AuditRow[]>`
     SELECT
@@ -180,338 +55,322 @@ async function membershipAudit(
       m."createdBy.id" AS "createdBy",
       m."lastUpdatedAt"::TEXT AS "lastUpdatedAt",
       m."lastUpdatedBy.id" AS "lastUpdatedBy"
-    FROM "Membership" m
-    WHERE m."item.id" = ${item}
+    FROM "WorkspaceMembership" m
+    WHERE m."workspace.id" = ${workspace} AND m."user.id" = ${user}
   `
   return row ?? null
 }
 
-describe('Automatic entity audit metadata', () => {
-  test('populates creation and last-update metadata through Graph mutations', async () => {
-    await withDatabase('audit-graph', actorA, async database => {
-      expect(currentActor()?.id).toBe(actorA)
-      const created = await database.create('Item', { name: 'First', title: 'First' })
-      const initial = await auditRow(database, created.id)
+e2e('attributes HTTP creation and direct modification to the acting users', async ({ database, server }) => {
+  const response = await server.request('/api/e2e/labels', {
+    body: JSON.stringify({ code: 'audit-created' }),
+    headers: { 'content-type': 'application/json', 'x-actor': users.alice },
+    method: 'POST',
+  })
+  expect(response.status).toBe(200)
+  const created = await response.json() as { id: string }
 
-      expect(initial).toEqual({
-        createdAt: expect.any(String),
-        createdBy: actorA,
-        lastUpdatedAt: expect.any(String),
-        lastUpdatedBy: actorA,
-      })
-      expect(initial.lastUpdatedAt).toBe(initial.createdAt)
-
-      await Bun.sleep(5)
-      await asActor(database, actorB, () => database.edit(
-        'Item',
-        { field: 'id', operator: '$eq', value: created.id },
-        { title: 'Edited' },
-      ))
-
-      const edited = await auditRow(database, created.id)
-      expect(edited).toEqual({
-        createdAt: initial.createdAt,
-        createdBy: actorA,
-        lastUpdatedAt: expect.any(String),
-        lastUpdatedBy: actorB,
-      })
-      expect(edited.lastUpdatedAt > initial.lastUpdatedAt).toBe(true)
-    }, auditFixture)
+  const initial = await preparedE2E().database.asOwner(owner => entityAudit(owner, created.id))
+  expect(initial).toEqual({
+    createdAt: expect.any(String),
+    createdBy: users.alice,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.alice,
   })
 
-  test('maintains one root metadata pair for an inherited multi-table edit', async () => {
-    await withDatabase('audit-inherited', actorA, async database => {
-      const created = await database.create('DetailedRecord', {
-        detail: 'first',
-        name: 'Detailed',
-        title: 'First',
-      })
-      const initial = await auditRow(database, created.id)
+  expect(await database.edit('Label', { id: created.id }, {
+    color: '#123456',
+  })).toMatchObject({ edited: 1 })
 
-      await Bun.sleep(5)
-      await asActor(database, actorB, () => database.edit(
-        'DetailedRecord',
-        { field: 'id', operator: '$eq', value: created.id },
-        { detail: 'second', title: 'Second' },
-      ))
+  const edited = await preparedE2E().database.asOwner(owner => entityAudit(owner, created.id))
+  expect(edited).toEqual({
+    createdAt: initial.createdAt,
+    createdBy: users.alice,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.bob,
+  })
+}, { actor: users.bob })
 
-      const edited = await auditRow(database, created.id)
-      expect(edited).toEqual({
-        createdAt: initial.createdAt,
-        createdBy: actorA,
-        lastUpdatedAt: expect.any(String),
-        lastUpdatedBy: actorB,
-      })
-      expect(edited.lastUpdatedAt > initial.lastUpdatedAt).toBe(true)
-    }, auditFixture)
+e2e('maintains one root audit pair through an inherited polymorphic edit', async ({ database }) => {
+  const before = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
+  expect(before.createdBy).toBeNull()
+  expect(before.lastUpdatedBy).toBeNull()
+
+  expect(await database.edit('WorkItem', { id: tickets.api }, {
+    title: 'Audit inherited',
+  })).toMatchObject({ edited: 1 })
+
+  const after = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
+  expect(after).toEqual({
+    createdAt: before.createdAt,
+    createdBy: null,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.alice,
+  })
+  expect(after.lastUpdatedAt).not.toBe(before.lastUpdatedAt)
+}, { actor: users.alice })
+
+e2e('leaves unchanged bulk members and no-op upserts untouched', async ({ database }) => {
+  const beforeApi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
+  const beforeUi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui))
+
+  expect(await database.edit('Ticket', {
+    field: 'title',
+    operator: Operator.Comparison.In,
+    value: ['API', 'UI'],
+  }, { title: 'API' })).toMatchObject({ edited: 2 })
+
+  expect(await database.query<{ id: string, title: string }>('Ticket', {
+    fields: ['id', 'title'],
+    orderBy: 'rank',
+    where: {
+      field: 'id',
+      operator: Operator.Comparison.In,
+      value: [tickets.api, tickets.ui],
+    },
+  })).toEqual([
+    { id: tickets.api, title: 'API' },
+    { id: tickets.ui, title: 'API' },
+  ])
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api)))
+    .toEqual(beforeApi)
+
+  const afterBulkUi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui))
+  expect(afterBulkUi).toEqual({
+    createdAt: beforeUi.createdAt,
+    createdBy: null,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.ada,
   })
 
-  test('leaves unchanged members of a mixed bulk edit untouched', async () => {
-    await withDatabase('audit-bulk', actorA, async database => {
-      const unchanged = await database.create('Item', { name: 'Same', title: 'Same' })
-      const changed = await database.create('Item', { name: 'Other', title: 'Other' })
-      const before = await Promise.all([
-        auditRow(database, unchanged.id),
-        auditRow(database, changed.id),
-      ])
+  expect(await database.upsert('Ticket', { id: tickets.ui }, {
+    title: 'API',
+  })).toMatchObject({
+    created: 0,
+    edited: 1,
+    record: { id: tickets.ui, title: 'API' },
+  })
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui)))
+    .toEqual(afterBulkUi)
+}, { actor: users.ada })
 
-      await Bun.sleep(5)
-      expect(await asActor(database, actorB, () => database.edit(
-        'Item',
-        { field: 'title', operator: '$in', value: ['Same', 'Other'] },
-        { title: 'Same' },
-      ))).toMatchObject({ edited: 2 })
+e2e('maintains relationship edge audit without touching the surrounding entity', async ({ database }) => {
+  const beforeWorkspace = await preparedE2E().database.asOwner(
+    owner => entityAudit(owner, workspaces.atlas),
+  )
 
-      const after = await Promise.all([
-        auditRow(database, unchanged.id),
-        auditRow(database, changed.id),
-      ])
-      expect(after[0]).toEqual(before[0])
-      expect(after[1]).toEqual({
-        createdAt: before[1]?.createdAt,
-        createdBy: actorA,
-        lastUpdatedAt: expect.any(String),
-        lastUpdatedBy: actorB,
-      })
-      expect(after[1]?.lastUpdatedAt > (before[1]?.lastUpdatedAt ?? '')).toBe(true)
-    }, auditFixture)
+  expect(await database.create('WorkspaceMembership', {
+    role: 'Viewer',
+    user: users.eve,
+    workspace: workspaces.atlas,
+  })).toMatchObject({
+    role: 'Viewer',
+    user: users.eve,
+    workspace: workspaces.atlas,
   })
 
-  test('leaves an unchanged upsert edit untouched', async () => {
-    await withDatabase('audit-upsert', actorA, async database => {
-      const created = await database.create('Item', { name: 'Upsert', title: 'Upsert' })
-      const initial = await auditRow(database, created.id)
-
-      await Bun.sleep(5)
-      expect(await asActor(database, actorB, () => database.upsert(
-        'Item',
-        'title == \'Upsert\'',
-        { title: 'Upsert' },
-      ))).toMatchObject({ created: 0, edited: 1 })
-
-      expect(await auditRow(database, created.id)).toEqual(initial)
-    }, auditFixture)
+  const created = await preparedE2E().database.asOwner(
+    owner => membershipAudit(owner, workspaces.atlas, users.eve),
+  )
+  expect(created).toEqual({
+    createdAt: expect.any(String),
+    createdBy: users.alice,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.alice,
   })
 
-  test('maintains relationship edge metadata without touching surrounding entities', async () => {
-    await withDatabase('audit-relationship', actorA, async database => {
-      const item = await database.create('Item', { name: 'Edge item', title: 'Edge item' })
-      const itemAudit = await auditRow(database, item.id)
-      await database.create('Membership', { item: item.id, role: 'owner', user: actorA })
-      const initial = await membershipAudit(database, item.id)
+  const identity = {
+    filters: [
+      { field: 'workspace', operator: Operator.Comparison.Equal, value: workspaces.atlas },
+      { field: 'user', operator: Operator.Comparison.Equal, value: users.eve },
+    ],
+    operator: Operator.Logical.And,
+  }
+  expect(await runAsRequestActor({ id: users.ada }, () => database.edit(
+    'WorkspaceMembership',
+    identity,
+    { role: 'Editor' },
+  ))).toMatchObject({ edited: 1 })
 
-      expect(initial).toMatchObject({ createdBy: actorA, lastUpdatedBy: actorA })
-      expect(await database.sql<{ createdAt: unknown, role: string }[]>`
-        SELECT "createdAt"::TEXT AS "createdAt", "role"
-        FROM "Membership"
-        WHERE "item.id" = ${item.id}
-      `).toEqual([{ createdAt: expect.any(String), role: 'owner' }])
+  const edited = await preparedE2E().database.asOwner(
+    owner => membershipAudit(owner, workspaces.atlas, users.eve),
+  )
+  expect(edited).toEqual({
+    createdAt: created?.createdAt,
+    createdBy: users.alice,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.ada,
+  })
+  expect(await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, workspaces.atlas),
+    role: await owner.sql<{ role: string }[]>`
+      SELECT "role"
+      FROM "WorkspaceMembership"
+      WHERE "workspace.id" = ${workspaces.atlas} AND "user.id" = ${users.eve}
+    `,
+  }))).toEqual({
+    audit: beforeWorkspace,
+    role: [{ role: 'Editor' }],
+  })
+}, { actor: users.alice })
 
-      await Bun.sleep(5)
-      await asActor(database, actorB, () => database.edit(
-        'Membership',
-        { field: 'item', operator: '$eq', value: item.id },
-        { role: 'editor' },
-      ))
-      const edited = await membershipAudit(database, item.id)
-      expect(edited).toMatchObject({
-        createdAt: initial?.createdAt,
-        createdBy: actorA,
-        lastUpdatedBy: actorB,
-      })
-      expect(edited?.lastUpdatedAt > (initial?.lastUpdatedAt ?? '')).toBe(true)
-      expect(await auditRow(database, item.id)).toEqual(itemAudit)
+e2e('leaves audit metadata unchanged after denied and failed mutations', async ({ database }) => {
+  const beforeUi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui))
+  expect(await database.edit('Ticket', { id: tickets.ui }, {
+    title: 'Denied audit',
+  })).toEqual({ edited: 0 })
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui)))
+    .toEqual(beforeUi)
 
-      await Bun.sleep(5)
-      await asActor(database, actorB, () => database.edit(
-        'Membership',
-        { field: 'item', operator: '$eq', value: item.id },
-        { role: 'editor' },
-      ))
-      expect(await membershipAudit(database, item.id)).toEqual(edited)
+  const beforeApi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
+  await expect(database.tx(async sql => {
+    await sql.edit('Ticket', { id: tickets.api }, { status: 'Closed' })
+  })).rejects.toMatchObject({ code: 'constraint' })
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api)))
+    .toEqual(beforeApi)
+}, { actor: users.alice })
 
-      expect(await asActor(database, actorB, () => database.edit(
-        'Membership',
-        { field: 'item', operator: '$eq', value: item.id },
-        { user: actorC },
-      ))).toMatchObject({
-        edited: 1,
-        record: { item: item.id, role: 'editor', user: actorC },
-      })
-      expect(await membershipAudit(database, item.id)).toMatchObject({
-        createdAt: edited?.createdAt,
-        createdBy: actorA,
-        lastUpdatedBy: actorB,
-      })
-      expect(await auditRow(database, item.id)).toEqual(itemAudit)
+e2e('rolls audit metadata back with the discarded row change', async ({ database }) => {
+  const before = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
+  const rollback = new Error('discarded audit')
+  await expect(database.tx(async sql => {
+    await sql.edit('Ticket', { id: tickets.api }, { title: 'Discarded audit' })
+    throw rollback
+  })).rejects.toBe(rollback)
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api)))
+    .toEqual(before)
+  expect(await database.query('Ticket', {
+    fields: ['title'],
+    where: { id: tickets.api },
+  })).toEqual([{ title: 'API' }])
+}, { actor: users.alice })
 
-      expect(await asActor(database, actorB, () => database.delete(
-        'Membership',
-        { field: 'item', operator: '$eq', value: item.id },
-      ))).toMatchObject({ deleted: 1 })
-      expect(await membershipAudit(database, item.id)).toBeNull()
-      expect(await auditRow(database, item.id)).toEqual(itemAudit)
-    }, auditFixture)
+e2e('soft-deletes a User through the base target and revokes identity resolution', async ({ database }) => {
+  expect(await database.create('Label', {
+    code: 'audit-lifecycle',
+    id: auditLifecycleLabel,
+    name: 'Audit lifecycle',
+  })).toMatchObject({ id: auditLifecycleLabel })
+  const labelAudit = await preparedE2E().database.asOwner(
+    owner => entityAudit(owner, auditLifecycleLabel),
+  )
+  expect(labelAudit).toEqual({
+    createdAt: expect.any(String),
+    createdBy: users.disposable,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.disposable,
   })
 
-  test('leaves anonymous actor references null', async () => {
-    await withDatabase('audit-anonymous', null, async database => {
-      const created = await database.create('Item', { name: 'Anonymous', title: 'Anonymous' })
-      const audit = await auditRow(database, created.id)
+  expect(await preparedE2E().database.asOwner(owner => owner.sql<{ id: string | null }[]>`
+    SELECT basis.resolve_identity(${preparedE2E().graph.schema}, ${users.disposable}) AS "id"
+  `)).toEqual([{ id: users.disposable }])
 
-      expect(audit).toEqual({
-        createdAt: expect.any(String),
-        createdBy: null,
-        lastUpdatedAt: expect.any(String),
-        lastUpdatedBy: null,
-      })
-    }, auditFixture)
+  await expect(database.delete('User', {
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value: users.disposable,
+  })).rejects.toThrow(/explicit owner-scoped transaction/u)
+  await expect(preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete(
+    'User',
+    { field: 'id', operator: Operator.Comparison.Equal, value: users.eve },
+  )))).rejects.toThrow(/Only the User or an administrator/u)
+  await expect(preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete(
+    'User',
+    { field: 'id', operator: Operator.Comparison.Equal, value: users.disposable },
+    { hard: true },
+  )))).rejects.toThrow(/Administrator required to hard-delete a User/u)
+  const deniedState = await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, users.disposable),
+    deleted: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.disposable}
+    `,
+    eve: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.eve}
+    `,
+    resolved: await owner.sql<{ id: string | null }[]>`
+      SELECT basis.resolve_identity(${preparedE2E().graph.schema}, ${users.disposable}) AS "id"
+    `,
+  }))
+  expect(deniedState.deleted).toEqual([{ deletedAt: null }])
+  expect(deniedState.eve).toEqual([{ deletedAt: null }])
+  expect(deniedState.resolved).toEqual([{ id: users.disposable }])
+
+  expect(await preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete('User', {
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value: users.disposable,
+  })))).toEqual({ deleted: 1 })
+
+  const ownerState = await preparedE2E().database.asOwner(async owner => ({
+    deleted: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.disposable}
+    `,
+    resolved: await owner.sql<{ id: string | null }[]>`
+      SELECT basis.resolve_identity(${preparedE2E().graph.schema}, ${users.disposable}) AS "id"
+    `,
+  }))
+  expect(ownerState.deleted).toEqual([{ deletedAt: expect.any(String) }])
+  expect(ownerState.resolved).toEqual([{ id: null }])
+
+  const deletedAudit = await preparedE2E().database.asOwner(
+    owner => entityAudit(owner, users.disposable),
+  )
+  expect(deletedAudit.createdBy).toBeNull()
+  expect(deletedAudit.lastUpdatedBy).toBe(users.disposable)
+
+  expect(await preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete('User', {
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value: users.disposable,
+  })))).toEqual({ deleted: 1 })
+  const repeated = await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, users.disposable),
+    deleted: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.disposable}
+    `,
+  }))
+  expect(repeated).toEqual({
+    audit: deletedAudit,
+    deleted: ownerState.deleted,
   })
+  expect(await preparedE2E().database.asOwner(
+    owner => entityAudit(owner, auditLifecycleLabel),
+  )).toEqual(labelAudit)
+}, { actor: users.disposable })
 
-  test('rolls audit metadata back with the row change', async () => {
-    await withDatabase('audit-rollback', actorA, async database => {
-      const created = await database.create('Item', { name: 'Rollback', title: 'Rollback' })
-      const before = await auditRow(database, created.id)
+e2e('rejects deletion of the seeded Blocked user without an audit change', async () => {
+  const before = await preparedE2E().database.asOwner(owner => entityAudit(owner, users.blocked))
+  await expect(preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete('User', {
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value: users.blocked,
+  })))).rejects.toMatchObject({ code: 'constraint' })
 
-      await Bun.sleep(5)
-      const rollback = new Error('rollback audit')
-      await database.sql.savepoint(async () => {
-        await database.edit('Item', { field: 'id', operator: '$eq', value: created.id }, {
-          title: 'Discarded',
-        })
-        throw rollback
-      }).catch(error => {
-        if (error !== rollback) throw error
-      })
+  const state = await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, users.blocked),
+    deleted: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.blocked}
+    `,
+  }))
+  expect(state.deleted).toEqual([{ deletedAt: null }])
+  expect(state.audit).toEqual(before)
+}, { actor: users.ada })
 
-      expect(await auditRow(database, created.id)).toEqual(before)
-    }, auditFixture)
-  })
-
-  test('enforces the User identity lifecycle inside the transaction', async () => {
-    await withDatabase('audit-user-lifecycle', actorA, async database => {
-      const item = await database.create('Item', { name: 'Lifecycle', title: 'Lifecycle' })
-      await Bun.sleep(5)
-      await asActor(database, actorB, () => database.edit(
-        'Item',
-        { field: 'id', operator: '$eq', value: item.id },
-        { title: 'Edited' },
-      ))
-      const attributed = await auditRow(database, item.id)
-
-      await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
-        tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
-      )))).rejects.toThrow('Only the User or an administrator can delete a User')
-      await expect(asActor(database, actorC, () => database.delete(
-        'User',
-        { field: 'id', operator: '$eq', value: actorA },
-      ))).rejects.toThrow('explicit owner-scoped transaction')
-
-      expect(await asActor(database, actorA, () => database.asOwner(owner => owner.tx(
-        tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
-      )))).toMatchObject({ deleted: 1 })
-      const [deleted] = await database.sql<{ deletedAt: string | null }[]>`
-        SELECT "deletedAt"::TEXT AS "deletedAt"
-        FROM "User"
-        WHERE "id" = ${actorA}
-      `
-      expect(await auditRow(database, item.id)).toEqual(attributed)
-      const softAudit = await auditRow(database, actorA)
-      expect(softAudit).toMatchObject({ lastUpdatedBy: actorA })
-      expect(softAudit.lastUpdatedAt).not.toBeNull()
-
-      expect(await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-        tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
-      )))).toMatchObject({ deleted: 1 })
-      expect(await auditRow(database, actorA)).toEqual(softAudit)
-      expect(await database.sql<{ deletedAt: string | null }[]>`
-        SELECT "deletedAt"::TEXT AS "deletedAt"
-        FROM "User"
-        WHERE "id" = ${actorA}
-      `).toEqual([{ deletedAt: deleted?.deletedAt ?? null }])
-      expect(await database.sql<{ id: string | null }[]>`
-        SELECT basis.resolve_identity(${database.schema}, ${actorA}) AS "id"
-      `).toEqual([{ id: null }])
-
-      const direct = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-        tx => tx.create('MemberUser', { label: 'Direct', name: 'Direct' }),
-      )))
-      expect(await asActor(database, actorC, () => database.asOwner(owner => owner.delete(
-        'User',
-        { field: 'id', operator: '$eq', value: direct.id },
-      )))).toMatchObject({ deleted: 1 })
-
-      const blocked = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-        tx => tx.create('MemberUser', { label: 'Blocked', name: 'Blocked' }),
-      )))
-      let blockedError: unknown
-      try {
-        await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-          tx => tx.delete('User', { field: 'id', operator: '$eq', value: blocked.id }),
-        )))
-      } catch (error) {
-        blockedError = error
-      }
-      expect(blockedError).toMatchObject({ code: 'constraint' })
-      expect(await database.sql<{ deletedAt: string | null }[]>`
-        SELECT "deletedAt"::TEXT AS "deletedAt"
-        FROM "User"
-        WHERE "id" = ${blocked.id}
-      `).toEqual([{ deletedAt: null }])
-
-      const hard = await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-        tx => tx.create('MemberUser', { label: 'Hard delete', name: 'Hard delete' }),
-      )))
-      await expect(asActor(database, actorB, () => database.asOwner(owner => owner.tx(
-        tx => tx.delete(
-          'User',
-          { field: 'id', operator: '$eq', value: hard.id },
-          { hard: true },
-        ),
-      )))).rejects.toThrow('Administrator required to hard-delete a User')
-      expect(await asActor(database, actorC, () => database.asOwner(owner => owner.tx(
-        tx => tx.delete(
-          'User',
-          { field: 'id', operator: '$eq', value: hard.id },
-          { hard: true },
-        ),
-      )))).toMatchObject({ deleted: 1 })
-      expect(await database.sql<{ count: number }[]>`
-        SELECT COUNT(*)::INT AS "count"
-        FROM "User"
-        WHERE "id" = ${hard.id}
-      `).toEqual([{ count: 0 }])
-    }, auditFixture)
-  })
-
-  test('hard-deletes non-User entities', async () => {
-    await withDatabase('audit-hard-delete', actorA, async database => {
-      const item = await database.create('Item', { name: 'Hard delete', title: 'Hard delete' })
-      expect(await database.delete('Item', { field: 'id', operator: '$eq', value: item.id }))
-        .toMatchObject({ deleted: 1 })
-      expect(await database.sql<{ count: number }[]>`
-        SELECT count(*)::INT AS "count"
-        FROM "Item"
-        WHERE "id" = ${item.id}
-      `).toEqual([{ count: 0 }])
-    }, auditFixture)
-  })
-
-  test('installs no audit trigger or function machinery', async () => {
-    await withDatabase('audit-introspection', actorA, async database => {
-      expect(await database.sql<{ count: number }[]>`
-        SELECT count(*)::INT AS "count"
-        FROM pg_trigger t
-        JOIN pg_class c ON c.oid = t.tgrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = current_schema() AND t.tgname LIKE '%audit%'
-      `).toEqual([{ count: 0 }])
-      expect(await database.sql<{ count: number }[]>`
-        SELECT count(*)::INT AS "count"
-        FROM pg_proc p
-        JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = current_schema() AND p.proname LIKE '%audit%'
-      `).toEqual([{ count: 0 }])
-    }, auditFixture)
-  })
-})
+e2e('hard-deletes a seeded unused non-User entity without an audit row', async ({ database }) => {
+  expect(await database.delete('Label', { id: labels.unused })).toEqual({ deleted: 1 })
+  expect(await preparedE2E().database.asOwner(async owner => owner.sql<{ count: number }[]>`
+    SELECT COUNT(*)::INT AS "count"
+    FROM "Entity"
+    WHERE "id" = ${labels.unused}
+  `)).toEqual([{ count: 0 }])
+}, { actor: users.ada })

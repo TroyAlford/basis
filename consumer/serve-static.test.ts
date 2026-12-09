@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { ensureServeStaticConfig, SERVE_STATIC_PLUGIN } from './serve-static'
+import { ensureServeStaticConfig, ensureTestPreloadConfig, SERVE_STATIC_PLUGIN, TEST_PRELOAD } from './serve-static'
 
 /**
  * Read the configured development-server plugins back out of a TOML document.
@@ -62,5 +62,36 @@ plugins = ["./custom-serve.ts"]
 
   test('fails loudly on a mismatched fence', () => {
     expect(() => ensureServeStaticConfig('# >>> basis:development-server >>>\n')).toThrow(/marker/)
+  })
+})
+
+describe('ensureTestPreloadConfig', () => {
+  test('adds the mandatory preload when no test section exists', () => {
+    const { changed, text } = ensureTestPreloadConfig('')
+    const parsed = Bun.TOML.parse(text) as { test?: { preload?: string[] } }
+
+    expect(changed).toBe(true)
+    expect(parsed.test?.preload).toEqual([TEST_PRELOAD])
+  })
+
+  test('inserts the preload into an existing test section without a duplicate', () => {
+    const existing = '# consumer comment\n\n[test]\ncoverage = true\n'
+    const { changed, text } = ensureTestPreloadConfig(existing)
+
+    expect(changed).toBe(true)
+    expect(text).toContain('# consumer comment')
+    expect(text.match(/^\s*\[test\]\s*$/gm)).toHaveLength(1)
+    expect(Bun.TOML.parse(text)).toMatchObject({
+      test: { coverage: true, preload: [TEST_PRELOAD] },
+    })
+  })
+
+  test('leaves the canonical preload unchanged', () => {
+    const existing = '[test]\npreload = ["basis/testing/bun"]\n'
+    expect(ensureTestPreloadConfig(existing)).toEqual({ changed: false, text: existing })
+  })
+
+  test('rejects a conflicting preload', () => {
+    expect(() => ensureTestPreloadConfig('[test]\npreload = ["./other"]\n')).toThrow(/exactly/)
   })
 })

@@ -40,6 +40,8 @@ export interface RunOptions {
   readonly env?: Readonly<Record<string, string>>,
   /** Logger for the command line and any failure. Defaults to a `run`-prefixed logger. */
   readonly logger?: ILogger,
+  /** Whether to capture output or inherit the caller's streams. Defaults to `pipe`. */
+  readonly stdio?: 'inherit' | 'pipe',
   /**
    * Kill the process after this many milliseconds. Omitted leaves the default
    * (no explicit bound). Used for bounded presence probes such as `--version`.
@@ -72,19 +74,20 @@ export function run(commandOrTemplate: string | TemplateStringsArray, ...rest: u
 
   logger.info(`$ ${commandLine}`)
 
+  const stdio = options.stdio ?? 'pipe'
   const result = Bun.spawnSync([command, ...args], {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     env: options.env === undefined ? Bun.env : { ...Bun.env, ...options.env },
-    stderr: 'pipe',
-    stdout: 'pipe',
+    stderr: stdio,
+    stdout: stdio,
     ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
   })
 
-  const stdout = result.stdout?.toString() ?? ''
+  const stdout = stdio === 'pipe' ? result.stdout?.toString() ?? '' : ''
   const captured: CommandResult = {
     exitCode: result.exitCode ?? 1,
     lines: normalizeLines(stdout),
-    stderr: result.stderr?.toString() ?? '',
+    stderr: stdio === 'pipe' ? result.stderr?.toString() ?? '' : '',
     stdout,
   }
 
@@ -127,24 +130,29 @@ export async function runAsync(
 
   logger.info(`$ ${commandLine}`)
 
+  const stdio = options.stdio ?? 'pipe'
   const child = Bun.spawn([command, ...args], {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     env: options.env === undefined ? Bun.env : { ...Bun.env, ...options.env },
-    stderr: 'pipe',
-    stdout: 'pipe',
+    stderr: stdio,
+    stdout: stdio,
   })
   const timer = options.timeoutMs === undefined
     ? null
     : setTimeout(() => child.kill(), options.timeoutMs)
   let exitCode: number
-  let stderr: string
-  let stdout: string
+  let stderr = ''
+  let stdout = ''
   try {
-    [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ])
+    if (stdio === 'inherit') {
+      exitCode = await child.exited
+    } else {
+      [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+    }
   } finally {
     if (timer !== null) clearTimeout(timer)
   }

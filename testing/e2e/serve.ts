@@ -1,8 +1,5 @@
-import { Server } from 'basis/server'
+import { server } from './src/serve'
 
-const server = new Server()
-  .root(__dirname)
-  .assets('./assets')
-  .main('./Application.tsx')
+export { server }
 
-server.start()
+if (import.meta.main) server.start()

@@ -1,13 +1,5 @@
-export { startApplication, useApplication } from './application'
-export type {
-  ApplicationHandle,
-  StartApplicationOptions,
-  VisitCallback,
-  VisitOptions,
-} from './application'
+export type { Visit, VisitCallback, VisitOptions } from './visit'
 export type { StubResponse } from './network'
-export { registerRunCleanup } from './lifecycle'
-export type { RunCleanup } from './lifecycle'
 export { render } from '../react/testing/render'
 export { Simulate } from '../react/testing/Simulate'
 export { tempDirectory } from './tempDirectory'
@@ -19,8 +11,8 @@ export { toMatchIndented } from './matchers/toMatchIndented'
 export { comparePng } from './snapshots'
 export type { ScreenshotComparison, ScreenshotOptions } from './snapshots'
 
-export { withDatabase } from './withDatabase'
-export type { WithDatabaseContext, WithDatabaseOptions } from './withDatabase'
-export type { DatabaseContext } from '../server/testing/DatabaseFixture'
+export { e2e } from './e2e'
+export type { E2EBody, E2EBrowser, E2EContext, E2EOptions, E2ERegistration, E2EServer } from './e2e'
+
 export { compileEntityQuery } from '../server/source/Database'
 export type { CompiledEntityQuery } from '../server/source/Database'

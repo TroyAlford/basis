@@ -8,8 +8,6 @@ export interface ReleaseHealth {
 
 /** Options for {@link startReleaseMonitor}. */
 export interface ReleaseMonitorOptions {
-  /** Timer canceller, injected by tests. */
-  clear?: (timer: unknown) => void,
   /** Health request implementation. Defaults to same-origin `/api/health`. */
   health?: (signal: AbortSignal) => Promise<ReleaseHealth>,
   /** Version embedded in the document that is currently running. */
@@ -24,8 +22,6 @@ export interface ReleaseMonitorOptions {
   requestTimeoutMs?: number,
   /** First retry delay. Defaults to 250 ms. */
   retryBaseMs?: number,
-  /** Timer scheduler, injected by tests. */
-  schedule?: (callback: () => void, delay: number) => unknown,
 }
 
 /**
@@ -40,7 +36,6 @@ export interface ReleaseMonitorOptions {
  */
 export function startReleaseMonitor(options: ReleaseMonitorOptions): () => void {
   const {
-    clear = timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
     health = defaultHealth,
     loadedVersion,
     maxRetryMs = 5_000,
@@ -48,13 +43,12 @@ export function startReleaseMonitor(options: ReleaseMonitorOptions): () => void 
     reload = defaultReload,
     requestTimeoutMs = 5_000,
     retryBaseMs = 250,
-    schedule = (callback, delay) => setTimeout(callback, delay),
   } = options
 
   let stopped = false
   let reloading = false
   let retries = 0
-  let timer: unknown
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   const retryDelay = (): number => {
     const delay = Math.min(maxRetryMs, retryBaseMs * (2 ** retries))
@@ -64,7 +58,7 @@ export function startReleaseMonitor(options: ReleaseMonitorOptions): () => void 
 
   const next = (delay: number): void => {
     if (stopped || reloading) return
-    timer = schedule(() => { void check() }, delay)
+    timer = setTimeout(() => { void check() }, delay)
   }
 
   const check = async (): Promise<void> => {
@@ -101,7 +95,7 @@ export function startReleaseMonitor(options: ReleaseMonitorOptions): () => void 
   next(pollMs)
   return () => {
     stopped = true
-    if (timer !== undefined) clear(timer)
+    if (timer !== undefined) clearTimeout(timer)
     timer = undefined
   }
 }

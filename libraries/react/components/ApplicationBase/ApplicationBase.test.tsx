@@ -164,7 +164,7 @@ describe('Application', () => {
         expect(instance.received).toEqual([{ data: { n: 1 }, event: 'snapshot' }])
 
         unmount()
-        await Bun.sleep(1)
+        await new Promise<void>(resolve => setImmediate(resolve))
         expect(FakeEventSource.instances[0].closed).toBe(true)
       } finally {
         globals.EventSource = original

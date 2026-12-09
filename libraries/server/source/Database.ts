@@ -2,8 +2,11 @@ import { runAsync } from 'basis/utilities'
 import type { TransactionSQL } from 'bun'
 import { SQL } from 'bun'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { currentActor } from './ActorContext'
+import { randomUUID } from 'node:crypto'
+import { currentActor, runAsActor } from './ActorContext'
 import type { EntityDefinitions } from './EntityDefinitions'
+import type { ExecutionAssociation } from './ExecutionAssociation'
+import { currentExecution, ExecutionAssociationError, registerExecution, removeExecution, runInExecution } from './ExecutionAssociation'
 import { ManagedPostgresService } from './ManagedPostgresService'
 import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
 import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
@@ -76,6 +79,10 @@ export interface ManagedDatabaseOptions extends DatabaseOptions {
   authorization?: boolean,
   /** Canonical entity definitions owned by the application Graph. */
   entities?: EntityDefinitions,
+  /** Application schema used by the restricted role search path. */
+  schema?: string,
+  /** Already prepared managed service, supplied by the testing preload. */
+  service?: ManagedPostgresService,
 }
 
 /** Options for a root entity query. */
@@ -392,6 +399,15 @@ export class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
+   * Bind the current actor on this capability's active transaction.
+   * @returns A promise that resolves once the actor setting is updated.
+   */
+  async bindActor(): Promise<void> {
+    this.#assertOpen()
+    await this.#bindActor()
+  }
+
+  /**
    * Closes the pool or releases the borrowed transaction lifecycle exactly once.
    * @returns A promise that resolves when the capability is closed.
    */
@@ -569,6 +585,20 @@ const savepointScope = new AsyncLocalStorage<SavepointScope>()
 const savepointQueues = new WeakMap<object, Promise<void>[]>()
 
 /**
+ * Reject a top-level E2E operation invoked from inside a held native savepoint.
+ * @param transaction - Native transaction whose savepoint scope is active.
+ * @throws {Error} When the caller already holds a savepoint on this transaction.
+ */
+function assertOutsideSavepoint(transaction: TransactionSQL): void {
+  const active = savepointScope.getStore()
+  if (active?.transaction === transaction) {
+    throw new Error(
+      'Basis: server and browser operations must start outside an active database savepoint',
+    )
+  }
+}
+
+/**
  * Run work after earlier savepoints at the same transaction depth settle.
  *
  * PostgreSQL releases later savepoints when an earlier sibling is released, so
@@ -628,6 +658,20 @@ export async function runSavepoint<T>(
       if (entered) lifecycle.exit?.()
     }
   })
+}
+
+const nativeTransactions = new WeakMap<object, TransactionSQL>()
+
+/**
+ * Read the native transaction behind one canonical mutation-decorated client.
+ *
+ * This is package-internal transaction identity. Consumers keep the public
+ * one-argument `Database.tx` contract and never receive the raw client.
+ * @param transaction - Canonical transaction capability.
+ * @returns The native transaction, or undefined for an unregistered client.
+ */
+function nativeTransactionFor(transaction: DatabaseTransaction): TransactionSQL | undefined {
+  return nativeTransactions.get(transaction)
 }
 
 /**
@@ -731,7 +775,271 @@ export function transactionWithMutations(
     },
   }) as DatabaseTransaction
   self = proxy
+  nativeTransactions.set(proxy, tx)
   return proxy
+}
+
+/** Options for one canonical owner-rooted E2E execution transaction. */
+export interface ExecutionTransactionOptions {
+  /** Actor bound to direct test work, or null for anonymous. */
+  readonly actor: string | null,
+  /** Restricted application role selected for ordinary work. */
+  readonly appRole: string,
+  /** Canonical entity definitions used by bound Graph operations. */
+  readonly entities?: EntityDefinitions,
+  /** Exact canonical managed database that owns the association. */
+  readonly owner: object,
+  /** Application schema selected for the transaction search path. */
+  readonly schema: string,
+}
+
+/**
+ * Quote one PostgreSQL identifier.
+ * @param identifier - Role or schema name.
+ * @returns The quoted identifier.
+ */
+export function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`
+}
+
+/** Options for one guarded owner-role callback on a native transaction. */
+export interface OwnerScopeOptions {
+  /** Restricted application role restored after owner work. */
+  readonly appRole: string,
+  /** Whether ordinary work currently expects the restricted role. */
+  readonly appRoleActive: boolean,
+  /** Fail if ordinary work may not start an owner scope right now. */
+  readonly assertRestricted: () => void,
+  /** Canonical definitions for the owner-role Graph capability. */
+  readonly entities?: EntityDefinitions,
+  /** Whether an owner scope is already active. */
+  readonly isOwnerActive: () => boolean,
+  /** Record the owner scope's active state. */
+  readonly setOwnerActive: (active: boolean) => void,
+  /** Native transaction whose connection owns the role switch. */
+  readonly transaction: TransactionSQL,
+}
+
+/**
+ * Run one guarded owner-role callback inside the canonical native savepoint.
+ *
+ * The owner scope resets the role, runs the callback, and restores the
+ * restricted role before the savepoint settles. The canonical outer savepoint
+ * rolls role and owner work back on failure. Ordinary capabilities use the
+ * lifecycle enter/exit callbacks to fail closed while owner work is active.
+ * @param options - Native transaction, roles, and guard state.
+ * @param work - Owner-role work.
+ * @returns The callback result.
+ */
+export async function runOwnerScope<T>(
+  options: OwnerScopeOptions,
+  work: (owner: OwnerDatabase) => Promise<T>,
+): Promise<T> {
+  if (options.isOwnerActive()) {
+    throw new Error('Basis: nested owner scopes are not supported')
+  }
+  options.assertRestricted()
+  return await runSavepoint(options.transaction, async () => {
+    await options.transaction.unsafe('reset role').simple()
+    const ownerDatabase = new PostgresDatabase({
+      entities: options.entities,
+      transaction: options.transaction,
+    })
+    try {
+      await ownerDatabase.connect()
+      const result = await work(databaseOperations(ownerDatabase))
+      if (options.appRoleActive) {
+        await options.transaction.unsafe(
+          `set local role ${quoteIdentifier(options.appRole)}`,
+        ).simple()
+      }
+      return result
+    } finally {
+      await ownerDatabase.close()
+    }
+  }, undefined, {
+    enter: () => {
+      if (options.isOwnerActive()) {
+        throw new Error('Basis: nested owner scopes are not supported')
+      }
+      options.assertRestricted()
+      options.setOwnerActive(true)
+    },
+    exit: () => options.setOwnerActive(false),
+  })
+}
+
+/**
+ * Run one E2E callback inside one owner-rooted, rollback-only transaction.
+ *
+ * Ordinary work uses the restricted application role; trusted administrative
+ * work switches to the owner role through an explicitly guarded scope on the
+ * same native transaction. The association resolves associated HTTP requests
+ * and the stable server database to this borrowed transaction.
+ * @param ownerDatabase - Connected owner-role database capability.
+ * @param options - Actor, role, schema, and canonical definitions.
+ * @param work - Work receiving the live execution association.
+ * @returns The callback result after rollback.
+ */
+export async function withExecutionTransaction<T>(
+  ownerDatabase: OwnerDatabase,
+  options: ExecutionTransactionOptions,
+  work: (association: ExecutionAssociation) => T | Promise<T>,
+): Promise<T> {
+  const token = randomUUID()
+  return await ownerDatabase.tx(async transaction => {
+    const native = nativeTransactionFor(transaction)
+    if (!native) throw new Error('Basis: E2E execution requires a native transaction')
+    return await transaction.test(async () => {
+      await native.unsafe(
+        `set local search_path to ${quoteIdentifier(options.schema)}, public, basis, pg_temp`,
+      ).simple()
+      await native.unsafe(`set local role ${quoteIdentifier(options.appRole)}`).simple()
+
+      let ownerActive = false
+      let requestActive = false
+      let active = true
+      let accepting = true
+      let actorId = options.actor
+      const pending = new Set<Promise<unknown>>()
+      const requestContext = new AsyncLocalStorage<boolean>()
+
+      const directGuard = (): void => {
+        if (ownerActive) {
+          throw new Error('Basis: ordinary E2E database access is unavailable during owner work')
+        }
+        if (requestActive) {
+          throw new Error('Basis: direct E2E database work cannot overlap an active request')
+        }
+      }
+      const serverGuard = (): void => {
+        if (ownerActive) {
+          throw new Error('Basis: server database access is unavailable during owner work')
+        }
+        if (requestActive && !requestContext.getStore()) {
+          throw new Error('Basis: captured server database access cannot overlap an active request')
+        }
+      }
+      const directDatabase = new PostgresDatabase({
+        entities: options.entities,
+        guard: directGuard,
+        transaction: native,
+      })
+      const serverDatabase = new PostgresDatabase({
+        entities: options.entities,
+        guard: serverGuard,
+        transaction: native,
+      })
+      await directDatabase.connect()
+      const database = databaseOperations(directDatabase)
+      const serverOperations = databaseOperations(serverDatabase)
+
+      const bindActor = async (id: string | null): Promise<void> => {
+        await runAsActor({ id }, () => serverDatabase.bindActor())
+      }
+
+      const withActor = async <Result>(
+        requestActor: string | null,
+        requestWork: () => Result | Promise<Result>,
+      ): Promise<Result> => {
+        const previous = actorId
+        try {
+          return await runSavepoint(native, async () => {
+            await bindActor(requestActor)
+            actorId = requestActor
+            const result = await requestWork()
+            await bindActor(previous)
+            return result
+          })
+        } finally {
+          actorId = previous
+        }
+      }
+
+      const runRequest = async <Result>(
+        requestWork: () => Promise<Result>,
+      ): Promise<Result> => {
+        if (!active || !accepting) {
+          throw new ExecutionAssociationError('Basis: transactional E2E execution has ended')
+        }
+        const operation = runSavepoint(
+          native,
+          () => requestContext.run(true, requestWork),
+          undefined,
+          {
+            enter: () => {
+              if (!active || !accepting) {
+                throw new ExecutionAssociationError('Basis: transactional E2E execution has ended')
+              }
+              requestActive = true
+            },
+            exit: () => {
+              requestActive = false
+            },
+          },
+        )
+        pending.add(operation)
+        try {
+          return await operation
+        } finally {
+          pending.delete(operation)
+        }
+      }
+
+      const asOwner = async <Result>(
+        ownerWork: (owner: OwnerDatabase) => Promise<Result>,
+      ): Promise<Result> => {
+        if (requestActive && !requestContext.getStore()) {
+          throw new Error('Basis: direct owner work cannot overlap an active request')
+        }
+        return await runOwnerScope({
+          appRole: options.appRole,
+          appRoleActive: true,
+          assertRestricted: () => {
+            if (requestActive && !requestContext.getStore()) {
+              throw new Error('Basis: direct owner work cannot overlap an active request')
+            }
+          },
+          entities: options.entities,
+          isOwnerActive: () => ownerActive,
+          setOwnerActive: value => {
+            ownerActive = value
+          },
+          transaction: native,
+        }, ownerWork)
+      }
+
+      const association: ExecutionAssociation = {
+        asOwner,
+        assertTopLevel: () => assertOutsideSavepoint(native),
+        database,
+        end: () => {
+          if (!active) return
+          accepting = false
+          active = false
+          removeExecution(token)
+        },
+        owner: options.owner,
+        runRequest,
+        serverDatabase: serverOperations,
+        settle: async () => {
+          accepting = false
+          await Promise.allSettled([...pending])
+        },
+        token,
+        withActor,
+      }
+      registerExecution(association)
+      try {
+        return await runInExecution(association, () => work(association))
+      } finally {
+        await association.settle()
+        association.end()
+        await directDatabase.close()
+        await serverDatabase.close()
+      }
+    })
+  })
 }
 
 /** The database capability used when a server has no database configured. */
@@ -884,6 +1192,7 @@ class ManagedDatabase implements Database {
   #database: PostgresDatabase | null = null
   readonly #entities: EntityDefinitions | undefined
   #ownerUrl: string | null = null
+  readonly #schema: string | undefined
   #service: ManagedPostgresService
 
   /**
@@ -891,11 +1200,20 @@ class ManagedDatabase implements Database {
    * @param entities - Canonical definitions used for entity queries.
    * @param authorization - Whether to provision and use a restricted app role.
    * @param image - Managed PostgreSQL image.
+   * @param service - Already prepared managed service, supplied by the testing preload.
+   * @param schema - Application schema used by the restricted role search path.
    */
-  constructor(entities?: EntityDefinitions, authorization = false, image?: string) {
+  constructor(
+    entities?: EntityDefinitions,
+    authorization = false,
+    image?: string,
+    service?: ManagedPostgresService,
+    schema?: string,
+  ) {
     this.#authorization = authorization
     this.#entities = entities
-    this.#service = new ManagedPostgresService({ image })
+    this.#schema = schema
+    this.#service = service ?? new ManagedPostgresService({ image })
   }
 
   /**
@@ -907,13 +1225,31 @@ class ManagedDatabase implements Database {
   }
 
   /**
+   * The capability ordinary operations resolve to at this instant.
+   * @returns The active execution database, the managed pool, or null.
+   */
+  #capability(): OwnerDatabase | null {
+    const execution = currentExecution()
+    if (execution) {
+      if (execution.owner !== this) {
+        throw new ExecutionAssociationError(
+          'Basis: transactional E2E execution association belongs to another database',
+        )
+      }
+      return execution.serverDatabase
+    }
+    return this.#database
+  }
+
+  /**
    * The pooled Bun SQL tagged-template API.
-   * @returns The connected pool's Bun SQL instance.
+   * @returns The connected pool's Bun SQL instance or the active borrowed transaction.
    * @throws {Error} Before the managed database is connected or after close.
    */
   get sql(): SQL {
-    if (!this.#database) throw new Error('Managed database is not connected')
-    return this.#database.sql
+    const database = this.#capability()
+    if (!database) throw new Error('Managed database is not connected')
+    return database.sql
   }
 
   /**
@@ -926,8 +1262,9 @@ class ManagedDatabase implements Database {
     target: string,
     values: MutationValues | Iterable<MutationValues>,
   ): Promise<RecordShape | CreateResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.create(target, values)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.create(target, values as MutationValues) as Promise<RecordShape | CreateResult>
   }
 
   /**
@@ -942,8 +1279,9 @@ class ManagedDatabase implements Database {
     filter: MutationFilter,
     options?: DeleteOptions,
   ): Promise<DeleteResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.delete(entity, filter, options)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.delete(entity, filter, options)
   }
 
   /**
@@ -954,8 +1292,9 @@ class ManagedDatabase implements Database {
    * @returns The edited count.
    */
   edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.edit(entity, filter, changes)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.edit(entity, filter, changes)
   }
 
   /**
@@ -966,8 +1305,9 @@ class ManagedDatabase implements Database {
    * @throws {Error} When the managed pool is not connected or the query is invalid.
    */
   query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.query<T>(entity, options)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.query<T>(entity, options)
   }
 
   /**
@@ -977,8 +1317,9 @@ class ManagedDatabase implements Database {
    * @throws {Error} When the managed pool is not connected or the callback fails.
    */
   tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.tx(callback)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.tx(callback)
   }
 
   /**
@@ -989,8 +1330,9 @@ class ManagedDatabase implements Database {
    * @returns Which branch ran.
    */
   upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    if (!this.#database) return Promise.reject(new Error('Managed database is not connected'))
-    return this.#database.upsert(entity, filter, values)
+    const database = this.#capability()
+    if (!database) return Promise.reject(new Error('Managed database is not connected'))
+    return database.upsert(entity, filter, values)
   }
 
   /**
@@ -1028,6 +1370,15 @@ class ManagedDatabase implements Database {
    * @returns The callback result.
    */
   async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
+    const execution = currentExecution()
+    if (execution) {
+      if (execution.owner !== this) {
+        throw new ExecutionAssociationError(
+          'Basis: transactional E2E execution association belongs to another database',
+        )
+      }
+      return await execution.asOwner(work)
+    }
     if (!this.#database || this.#ownerUrl === null) {
       throw new Error('Managed database is not connected')
     }
@@ -1042,9 +1393,20 @@ class ManagedDatabase implements Database {
 
   /** Reconciles the service, discovers its port, and connects the pool. */
   async #start(): Promise<void> {
-    const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization)
+    const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization, this.#schema)
     this.#ownerUrl = ownerUrl
     ADMIN_CONNECTIONS.set(this, async () => {
+      const execution = currentExecution()
+      if (execution) {
+        if (execution.owner !== this) {
+          throw new ExecutionAssociationError(
+            'Basis: transactional E2E execution association belongs to another database',
+          )
+        }
+        throw new ExecutionAssociationError(
+          'Basis: trusted admin work during transactional E2E must use database.asOwner',
+        )
+      }
       const pool = new PostgresDatabase(ownerUrl)
       await pool.connect()
       return { close: () => pool.close(), sql: pool.sql }
@@ -1101,5 +1463,11 @@ class ManagedDatabase implements Database {
  * @returns The managed database capability.
  */
 export function createDatabase(options: ManagedDatabaseOptions = {}): Database {
-  return new ManagedDatabase(options.entities, options.authorization ?? false, options.image)
+  return new ManagedDatabase(
+    options.entities,
+    options.authorization ?? false,
+    options.image,
+    options.service,
+    options.schema,
+  )
 }

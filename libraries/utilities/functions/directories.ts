@@ -59,12 +59,13 @@ class ManagedDirectory implements Directory {
   readonly path: string
 
   /**
-   * Build one directory handle under the process working directory.
+   * Build one directory handle under an installation root.
    * @param folderName - Directory name beneath `.basis`.
+   * @param root - Installation root; defaults to the process working directory.
    */
-  constructor(folderName: string) {
+  constructor(folderName: string, root: string = process.cwd()) {
     this.folder = segment(folderName, 'directory')
-    this.path = resolve(process.cwd(), '.basis', this.folder)
+    this.path = resolve(root, '.basis', this.folder)
   }
 
   /**
@@ -124,11 +125,12 @@ class ManagedDirectory implements Directory {
 }
 
 /**
- * Resolve one conventional Basis state directory under `process.cwd()/.basis`.
+ * Resolve one conventional Basis state directory under `<root>/.basis`.
  * Directories are created only when accessed.
  * @param folderName - Directory name beneath `.basis`.
+ * @param root - Installation root; defaults to the process working directory.
  * @returns Lazy directory handle.
  */
-export function directories(folderName: string): Directory {
-  return new ManagedDirectory(folderName)
+export function directories(folderName: string, root?: string): Directory {
+  return new ManagedDirectory(folderName, root)
 }

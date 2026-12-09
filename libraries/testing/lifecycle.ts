@@ -33,7 +33,7 @@ function registry(): RunCleanupRegistry {
  *
  * The testing preload runs registered callbacks exactly once after the suite,
  * including after failures, and on `SIGINT`/`SIGTERM`. Use this for a resource
- * that cannot use the child-process `useApplication` lifecycle but still needs
+ * that cannot use the child-process `withServer` lifecycle but still needs
  * process-wide teardown.
  * @param cleanup - Idempotent cleanup callback.
  * @returns A function that unregisters the callback.
@@ -61,4 +61,23 @@ export async function cleanupRun(): Promise<void> {
   const callbacks = [...scope.callbacks.values()]
   scope.callbacks.clear()
   await Promise.allSettled(callbacks.map(cleanup => Promise.resolve().then(cleanup)))
+}
+
+/**
+ * Run one cleanup operation and collect its failure without stopping later cleanup.
+ * @param label - Operation label used in the reported failure.
+ * @param operation - Cleanup operation.
+ * @param errors - Collected failures.
+ */
+export async function cleanupStep(
+  label: string,
+  operation: () => void | Promise<void>,
+  errors: Error[],
+): Promise<void> {
+  try {
+    await operation()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    errors.push(new Error(`Basis: ${label} failed during cleanup: ${detail}`, { cause: error }))
+  }
 }

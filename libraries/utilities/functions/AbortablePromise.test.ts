@@ -1,35 +1,43 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import { AbortablePromise } from './AbortablePromise'
 import { noop } from './noop'
 
 describe('AbortablePromise', () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   test('should resolve with the correct value', async () => {
     const promise = new AbortablePromise<string>(resolve => {
       setTimeout(() => resolve('success'), 10)
     })
 
-    const result = await promise
-    expect(result).toBe('success')
+    jest.advanceTimersByTime(10)
+    await expect(promise).resolves.toBe('success')
   })
 
   test('should reject with the correct error', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject) => {
+    const promise = new AbortablePromise<string>((_resolve, reject) => {
       setTimeout(() => reject(new Error('test error')), 10)
     })
 
+    jest.advanceTimersByTime(10)
     await expect(promise).rejects.toThrow('test error')
   })
 
   test('should abort and reject with AbortError', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject, signal) => {
+    const promise = new AbortablePromise<string>((_resolve, reject, signal) => {
       signal.addEventListener('abort', () => {
         reject(new Error('AbortError'))
       })
 
-      setTimeout(() => resolve('success'), 100)
+      setTimeout(() => undefined, 100)
     })
 
-    // Abort immediately
     promise.abort()
 
     await expect(promise).rejects.toThrow('AbortError')
@@ -38,7 +46,7 @@ describe('AbortablePromise', () => {
   test('should abort a promise that takes time to resolve', async () => {
     let resolved = false
     const promise = new AbortablePromise<string>((resolve, reject, signal) => {
-      const timeout = setTimeout(() => {
+      setTimeout(() => {
         if (!signal.aborted) {
           resolved = true
           resolve('success')
@@ -46,33 +54,31 @@ describe('AbortablePromise', () => {
       }, 100)
 
       signal.addEventListener('abort', () => {
-        clearTimeout(timeout)
         reject(new Error('AbortError'))
       })
     })
 
-    // Abort after 50ms
-    setTimeout(() => promise.abort(), 50)
+    jest.advanceTimersByTime(50)
+    promise.abort()
 
     await expect(promise).rejects.toThrow('AbortError')
 
-    // Wait a bit to ensure the original timeout didn't resolve
-    await new Promise(resolve => setTimeout(resolve, 100))
+    jest.advanceTimersByTime(100)
     expect(resolved).toBe(false)
   })
 
   test('should handle multiple abort calls gracefully', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject, signal) => {
+    const promise = new AbortablePromise<string>((_resolve, reject, signal) => {
       signal.addEventListener('abort', () => {
         reject(new Error('AbortError'))
       })
 
-      setTimeout(() => resolve('success'), 100)
+      setTimeout(() => undefined, 100)
     })
 
     promise.abort()
-    promise.abort() // Second abort should not throw
-    promise.abort() // Third abort should not throw
+    promise.abort()
+    promise.abort()
 
     await expect(promise).rejects.toThrow('AbortError')
   })
@@ -82,17 +88,18 @@ describe('AbortablePromise', () => {
       setTimeout(() => resolve(42), 10)
     })
 
-    const result = await promise.then(value => value * 2)
-    expect(result).toBe(84)
+    jest.advanceTimersByTime(10)
+    await expect(promise.then(value => value * 2)).resolves.toBe(84)
   })
 
   test('should work with catch() method', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject) => {
+    const promise = new AbortablePromise<string>((_resolve, reject) => {
       setTimeout(() => reject(new Error('test error')), 10)
     })
 
-    const result = await promise.catch((error: Error) => `caught: ${error.message}`)
-    expect(result).toBe('caught: test error')
+    jest.advanceTimersByTime(10)
+    await expect(promise.catch((error: Error) => `caught: ${error.message}`))
+      .resolves.toBe('caught: test error')
   })
 
   test('should work with finally() method', async () => {
@@ -101,11 +108,10 @@ describe('AbortablePromise', () => {
       setTimeout(() => resolve('success'), 10)
     })
 
-    const result = await promise.finally(() => {
+    jest.advanceTimersByTime(10)
+    await expect(promise.finally(() => {
       finallyCalled = true
-    })
-
-    expect(result).toBe('success')
+    })).resolves.toBe('success')
     expect(finallyCalled).toBe(true)
   })
 
@@ -120,15 +126,13 @@ describe('AbortablePromise', () => {
     }, { timeout: 200 })
 
     const chainedPromise = promise.then(value => value * 2)
-
-    // Abort the original promise
     promise.abort()
 
     await expect(chainedPromise).rejects.toThrow('AbortError')
   })
 
   test('should preserve abort functionality through catch()', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject, signal) => {
+    const promise = new AbortablePromise<string>((_resolve, reject, signal) => {
       const timeout = setTimeout(() => reject(new Error('test error')), 100)
 
       signal.addEventListener('abort', () => {
@@ -138,21 +142,18 @@ describe('AbortablePromise', () => {
     }, { timeout: 200 })
 
     const chainedPromise = promise.catch((error: Error) => {
-      if (error.message === 'AbortError') {
-        throw error // Re-throw abort errors
-      }
+      if (error.message === 'AbortError') throw error
       return `caught: ${error.message}`
     })
 
-    // Abort the original promise
     promise.abort()
 
     await expect(chainedPromise).rejects.toThrow('AbortError')
   })
 
   test('should preserve abort functionality through finally()', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject, signal) => {
-      const timeout = setTimeout(() => resolve('success'), 100)
+    const promise = new AbortablePromise<string>((_resolve, reject, signal) => {
+      const timeout = setTimeout(() => reject(new Error('success')), 100)
 
       signal.addEventListener('abort', () => {
         clearTimeout(timeout)
@@ -161,8 +162,6 @@ describe('AbortablePromise', () => {
     }, { timeout: 200 })
 
     const chainedPromise = promise.finally(noop)
-
-    // Abort the original promise
     promise.abort()
 
     await expect(chainedPromise).rejects.toThrow('AbortError')
@@ -173,13 +172,12 @@ describe('AbortablePromise', () => {
       setTimeout(() => resolve(10), 10)
     })
 
-    const result = await promise
+    jest.advanceTimersByTime(10)
+    await expect(promise
       .then(value => value * 2)
       .then(value => value + 5)
       .catch(() => 0)
-      .finally(noop)
-
-    expect(result).toBe(25)
+      .finally(noop)).resolves.toBe(25)
   })
 
   test('should handle abort signal in executor', async () => {
@@ -189,51 +187,51 @@ describe('AbortablePromise', () => {
       })
 
       setTimeout(() => {
-        if (!signal.aborted) {
-          resolve('success')
-        }
+        if (!signal.aborted) resolve('success')
       }, 100)
     })
 
-    setTimeout(() => promise.abort(), 50)
+    jest.advanceTimersByTime(50)
+    promise.abort()
 
     await expect(promise).rejects.toThrow('Custom abort handler')
   })
 
   test('should work with async executor', async () => {
     const promise = new AbortablePromise<string>(async resolve => {
-      await new Promise(ok => setTimeout(ok, 10))
+      await new Promise<void>(ok => setTimeout(ok, 10))
       resolve('async success')
     })
 
-    const result = await promise
-    expect(result).toBe('async success')
+    jest.advanceTimersByTime(10)
+    await expect(promise).resolves.toBe('async success')
   })
 
   test('should handle promise rejection in async executor', async () => {
-    const promise = new AbortablePromise<string>(async (resolve, reject) => {
-      await new Promise(ok => setTimeout(ok, 10))
+    const promise = new AbortablePromise<string>(async (_resolve, reject) => {
+      await new Promise<void>(ok => setTimeout(ok, 10))
       reject(new Error('async error'))
     })
 
+    jest.advanceTimersByTime(10)
     await expect(promise).rejects.toThrow('async error')
   })
 
   test('should auto-timeout after default 1000ms', async () => {
     const promise = new AbortablePromise<string>(resolve => {
-      // Never resolve - should timeout
       setTimeout(() => resolve('success'), 2000)
     })
 
+    jest.advanceTimersByTime(1000)
     await expect(promise).rejects.toThrow('TimeoutError')
   })
 
   test('should auto-timeout after custom timeout', async () => {
     const promise = new AbortablePromise<string>(resolve => {
-      // Never resolve - should timeout after 100ms
       setTimeout(() => resolve('success'), 200)
     }, { timeout: 100 })
 
+    jest.advanceTimersByTime(100)
     await expect(promise).rejects.toThrow('TimeoutError')
   })
 
@@ -242,28 +240,30 @@ describe('AbortablePromise', () => {
       setTimeout(() => resolve('success'), 100)
     }, { timeout: 500 })
 
-    const result = await promise
-    expect(result).toBe('success')
+    jest.advanceTimersByTime(100)
+    await expect(promise).resolves.toBe('success')
   })
 
   test('should not timeout if promise rejects before timeout', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject) => {
+    const promise = new AbortablePromise<string>((_resolve, reject) => {
       setTimeout(() => reject(new Error('test error')), 100)
     }, { timeout: 500 })
 
+    jest.advanceTimersByTime(100)
     await expect(promise).rejects.toThrow('test error')
   })
 
   test('should not timeout if promise is aborted before timeout', async () => {
-    const promise = new AbortablePromise<string>((resolve, reject, signal) => {
+    const promise = new AbortablePromise<string>((_resolve, reject, signal) => {
       signal.addEventListener('abort', () => {
         reject(new Error('AbortError'))
       })
 
-      setTimeout(() => resolve('success'), 200)
+      setTimeout(() => undefined, 200)
     }, { timeout: 500 })
 
-    setTimeout(() => promise.abort(), 100)
+    jest.advanceTimersByTime(100)
+    promise.abort()
 
     await expect(promise).rejects.toThrow('AbortError')
   })

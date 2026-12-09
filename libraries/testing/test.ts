@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { callerFile } from './caller'
+import { assertRegistrationLane } from './lane'
 import { formatSnapshotKey, slug } from './naming'
 import { snapshotDirectory } from './snapshots'
 import { updating } from './update'
@@ -85,6 +86,7 @@ function register(
   return (label, body, options): void => {
     const file = callerFile()
     if (!file) throw new Error('Basis test registration requires a test file')
+    assertRegistrationLane(file)
 
     const registration = native()
     const state = stateFor(file)
@@ -120,12 +122,11 @@ function registerDescribe(
   excludePruning = false,
 ): DescribeRegistration {
   return (label, body): void => {
+    const file = callerFile()
+    if (!file) throw new Error('Basis describe registration requires a test file')
+    assertRegistrationLane(file)
     const registration = native()
-    if (excludePruning) {
-      const file = callerFile()
-      if (!file) throw new Error('Basis describe registration requires a test file')
-      stateFor(file).pending.add(Symbol())
-    }
+    if (excludePruning) stateFor(file).pending.add(Symbol())
 
     const names = [...describeStack, label]
 

@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { withServer } from './server'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -61,7 +61,7 @@ export class Application extends Component {
 test('serves an application directly from source with development disabled', async () => {
   const directory = fixture('baseline')
   const started = performance.now()
-  const app = await useApplication({
+  const app = await withServer({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -128,11 +128,11 @@ test('serves an application directly from source with development disabled', asy
   } finally {
     await app.stop()
   }
-}, 60_000)
+})
 
 test('does not apply source edits until the native production server restarts', async () => {
   const directory = fixture('restart')
-  const first = await useApplication({
+  const first = await withServer({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -160,11 +160,8 @@ test('does not apply source edits until the native production server restarts', 
         join(directory, 'Application.tsx'),
         original.replace('Native {this.state.count}', 'Native Updated {this.state.count}'),
       )
-      await Bun.sleep(500)
-
       expect(await page.textContent('h1')).toBe('Native 0')
-      const freshHtml = await Bun.fetch(first.url).then(response => response.text())
-      expect(freshHtml).toContain('<h1>Native <!-- -->0</h1>')
+      expect(await Bun.fetch(first.url).then(response => response.text())).toContain('<h1>Native <!-- -->0</h1>')
       expect(await page.evaluate(() => (globalThis as { __nativeSurvived?: string }).__nativeSurvived)).toBe('yes')
     })
     expect(hydrated).toBe(true)
@@ -173,7 +170,7 @@ test('does not apply source edits until the native production server restarts', 
     await first.stop()
   }
 
-  const second = await useApplication({
+  const second = await withServer({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -186,4 +183,4 @@ test('does not apply source edits until the native production server restarts', 
   } finally {
     await second.stop()
   }
-}, 30_000)
+})

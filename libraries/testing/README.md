@@ -15,40 +15,32 @@ It registers happy-dom, every matcher, and the shared browser lifecycle. A plain
 
 ## Test lanes
 
-A test file's suffix selects its lane. Bun's default discovery runs only `.test` and `.spec`, so cheap model, DOM, and mounted-component tests stay in the fast command; screenshot and end-to-end lanes stay opt-in. Basis recognizes every lane for declaring-file attribution, test registration, and snapshot pruning — it does not make an expensive lane a default test.
+A test file's suffix selects its lane. Bun's default discovery runs only `.test`, so cheap model, DOM, and mounted-component tests stay in the fast command; screenshot and end-to-end lanes stay opt-in. Basis recognizes every lane for declaring-file attribution, test registration, and snapshot pruning — it does not make an expensive lane a default test.
 
-| Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ----------------- |
-| `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `test:unit`       |
-| `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `test:unit`       |
-| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level `useApplication().visit()` journeys in a real browser; may capture screenshots        | No                  | `test:e2e`        |
+| Suffix                                                  | Purpose                                                                                             | Default `bun test`? | Canonical command            |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------- | ---------------------------- |
+| `*.test.ts` / `*.test.tsx` (including `*.dom.test.tsx`) | Pure model/store/server tests and mounted Basis component tests via `render`, `Simulate`, `waitFor` | Yes                 | `bun basis test unit`        |
+| `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `bun basis test screenshots` |
+| `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `bun basis test e2e`         |
 
-The consumer scripts follow the same shape:
+The canonical commands are:
 
-```json
-{
-  "scripts": {
-    "test": "bun run test:unit",
-    "test:unit": "bun test --parallel <all *.test.* and *.screenshot.* files>",
-    "test:database": "bun test --concurrent --max-concurrency=8 <database e2e files>",
-    "test:e2e": "bun test <browser e2e files>",
-    "test:lifecycle": "bun test --parallel=2 --concurrent <fixture and recovery proofs>",
-    "test:runtime-lifecycle": "bun test <snapshot runtime lifecycle proof>",
-    "test:recovery": "bun test <destructive database proofs>",
-    "test:all": "bun run test:unit && bun run test:database && bun run test:e2e && bun run test:lifecycle && bun run test:runtime-lifecycle && bun run test:recovery"
-  }
-}
+```sh
+bun basis test
+bun basis test unit
+bun basis test screenshots
+bun basis test e2e
 ```
 
-Explicit file paths execute the custom suffixes under the pinned Bun version. Shell-expanded `*` globs work when a lane lives in a flat directory; for a nested tree, pass the files explicitly (Basis's own lane scripts collect them with `find`). Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. Keep `[test] preload = ["basis/testing/bun"]`; the preload supplies the shared browser lifecycle and pruning. Basis CI runs four test jobs in parallel: unit/screenshots, one seeded database, browser e2e, and lifecycle. The destructive database recovery proofs remain available through `test:recovery` on demand rather than in the required feedback path. Coverage is opt-in with `test:coverage`. `test:all` is deliberate full acceptance, not the ordinary edit loop.
+Basis selects every regular file beneath the project root with a `.test`, `.screenshot`, or `.e2e` suffix (ts, tsx, js, jsx), skipping `node_modules`, `.git`, and `.basis`. Nested and root-level files are included, and paths with spaces are preserved. Do not add `[test].pathIgnorePatterns` or `--path-ignore-patterns`. The mandatory `[test] preload = ["basis/testing/bun"]` supplies the shared browser lifecycle and pruning; the install hook inserts it into an existing `[test]` section and fails on a conflicting preload. `BASIS_TEST_LANE` is internal to the Basis CLI and is not a consumer configuration option. Coverage is opt-in with `test:coverage`.
 
 Visual snapshots assert appearance; mounted component tests assert behavior; end-to-end journeys validate actual browser and integration boundaries.
 
-Visual snapshots capture Chromium inside Docker. Install Docker and make sure the daemon is running before `test:unit` or `test:e2e`; the snapshot runtime starts one pinned `mcr.microsoft.com/playwright` container and never launches a host browser.
+Visual snapshots capture Chromium inside Docker. Install Docker and make sure the daemon is running before `bun basis test screenshots` or `bun basis test e2e`; the preload starts one pinned `mcr.microsoft.com/playwright` container before test callbacks and never launches a host browser. Ordinary `bun basis test unit` runs do not start the browser.
 
 ## Temp directories
 
-The preload isolates the process temp directory: it points `TMPDIR` / `TMP` / `TEMP` at one run-scoped root, so `os.tmpdir()` — and therefore `mkdtemp`, any dependency that calls it, and any spawned child — writes inside that root. The preload removes the root when the run ends, including on a failed test, a thrown error, or `SIGINT` / `SIGTERM`, so nothing is left behind and no per-repo or per-file setup is needed.
+The preload keeps `./.basis/tmp` as a stable project parent and allocates one private temp root per native preload/worker process. It points `TMPDIR` / `TMP` / `TEMP` at that private root, so `os.tmpdir()` — and therefore `mkdtemp`, any dependency that calls it, and any spawned child — writes inside the process's own root. The preload removes only its private root when the run ends, including on a failed test, a thrown error, or `SIGINT` / `SIGTERM`. Active sibling roots and the stable parent remain untouched. Roots left by forcefully killed processes are retained conservatively and must be removed manually after confirming no process is using them; Basis does not infer descendant lifetime from the parent PID alone.
 
 For a fixture that wants a named directory, `tempDirectory(prefix)` is the explicit primitive:
 
@@ -96,11 +88,11 @@ test('renders a button', async () => {
 })
 ```
 
-Visual captures live in `*.screenshot.tsx` (or `*.screenshot.ts`) and are not discovered by the default `bun test`; run `bun run test:unit` (or name the file explicitly) to capture or compare them. Mounted component tests that assert behavior stay in `*.test.tsx`, where the fast command discovers them.
+Visual captures live in `*.screenshot.tsx` (or `*.screenshot.ts`) and are not discovered by the default `bun test`; run `bun basis test screenshots` (or name the file explicitly) to capture or compare them. Mounted component tests that assert behavior stay in `*.test.tsx`, where the fast command discovers them.
 
 `matchScreenshot(subject, hint?, options?)` is a plain async function that callers await directly. It accepts a React element, a Playwright `Page`, or a `Locator`. A React element is rendered to HTML, the component styles and the default theme are inlined, and the capture is cropped to the rendered content; a page is captured at its viewport and a locator at its element box.
 
-Element captures share one deterministically configured page — each capture replaces the document — and each capture keeps its Playwright round-trips to the minimum (wait for fonts and measure in one `evaluate`, then screenshot). Application `visit`s still open a fresh browser context per visit, so app and element captures stay isolated where it matters without paying for a new context per screenshot. Both paths share the same runtime: one run-scoped Docker container and one browser connection, opened on the first capture. The container is removed at teardown.
+Element captures share one deterministically configured page — each capture replaces the document — and each capture keeps its Playwright round-trips to the minimum (wait for fonts and measure in one `evaluate`, then screenshot). Application `visit`s still open a fresh browser context per visit, so app and element captures stay isolated where it matters without paying for a new context per screenshot. Both paths share the same runtime: one run-scoped Docker container and one browser connection, opened during preload. The container is removed at teardown.
 
 Basis owns the capture mechanics but not application readiness. Wait for DOM state with `waitFor`, or use the existing Playwright locator waits for browser state, before calling `matchScreenshot`. There is no screenshot-specific polling or settling API. Either way it mirrors `toMatchSnapshot`:
 
@@ -124,51 +116,27 @@ Import `test`, `it`, and `describe` from `basis/testing` for screenshot-producin
 
 ## Application tests
 
-Boot the real server **once for the run** and drive it in Chromium:
+Application journeys use the transactional `e2e()` registration. Basis prepares the shared in-process server, managed PostgreSQL service, and browser; each callback runs on the restricted application role inside one transaction that always rolls back:
 
 ```tsx
 // Deck.e2e.ts
-import { matchScreenshot, test, useApplication } from 'basis/testing'
+import { expect } from 'bun:test'
+import { e2e, matchScreenshot } from 'basis/testing'
 
-test('renders the application', async () => {
-  const app = await useApplication({ entry: './src/serve.ts' })
-
-  await app.visit('/deck', async page => {
+e2e('renders the application', async ({ browser, database, server }) => {
+  await database.create('Note', { title: 'Draft' })
+  expect((await server.request('/api/notes')).status).toBe(200)
+  await browser.visit('/deck', async page => {
     await matchScreenshot(page.locator('.deck-builder'))
   })
 })
 ```
 
-Application journeys live in `*.e2e.ts` (or `*.e2e.tsx`) and run with `bun run test:e2e`, not the default test command. Docs captures and mounted-component journeys run in the same browser lane. `useApplication({ entry })` starts one development server per `(cwd, entry, env, development)` identity on a free loopback port, waits for `/api/health`, and shares it by every test file in the run (concurrent callers await the same boot instead of racing). The preload stops it at run teardown. `startApplication` remains the dedicated per-call primitive.
-
-`startApplication({ entry })` is the low-level primitive behind it, with the same shape but a dedicated per-call lifecycle (`stop()` is idempotent). Use it only when a test needs a clean server of its own.
-
-### Eager startup
-
-`useApplication` is lazy by default, so a broken server surfaces inside whichever test first needs it. To fail at the start of the run instead, boot it from an opt-in preload — the same process-wide registry, so it does not boot a second server:
-
-```toml
-# bunfig.toml
-[test]
-preload = ["basis/testing/bun", "./testing/preload.ts"]
-```
-
-```ts
-// testing/preload.ts
-import { useApplication } from 'basis/testing'
-
-await useApplication({ entry: './src/serve.ts' })
-```
-
-Bun evaluates each preload once before the suite, so the awaited call boots the app up front; a boot failure rejects the preload and the run fails before any test runs. Lazy and eager callers share one handle, so a test that later calls `useApplication` with the same `(cwd, entry)` reuses the booted app.
+`e2e(label, callback, options?)` exposes only `database`, `server`, and `browser`; database-only destructuring is valid. `database` is the canonical restricted app-role capability bound to the test transaction. `server.request(path, init?)` and `browser.visit(path, options?, fn)` carry an opaque execution association into the same borrowed transaction, so direct writes, HTTP responses, and browser pages observe one another. Every write rolls back when the callback settles. `actor` binds direct database work to a verified actor; it never overrides a verified request identity. Execution association is same-origin only. Browser stubs keep precedence; transactional visits fail closed on redirects rather than replaying or collapsing browser navigation. `server.request` uses manual redirect mode and returns the redirect response without following it or forwarding the association to another origin. Direct raw SQL keeps Bun's native SQL shape; use `database.tx` when raw SQL must be serialized with associated request work. Direct `database.sql` calls are sequential test work and must not overlap an active request. `server.request` and `browser.visit` are top-level test operations: they reject when invoked inside `database.tx` or another active savepoint so a request cannot wait on its own transaction. WebSocket and SSE execution are unsupported in this mode and fail closed.
 
 ### Isolation
 
-The browser side stays deterministic: `visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to `url + path`, runs `fn`, then disposes the page. **Server-side state is shared across the run**, so a test that needs a clean server must boot its own with `startApplication`.
-
-### Run-scoped cleanup
-
-`registerRunCleanup(callback)` registers teardown for an in-process resource that needs process-wide cleanup but cannot use a child application handle. The callback runs once after the suite, including after failures, and during `SIGINT`/`SIGTERM` teardown. It is intended for narrow fixtures such as an in-process database handle that tests must access directly; it is not a general application or resource manager.
+The browser side stays deterministic: the E2E context's `browser.visit(path, options?, fn)` opens a fresh context with the network policy applied, navigates to the shared application, runs `fn`, then disposes the page. Server and browser work share the test transaction; writes roll back when the test ends.
 
 Network is deterministic by default — requests are blocked unless they target loopback or Google Fonts (allowed so text renders the real web type instead of a host-dependent fallback), so a snapshot cannot silently depend on an arbitrary CDN:
 
@@ -178,7 +146,7 @@ Network is deterministic by default — requests are blocked unless they target 
 `init(page)` runs before navigation for page setup, such as seeding storage with Playwright's own API:
 
 ```tsx
-await app.visit('/deck', {
+await browser.visit('/deck', {
   stubs: { 'https://esm.sh/shiki@3.0.0': shikiStub },
   init: page => page.addInitScript(value => localStorage.setItem('mtg-deck', value), deckJson),
 }, async page => {
@@ -194,9 +162,9 @@ Rasterisation is pinned by the container image, and the default comparison budge
 
 Snapshot capture runs Chromium inside the pinned Playwright container (`mcr.microsoft.com/playwright:v<installed playwright>-noble`). Every run uses a process-unique container and removes it at teardown. The container provides the browser and its operating-system libraries, so no host Chromium or `playwright install-deps` step is needed. Web fonts still load from Google Fonts over the network, as they do everywhere else.
 
-`basis/testing` resolves the installed Playwright version and runs the mounted Playwright package's `run-server` inside the container, publishing it to a random localhost port. It connects once with `chromium.connect`, exposing the client's loopback so the containerised browser can reach the application server. The run-scoped container name includes the process id; the host port is random and the browser connection is process-local. Set `BASIS_SNAPSHOT_ACTIVITY_LOG` to a path to record lifecycle events; `libraries/testing/runtime.lifecycle.e2e.ts`, run through `test:runtime-lifecycle`, uses it to prove one ephemeral container start, one browser connection, and one teardown across several files and dozens of snapshots.
+`basis/testing` resolves the installed Playwright version and runs the mounted Playwright package's `run-server` inside the container, publishing it to a random localhost port. It connects once with `chromium.connect`, exposing the client's loopback so the containerised browser can reach the application server. The run-scoped container name includes the process id; the host port is random and the browser connection is process-local. Set `BASIS_SNAPSHOT_ACTIVITY_LOG` to a path to record lifecycle events while debugging.
 
-The pre-commit hook runs the fast, deterministic checks (lint, typecheck, and build); `bun test` runs the fast lane, and `test:all` is the deliberate full acceptance run.
+The pre-commit hook runs the fast, deterministic checks (lint, typecheck, and build); `bun test` runs the fast lane, and `test:all` runs the complete unit, screenshot, and canonical E2E lanes. The canonical E2E lane includes every `.e2e` file from the fixture root.
 
 Consumer fixtures expose the same explicit elevation boundary:
 

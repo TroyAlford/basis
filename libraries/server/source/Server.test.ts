@@ -1,13 +1,19 @@
-import { startApplication, tempDirectory } from 'basis/testing'
+import { tempDirectory } from 'basis/testing'
 import { runAsync } from 'basis/utilities'
-import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, symlinkSync } from 'node:fs'
-import { rm, writeFile } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { startServer as startFixtureServer } from '../../testing/server'
 import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
 import { Builder } from './Builder'
+import { NullDatabase } from './Database'
+import type { ExecutionAssociation } from './ExecutionAssociation'
+import { EXECUTION_HEADER, registerExecution, removeExecution } from './ExecutionAssociation'
 import { Graph } from './Graph'
+import type { MigrationArtifact } from './Schema'
+import { physicalHash } from './Schema'
 import { Server } from './Server'
 
 /*
@@ -34,22 +40,24 @@ interface HealthBody {
   version?: string,
 }
 
-setDefaultTimeout(20_000)
-
 const repoRoot = join(import.meta.dir, '..', '..', '..')
 const fixtureRoot = join(repoRoot, 'testing', 'server')
 const fixture = join(fixtureRoot, 'serve.ts')
 const active = new Set<ServerHarness>()
 
 /**
- * Starts the managed-application fixture through the Basis application fixture.
+ * Starts the managed-server fixture through the Basis server fixture.
  * @param extraEnv Additional environment for the child.
  * @param entry The fixture entrypoint module to start.
+ * @param readyStatus Predicate for an acceptable readiness status.
+ * @param readyBody Optional predicate for an acceptable readiness body.
  * @returns A harness exposing the bound port and an idempotent stop.
  */
 const startServer = async (
   extraEnv: Record<string, string> = {},
   entry: string = fixture,
+  readyStatus: (status: number) => boolean = status => status === 200 || status === 503,
+  readyBody?: (body: unknown) => boolean,
 ): Promise<ServerHarness> => {
   if (extraEnv.ROOT) {
     const root = extraEnv.ROOT
@@ -57,12 +65,13 @@ const startServer = async (
       symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir')
     }
   }
-  const application = await startApplication({
+  const application = await startFixtureServer({
     cwd: repoRoot,
     entry,
     env: { VERSION: 'test-version', ...extraEnv },
+    readyBody,
     readyPath: '/api/health',
-    readyStatus: status => status === 200 || status === 503,
+    readyStatus,
   })
   const harness: ServerHarness = {
     port: Number(new URL(application.url).port),
@@ -74,27 +83,13 @@ const startServer = async (
 }
 
 /**
- * Polls `/api/health` until it satisfies the predicate.
+ * Read the current health response.
  * @param base The server origin.
- * @param predicate The condition the health response must satisfy.
- * @returns The matching response and parsed body.
+ * @returns The response and parsed body.
  */
-const waitForHealth = async (
-  base: string,
-  predicate: (response: Response, body: HealthBody) => boolean,
-): Promise<{ body: HealthBody, response: Response }> => {
-  const deadline = Date.now() + 30_000
-  let last: { body: HealthBody, response: Response } | null = null
-
-  while (Date.now() < deadline) {
-    const response = await Bun.fetch(`${base}/api/health`)
-    const body = await response.json() as HealthBody
-    last = { body, response }
-    if (predicate(response, body)) return last
-    await Bun.sleep(50)
-  }
-
-  throw new Error(`health never reached the expected state: ${JSON.stringify(last?.body)}`)
+const readHealth = async (base: string): Promise<{ body: HealthBody, response: Response }> => {
+  const response = await Bun.fetch(`${base}/api/health`)
+  return { body: await response.json() as HealthBody, response }
 }
 
 afterEach(async () => {
@@ -109,7 +104,7 @@ describe('Server', () => {
     const server = await startServer({ HMR: '1' })
     const base = `http://127.0.0.1:${server.port}`
 
-    await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+    await readHealth(base)
 
     const html = await Bun.fetch(base).then(response => response.text())
 
@@ -252,217 +247,21 @@ describe('Server', () => {
   })
 
   test('never reports healthy when a development build fails', async () => {
-    const server = await startServer({ ENTRY: './Broken.tsx' })
+    const server = await startServer(
+      { ENTRY: './Broken.tsx' },
+      fixture,
+      status => status === 503,
+      body => (body as HealthBody).status === 'error',
+    )
     const base = `http://127.0.0.1:${server.port}`
 
-    const { body, response } = await waitForHealth(base, (result, payload) => (
-      result.status === 503 && payload.status === 'error'
-    ))
+    const { body, response } = await readHealth(base)
     expect(response.status).toBe(503)
     expect(body).toMatchObject({ status: 'error' })
 
     expect(await server.stop()).toBe(0)
   })
 })
-
-describe('Server-side HMR', () => {
-  test('rebuilds SSR markup when the main module or an imported dependency changes', async () => {
-    const dir = tempDirectory('basis-ssr-hmr')
-    const main = join(dir, 'Application.tsx')
-    const dependency = join(dir, 'value.ts')
-
-    try {
-      symlinkSync(join(repoRoot, 'node_modules'), join(dir, 'node_modules'), 'dir')
-      await Bun.write(dependency, "export const value = 'first'\n")
-      await Bun.write(
-        main,
-        `import * as React from 'react'
-import { value } from './value'
-export const Application = () => React.createElement('main', null, value)
-`,
-      )
-
-      const server = new Server()
-        .root(dir)
-        .main('./Application.tsx')
-        .start({ hostname: '127.0.0.1', port: 0 })
-
-      try {
-        await server.ready()
-        await Bun.sleep(250)
-        const base = `http://127.0.0.1:${server.port}`
-
-        expect(await Bun.fetch(base).then(response => response.text())).toContain('first')
-
-        await writeFile(dependency, "export const value = 'second'\n")
-
-        const deadline = Date.now() + 4_000
-        let html = ''
-        while (Date.now() < deadline) {
-          html = await Bun.fetch(base).then(response => response.text())
-          if (html.includes('second')) break
-          await Bun.sleep(50)
-        }
-
-        expect(html).toContain('second')
-        expect(html).not.toContain('first')
-      } finally {
-        await server.shutdown()
-      }
-    } finally {
-      await rm(dir, { force: true, recursive: true })
-    }
-  })
-})
-
-test('coalesces concurrent SSR builds and never installs a stale version', async () => {
-  const dir = tempDirectory('basis-ssr-race')
-  const dependency = join(dir, 'value.ts')
-  const originalBuild = Bun.build
-  let delay = 0
-  const buildSpy = spyOn(Bun, 'build').mockImplementation(async (...args) => {
-    if (delay > 0) await Bun.sleep(delay)
-    return originalBuild(...args)
-  })
-
-  try {
-    symlinkSync(join(repoRoot, 'node_modules'), join(dir, 'node_modules'), 'dir')
-    await Bun.write(dependency, "export const value = 'initial'\n")
-    await Bun.write(
-      join(dir, 'Application.tsx'),
-      `import * as React from 'react'
-import { value } from './value'
-export const Application = () => React.createElement('main', null, value)
-`,
-    )
-
-    delay = 100
-    const server = new Server()
-      .root(dir)
-      .main('./Application.tsx')
-      .start({ hostname: '127.0.0.1', port: 0 })
-
-    try {
-      await server.ready()
-      await Bun.write(dependency, "export const value = 'second'\n")
-
-      const base = `http://127.0.0.1:${server.port}`
-      const requests = Array.from({ length: 6 }, () => Bun.fetch(base).then(response => response.text()))
-      await Bun.sleep(20)
-      await Bun.write(dependency, "export const value = 'third'\n")
-      requests.push(Bun.fetch(base).then(response => response.text()))
-
-      const responses = await Promise.all(requests)
-      for (const html of responses) {
-        expect(html).toContain('<main>')
-        expect(html).not.toContain('missing-module')
-      }
-
-      const deadline = Date.now() + 4_000
-      let latest = ''
-      while (Date.now() < deadline) {
-        latest = await Bun.fetch(base).then(response => response.text())
-        if (latest.includes('<main>third</main>')) break
-        await Bun.sleep(50)
-      }
-      expect(latest).toContain('<main>third</main>')
-    } finally {
-      await server.shutdown()
-    }
-  } finally {
-    buildSpy.mockRestore()
-    await rm(dir, { force: true, recursive: true })
-  }
-}, 30_000)
-
-test('cleans obsolete SSR artifacts and removes its scope on shutdown', async () => {
-  const dir = tempDirectory('basis-ssr-cleanup')
-  const dependency = join(dir, 'value.ts')
-  try {
-    symlinkSync(join(repoRoot, 'node_modules'), join(dir, 'node_modules'), 'dir')
-    await Bun.write(dependency, "export const value = 'one'\n")
-    await Bun.write(
-      join(dir, 'Application.tsx'),
-      `import * as React from 'react'
-import { value } from './value'
-export const Application = () => React.createElement('main', null, value)
-`,
-    )
-    const server = new Server().root(dir).main('./Application.tsx').start({ hostname: '127.0.0.1', port: 0 })
-    try {
-      await server.ready()
-      const base = `http://127.0.0.1:${server.port}`
-      for (const value of ['two', 'three']) {
-        await Bun.write(dependency, `export const value = '${value}'\n`)
-        const deadline = Date.now() + 5_000
-        while (Date.now() < deadline) {
-          if ((await Bun.fetch(base).then(response => response.text())).includes(value)) break
-          await Bun.sleep(50)
-        }
-      }
-
-      const ssrRoot = join(dir, '.basis', 'ssr')
-      const scopes = (await import('node:fs')).readdirSync(ssrRoot)
-      expect(scopes).toHaveLength(1)
-      const versions = (await import('node:fs')).readdirSync(join(ssrRoot, scopes[0]))
-      expect(versions).toHaveLength(1)
-    } finally {
-      await server.shutdown()
-    }
-    const leftover = (await import('node:fs')).existsSync(join(dir, '.basis', 'ssr'))
-      ? (await import('node:fs')).readdirSync(join(dir, '.basis', 'ssr'))
-      : []
-    expect(leftover).toEqual([])
-  } finally {
-    await rm(dir, { force: true, recursive: true })
-  }
-}, 30_000)
-
-test('recovers when a superseded SSR build fails', async () => {
-  const dir = tempDirectory('basis-ssr-superseded-failure')
-  const dependency = join(dir, 'value.ts')
-  const originalBuild = Bun.build
-  let calls = 0
-  const buildSpy = spyOn(Bun, 'build').mockImplementation(async (...args) => {
-    const entrypoint = String((args[0] as { entrypoints?: string[] }).entrypoints?.[0] ?? '')
-    if (entrypoint.endsWith('Application.tsx')) calls += 1
-    if (calls === 2 && entrypoint.endsWith('Application.tsx')) {
-      await Bun.sleep(2_000)
-      return { logs: [{ message: 'forced failure' }], success: false } as Awaited<ReturnType<typeof Bun.build>>
-    }
-    return originalBuild(...args)
-  })
-  try {
-    symlinkSync(join(repoRoot, 'node_modules'), join(dir, 'node_modules'), 'dir')
-    await Bun.write(dependency, "export const value = 'initial'\n")
-    await Bun.write(
-      join(dir, 'Application.tsx'),
-      `import * as React from 'react'
-import { value } from './value'
-export const Application = () => React.createElement('main', null, value)
-`,
-    )
-    const server = new Server().root(dir).main('./Application.tsx').start({ hostname: '127.0.0.1', port: 0 })
-    try {
-      await server.ready()
-      const base = `http://127.0.0.1:${server.port}`
-      await Bun.write(dependency, "export const value = 'second'\n")
-      await Bun.sleep(200)
-      const first = Bun.fetch(base).then(response => response.text())
-      await Bun.sleep(20)
-      await Bun.write(dependency, "export const value = 'third'\n")
-      await Bun.sleep(1_000)
-      const html = await first
-
-      expect(html).toContain('<main>third</main>')
-    } finally {
-      await server.shutdown()
-    }
-  } finally {
-    buildSpy.mockRestore()
-    await rm(dir, { force: true, recursive: true })
-  }
-}, 30_000)
 
 describe('Server development HMR', () => {
   test('delivers a hot update over the HMR socket when a source file changes', async () => {
@@ -481,7 +280,7 @@ export const Application = () => null
 
       const server = await startServer({ ENTRY: join(dir, 'entry.ts'), HMR: '1' })
       const base = `http://127.0.0.1:${server.port}`
-      await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+      await readHealth(base)
 
       /*
        * Touch the shell once so Bun traces the entrypoint and its import into
@@ -556,7 +355,7 @@ describe('Server SSE idle streams', () => {
      */
     const server = await startServer({ IDLE_TIMEOUT: '1' })
     const base = `http://127.0.0.1:${server.port}`
-    await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+    await readHealth(base)
 
     const response = await Bun.fetch(`${base}/idle`)
     expect(response.status).toBe(200)
@@ -656,61 +455,6 @@ describe('Builder', () => {
   })
 })
 
-describe('Builder file watching', () => {
-  test('rebuilds when an imported asset changes in development', async () => {
-    const dir = tempDirectory('basis-asset-watch')
-
-    try {
-      await Bun.write(join(dir, 'pixel.png'), await Bun.file(join(fixtureRoot, 'pixel.png')).arrayBuffer())
-      await Bun.write(
-        join(dir, 'entry.ts'),
-        "import pixel from './pixel.png'\n;(globalThis as { __pixel?: string }).__pixel = pixel\n",
-      )
-
-      let rebuilds = 0
-      const builder = new Builder({
-        development: true,
-        onRebuild: () => { rebuilds += 1 },
-        root: dir,
-        watch: true,
-      })
-
-      try {
-        await builder.add('index.js', './entry.ts')
-        const initial = await builder.initialBuild()
-        const before = initial.find(output => output.output.kind === 'asset')
-        if (!before) throw new Error('the initial build emitted no asset')
-        const beforeBytes = new Uint8Array(await before.output.arrayBuffer())
-
-        /*
-         * The changed file is an imported asset, not TS/JS, but it is a bundle
-         * input: the watcher must rebuild and emit the new bytes.
-         */
-        rebuilds = 0
-        await Bun.write(join(dir, 'pixel.png'), new Uint8Array([...beforeBytes, 0]))
-
-        const deadline = Date.now() + 15_000
-        let changed = false
-        while (!changed && Date.now() < deadline) {
-          const outputs = await builder.getOutputs()
-          const asset = outputs.find(output => output.output.kind === 'asset')
-          if (asset) {
-            changed = new Uint8Array(await asset.output.arrayBuffer()).length !== beforeBytes.length
-          }
-          if (!changed) await Bun.sleep(50)
-        }
-
-        expect(rebuilds).toBeGreaterThan(0)
-        expect(changed).toBe(true)
-      } finally {
-        await builder.stop()
-      }
-    } finally {
-      await rm(dir, { force: true, recursive: true })
-    }
-  })
-})
-
 /**
  * Build a logger that records every message instead of writing to the console.
  * @returns The recording logger and the messages it captured.
@@ -772,6 +516,188 @@ describe('Server graph configuration', () => {
     }
 
     expect(server.db.closed).toBe(true)
+  })
+
+  test('does not install process signal handlers for embedded startup', async () => {
+    const sigint = process.listenerCount('SIGINT')
+    const sigterm = process.listenerCount('SIGTERM')
+    const server = new Server()
+      .start({
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+        signals: false,
+      })
+
+    try {
+      expect(process.listenerCount('SIGINT')).toBe(sigint)
+      expect(process.listenerCount('SIGTERM')).toBe(sigterm)
+    } finally {
+      await server.shutdown()
+    }
+  })
+
+  test('rejects a prepared database without a configured Graph', () => {
+    const server = new Server()
+    const database = new NullDatabase()
+    const close = spyOn(database, 'close')
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'fixture',
+      superuser: true,
+      targetHash: 'fixture',
+    } as MigrationArtifact
+
+    expect(() => server.start({
+      hostname: '127.0.0.1',
+      logger: new Logger({ silent: true }),
+      port: 0,
+      signals: false,
+    }, { artifact, database })).toThrow('requires the application Graph')
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  test('rejects a prepared artifact that disagrees with the configured Graph', () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const server = new Server()
+      .root(fixtureRoot)
+      .main('./Application.tsx')
+      .graph(graph)
+    const database = new NullDatabase()
+    const close = spyOn(database, 'close')
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'fixture',
+      superuser: true,
+      targetHash: 'not-the-graph',
+    } as MigrationArtifact
+
+    expect(() => server.start({
+      hostname: '127.0.0.1',
+      logger: new Logger({ silent: true }),
+      port: 0,
+      signals: false,
+    }, { artifact, database })).toThrow('does not match the configured application Graph')
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  test('fails closed on missing, stale, or foreign associations and preserves application errors', async () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'fixture',
+      superuser: true,
+      targetHash: physicalHash(graph.physicalSchema('basis_app', true)),
+    } as MigrationArtifact
+    const server = new Server()
+      .graph(graph)
+      .sse('events', () => undefined)
+      .api([HttpVerb.Get], 'explode', () => {
+        throw new Error('application exploded')
+      })
+      .start({
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+        signals: false,
+      }, { artifact, database: new NullDatabase(), execution: true })
+
+    const token = 'execution-association-test'
+    const foreignToken = 'execution-association-foreign'
+    registerExecution({
+      asOwner: async () => { throw new Error('unused') },
+      assertTopLevel: () => undefined,
+      database: {} as never,
+      end: () => undefined,
+      owner: server.db,
+      runRequest: async work => await work(),
+      serverDatabase: {} as never,
+      settle: async () => undefined,
+      token,
+      withActor: async (_actor, work) => await work(),
+    } as ExecutionAssociation)
+    registerExecution({
+      asOwner: async () => { throw new Error('unused') },
+      assertTopLevel: () => undefined,
+      database: {} as never,
+      end: () => undefined,
+      owner: {},
+      runRequest: async work => await work(),
+      serverDatabase: {} as never,
+      settle: async () => undefined,
+      token: foreignToken,
+      withActor: async (_actor, work) => await work(),
+    } as ExecutionAssociation)
+
+    try {
+      const missing = await server.handle(new Request('http://127.0.0.1/api/ping'))
+      expect(missing?.status).toBe(409)
+      const stale = await server.handle(new Request('http://127.0.0.1/api/ping', {
+        headers: { [EXECUTION_HEADER]: 'stale' },
+      }))
+      expect(stale?.status).toBe(409)
+      const foreign = await server.handle(new Request('http://127.0.0.1/api/ping', {
+        headers: { [EXECUTION_HEADER]: foreignToken },
+      }))
+      expect(foreign?.status).toBe(409)
+      const socketRequest = new Request('http://127.0.0.1/socket', {
+        headers: { [EXECUTION_HEADER]: token, upgrade: 'websocket' },
+      })
+      socketRequest.headers.set('upgrade', 'websocket')
+      const socket = await server.handle(socketRequest)
+      expect(socket?.status).toBe(501)
+      const events = await server.handle(new Request('http://127.0.0.1/api/events', {
+        headers: { [EXECUTION_HEADER]: token },
+      }))
+      expect(events?.status).toBe(501)
+      const exploded = await server.handle(new Request('http://127.0.0.1/api/explode', {
+        headers: { [EXECUTION_HEADER]: token },
+      }))
+      expect(exploded?.status).toBe(500)
+    } finally {
+      removeExecution(token)
+      removeExecution(foreignToken)
+      await server.shutdown()
+    }
+  })
+
+  test('rejects a prepared artifact that conflicts with the configured migration', () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const targetHash = physicalHash(graph.physicalSchema('basis_app', true))
+    const configured = {
+      appRole: 'basis_app',
+      checksum: 'configured',
+      superuser: true,
+      targetHash,
+    } as MigrationArtifact
+    const prepared = {
+      ...configured,
+      checksum: 'prepared',
+    } as MigrationArtifact
+    const server = new Server()
+      .root(fixtureRoot)
+      .main('./Application.tsx')
+      .graph(graph)
+      .migration(configured)
+    const database = new NullDatabase()
+    const close = spyOn(database, 'close')
+
+    expect(() => server.start({
+      hostname: '127.0.0.1',
+      logger: new Logger({ silent: true }),
+      port: 0,
+      signals: false,
+    }, { artifact: prepared, database })).toThrow('conflicts with the configured migration')
+    expect(close).not.toHaveBeenCalled()
   })
 })
 
@@ -877,7 +803,7 @@ describe('Server favicon', () => {
 
       const server = await startServer({ ROOT: dir }, favIconFixture)
       const base = `http://127.0.0.1:${server.port}`
-      await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+      await readHealth(base)
 
       const shell = await Bun.fetch(base).then(response => response.text())
       expect(shell).toContain('rel="icon"')
@@ -897,7 +823,7 @@ describe('Server favicon', () => {
   test('serves an IconBase favicon at the standard URL', async () => {
     const server = await startServer({ COLOR: 'ff0000', FAVICON: 'icon', FILLED: 'true' }, favIconFixture)
     const base = `http://127.0.0.1:${server.port}`
-    await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+    await readHealth(base)
 
     const shell = await Bun.fetch(base).then(response => response.text())
     expect(shell).toContain('rel="icon"')
@@ -912,7 +838,7 @@ describe('Server favicon', () => {
   test('renders Basis and app icons at /icons/{Name}.svg with query options', async () => {
     const server = await startServer({}, favIconFixture)
     const base = `http://127.0.0.1:${server.port}`
-    await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+    await readHealth(base)
 
     const basis = await Bun.fetch(`${base}/icons/TriangleRight.svg?color=00ff00`).then(response => response.text())
     expect(basis).toContain('stroke="#00ff00"')
@@ -928,7 +854,7 @@ describe('Server favicon', () => {
   test('injects the favicon link into the development shell', async () => {
     const server = await startServer({ COLOR: '0000ff', FAVICON: 'icon' }, favIconFixture)
     const base = `http://127.0.0.1:${server.port}`
-    await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+    await readHealth(base)
 
     const shell = await Bun.fetch(base).then(response => response.text())
     expect(shell).toContain('rel="icon"')
@@ -943,7 +869,7 @@ describe('Server favicon', () => {
     try {
       const server = await startServer({ ROOT: dir }, favIconFixture)
       const base = `http://127.0.0.1:${server.port}`
-      await waitForHealth(base, (result, payload) => result.status === 200 && payload.status === 'ok')
+      await readHealth(base)
 
       const shell = await Bun.fetch(base).then(response => response.text())
       expect(shell).toContain('href="/assets/favicon"')

@@ -4,8 +4,10 @@ import { runAsync } from 'basis/utilities'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { basisServerUnsupportedReason, bunCheckUnsupportedReason } from './bun-version'
+import { ensureDevelopmentEnvironment } from './development-environment'
 import { runDocs, runDocsBuild } from './docs'
 import { emit } from './emit'
+import { checkHostDependencies, readHostDependencies } from './host-dependencies'
 import { bunLintUnsupportedReason, runBunLint } from './lint'
 import { applyBasisPatches } from './patches/install'
 import { resolveInstallRoot } from './patches/root'
@@ -14,6 +16,8 @@ import { resolveInstallRoot } from './patches/root'
  * The subset of the Basis manifest the CLI inspects.
  */
 interface BasisManifest {
+  /** Declared package binaries. */
+  bin?: Record<string, string> | string,
   /** Stable public subpaths exposed through the package `exports` map. */
   exports?: Record<string, string>,
   /** Declared package name. */
@@ -61,6 +65,7 @@ enum Command {
   Emit = 'emit',
   Format = 'format',
   Lint = 'lint',
+  Test = 'test',
   Typecheck = 'typecheck',
 }
 
@@ -152,6 +157,22 @@ const runLint = async (fix: boolean): Promise<number> => {
 }
 
 /**
+ * Inspect mandatory consumer configuration without repairing it.
+ * @param root - Project root to inspect.
+ * @returns Actionable failure descriptions, empty when configuration is complete.
+ */
+const consumerEnvironmentFailures = (root: string): string[] => {
+  if (root === basisDir()) return []
+  try {
+    return ensureDevelopmentEnvironment(root, false).checks
+      .filter(check => !check.ok)
+      .map(check => `${check.name}: ${check.detail}`)
+  } catch (error) {
+    return [error instanceof Error ? error.message : String(error)]
+  }
+}
+
+/**
  * Runs the authoritative, report-only Basis paradigm policy.
  *
  * Compliance always uses the Basis-owned configuration so the check is
@@ -160,7 +181,14 @@ const runLint = async (fix: boolean): Promise<number> => {
  * duplicating the style policy, which `basis lint` already ran.
  * @returns The child process exit code.
  */
-const runCompliance = async (): Promise<number> => runBunLint(false, join(basisDir(), 'eslint.compliance.config.mjs'))
+const runCompliance = async (): Promise<number> => {
+  const failures = consumerEnvironmentFailures(resolveInstallRoot(basisDir()))
+  if (failures.length > 0) {
+    for (const failure of failures) logger.error(`[basis] ${failure}`)
+    return 1
+  }
+  return runBunLint(false, join(basisDir(), 'eslint.compliance.config.mjs'))
+}
 
 /**
  * Reports whether the running Bun can type check through `bun --check`.
@@ -280,6 +308,33 @@ const doctor = (): number => {
     logger.info(`[basis] export ${subpath} ${ok ? 'ok' : 'missing'}`)
   }
 
+  const cliTarget = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.basis
+  const cliOk = cliTarget !== undefined && existsSync(join(root, cliTarget))
+  if (!cliOk) failures += 1
+  logger.info(`[basis] canonical CLI ${cliOk ? 'ok' : 'missing'}`)
+
+  try {
+    const host = checkHostDependencies(readHostDependencies(installRoot))
+    for (const name of host.invalid) {
+      failures += 1
+      logger.info(`[basis] host dependency ${name} is invalid`)
+    }
+    for (const name of host.missing) {
+      failures += 1
+      logger.info(`[basis] host dependency ${name} is missing`)
+    }
+    for (const name of host.broken) {
+      failures += 1
+      logger.info(`[basis] host dependency ${name} is not runnable`)
+    }
+    if (host.invalid.length + host.missing.length + host.broken.length === 0) {
+      logger.info(`[basis] host dependencies ok (${host.resolved.length})`)
+    }
+  } catch (error) {
+    failures += 1
+    logger.info(`[basis] host dependencies ${error instanceof Error ? error.message : String(error)}`)
+  }
+
   try {
     const result = applyBasisPatches({ basisDir: root, rootDir: installRoot, write: false })
     logger.info(`[basis] owned patches ${result.applied.length + result.retired.length + result.skipped.length}`)
@@ -299,7 +354,9 @@ const doctor = (): number => {
   }
 
   const consumerManifest = readJson<BasisManifest>(join(installRoot, 'package.json'))
-  if (!(consumerManifest.trustedDependencies ?? []).includes('basis')) {
+  if (installRoot === root) {
+    logger.info('[basis] trusted dependency check not applicable in the Basis source checkout')
+  } else if (!(consumerManifest.trustedDependencies ?? []).includes('basis')) {
     failures += 1
     logger.info('[basis] trustedDependencies is missing "basis"; lifecycle hook will not run')
   }
@@ -312,6 +369,20 @@ const doctor = (): number => {
     logger.info(`[basis] legacy copied patches: ${copied.join(', ')}`)
   }
 
+  if (installRoot === root) {
+    logger.info('[basis] consumer development environment not applicable in the Basis source checkout')
+  } else {
+    const environment = ensureDevelopmentEnvironment(installRoot, false)
+    for (const check of environment.checks) {
+      if (check.name === 'Git pre-commit hook' && check.detail.startsWith('not a Git work tree')) {
+        logger.info('[basis] Git pre-commit hook: not applicable (not a Git work tree)')
+        continue
+      }
+      if (!check.ok) failures += 1
+      logger.info(`[basis] ${check.name}: ${check.ok ? 'ok' : check.detail}`)
+    }
+  }
+
   logger.info(failures === 0 ? '[basis] doctor: ok' : `[basis] doctor: ${failures} problem(s)`)
   return failures === 0 ? 0 : 1
 }
@@ -322,7 +393,8 @@ const doctor = (): number => {
 const usage = (): void => {
   logger.info([
     'usage: basis <compliance|db <plan|release|backup|restore|upgrade|rollback>',
-    '|docs build [--out <dir>] [--base <path>]|docs check|doctor|emit|format|lint|typecheck>',
+    '|docs build [--out <dir>] [--base <path>]|docs check|doctor|emit|format|lint|',
+    'test [unit|screenshots|e2e]|typecheck>',
   ].join(''))
 }
 
@@ -341,6 +413,17 @@ const main = async (): Promise<void> => {
   if (command === Command.Typecheck) {
     const emitCode = await runEmit()
     process.exit(emitCode === 0 ? await runTypecheck() : emitCode)
+  }
+
+  if (command === Command.Test) {
+    const root = resolveInstallRoot(basisDir())
+    const failures = consumerEnvironmentFailures(root)
+    if (failures.length > 0) {
+      for (const failure of failures) logger.error(`[basis] ${failure}`)
+      process.exit(1)
+    }
+    const { runTest } = await import('./testing-command')
+    process.exit(await runTest(args, root, root === basisDir()))
   }
 
   if (command === Command.Database) {

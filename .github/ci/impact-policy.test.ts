@@ -27,83 +27,49 @@ function decision(path: string) {
 }
 
 describe('Basis change-impact policy', () => {
-  test('ordinary database files select only the database lane', () => {
+  test('database and application E2E files select the canonical E2E lane', () => {
     for (const path of [
       'libraries/server/source/Database.e2e.ts',
       'libraries/server/source/DatabaseSeed.e2e.ts',
       'libraries/server/source/Schema.e2e.ts',
       'libraries/server/source/QueryPlanning.e2e.ts',
-    ]) {
-      const result = decision(path)
-      expect(result.suites.database.needed).toBe(true)
-      expect(result.suites.e2e.needed).toBe(false)
-      expect(result.suites.lifecycle.needed).toBe(false)
-    }
-  }, 30_000)
-
-  test('destructive recovery files select the recovery lane', () => {
-    for (const path of [
       'libraries/server/source/Authorization.e2e.ts',
-      'libraries/server/source/PostgresOperations.e2e.ts',
-      'libraries/server/source/Release.e2e.ts',
-      'libraries/testing/application.lifecycle.test.ts',
+      'libraries/react/components/Table/Table.e2e.ts',
     ]) {
       const result = decision(path)
-      expect(result.suites.recovery.needed).toBe(true)
-      expect(result.suites.lifecycle.needed).toBe(false)
-      expect(result.suites.database.needed).toBe(false)
-      expect(result.suites.e2e.needed).toBe(false)
+      expect(result.suites.e2e.needed).toBe(true)
+      expect(result.suites.unit.needed).toBe(false)
     }
-  }, 30_000)
+  })
 
-  test('fast fixture and recovery proofs select the lifecycle lane', () => {
+  test('lifecycle and all other unit files select the unit lane', () => {
     for (const path of [
-      'libraries/server/source/DatabaseFixture.lifecycle.e2e.ts',
-      'libraries/server/source/ReleaseRecovery.e2e.ts',
-    ]) {
-      const result = decision(path)
-      expect(result.suites.lifecycle.needed).toBe(true)
-      expect(result.suites.recovery.needed).toBe(false)
-    }
-  }, 30_000)
-
-  test('unit and screenshot files select the unit lane', () => {
-    for (const path of [
+      'libraries/server/source/ManagedPostgresService.test.ts',
       'libraries/server/source/Graph.test.ts',
       'libraries/react/components/Button/Button.test.tsx',
       'libraries/react/components/Button/Button.screenshot.tsx',
     ]) {
       const result = decision(path)
       expect(result.suites.unit.needed).toBe(true)
+      expect(result.suites.e2e.needed).toBe(false)
     }
-  }, 30_000)
-
-  test('browser journeys select the e2e lane', () => {
-    const result = decision('libraries/react/components/Table/Table.e2e.ts')
-    expect(result.suites.e2e.needed).toBe(true)
-    expect(result.suites.database.needed).toBe(false)
-    expect(result.suites.lifecycle.needed).toBe(false)
   })
 
-  test('docs changes select docs without running a test lane', () => {
+  test('docs changes select docs without the E2E lane', () => {
     const result = decision('docs/server/query-language.mdx')
     expect(result.suites.docs.needed).toBe(true)
-    expect(result.suites.database.needed).toBe(false)
     expect(result.suites.e2e.needed).toBe(false)
-    expect(result.suites.lifecycle.needed).toBe(false)
   })
 
-  test('toolchain changes fail closed across every test lane', () => {
+  test('toolchain changes fail closed across both test lanes', () => {
     const result = decision('.github/workflows/ci.yml')
-    for (const suite of ['unit', 'database', 'e2e', 'lifecycle', 'recovery']) {
-      expect(result.suites[suite].needed).toBe(true)
-    }
+    expect(result.suites.unit.needed).toBe(true)
+    expect(result.suites.e2e.needed).toBe(true)
   })
 
-  test('unknown changes fail closed across every test lane', () => {
+  test('unknown changes fail closed across both test lanes', () => {
     const result = decision('mystery.bin')
-    for (const suite of ['unit', 'database', 'e2e', 'lifecycle', 'recovery']) {
-      expect(result.suites[suite].needed).toBe(true)
-    }
+    expect(result.suites.unit.needed).toBe(true)
+    expect(result.suites.e2e.needed).toBe(true)
   })
 })

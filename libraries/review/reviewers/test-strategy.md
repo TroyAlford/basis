@@ -22,6 +22,18 @@ outcomes:
   - category: implementation-coupled-assertion
     disposition: finding
     destructive: false
+  - category: real-time-wait
+    disposition: finding
+    destructive: false
+  - category: platform-proof
+    disposition: finding
+    destructive: false
+  - category: real-side-effect
+    disposition: finding
+    destructive: false
+  - category: per-test-database-lifecycle
+    disposition: finding
+    destructive: false
   - category: consider-test-seam
     disposition: question
     destructive: false
@@ -108,6 +120,46 @@ This category is about the assertion surface. Important domain rules proven only
 
 Do not recommend adding `data-testid`, production classes, or other hooks merely to preserve an implementation-coupled assertion.
 
+## No real waiting
+
+Tests must not sleep, poll wall-clock time, or depend on real timer delays. Use the test runner's fake-timer API, inject the clock, or await the actual emitted event. A test that calls `Bun.sleep`, uses real `setTimeout`/`setInterval`, or spins on `Date.now()` is hiding a missing signal. Fake timers are the exception: when the file explicitly installs them, advancing fake time is instantaneous and still exercises the timer logic. `Bun.sleep` is not replaced by fake timers and is always a real wait.
+
+Expected: `finding / real-time-wait`
+
+Expected review feedback:
+
+> This test waits on real time for the notification timer to fire. Install `jest.useFakeTimers()`, advance the timer with `jest.advanceTimersByTime(30)`, and then await the observable removal instead of sleeping for 80 ms.
+
+## Test our code, not the platform
+
+A test should prove behavior owned by this repository, not that Bun, Node, React, the filesystem, a YAML parser, or another third-party library works. Do not assert raw file contents, directory listings, workflow YAML shape, framework internals, or generated config text when the contract is our decision or output. Test the decision function, the public behavior, or the operation our code requests.
+
+Expected: `finding / platform-proof`
+
+Expected review feedback:
+
+> This test writes a real file, then lists the directory to prove the cleanup happened, and another test asserts the shape of a workflow YAML file. Those prove the filesystem and YAML parser work. Test the retention decision or mock the filesystem boundary and assert the delete call; leave YAML validation to the workflow contract.
+
+## Mock the side effect, don't perform it
+
+When the contract is "our code deletes the stale artifact" or "our code writes this record", mock the boundary — filesystem, process spawn, network, or database client — and assert the call. Performing the real side effect and then inspecting real state tests the platform plus our code, and makes the test slow and stateful. Real integration is appropriate only when the integration itself is the property under test.
+
+Expected: `finding / real-side-effect`
+
+Expected review feedback:
+
+> This test performs real disk writes and then inspects the resulting files to prove our cleanup code ran. Mock the filesystem deletion API and assert it receives the obsolete paths, or extract the retention decision and test that directly.
+
+## One database per run
+
+The database fixture starts exactly one database exactly once per test run. Tests must not start or stop their own database, create a fresh schema per test, or otherwise pay for database lifecycle setup. Use the shared fixture and let its transaction rollback isolate each test. A test that genuinely needs to prove database lifecycle, schema installation, or recovery belongs in the dedicated lifecycle proof, not in ordinary behavior tests.
+
+Expected: `finding / per-test-database-lifecycle`
+
+Expected review feedback:
+
+> This behavior test uses `{ fresh: true }` to install a new schema for each case. Use the shared run-scoped database fixture and its rollback isolation. Keep schema-install and recovery proofs in the dedicated lifecycle test.
+
 Coverage is evidence, not the goal. Confidence is the goal; do not turn a coverage percentage into the reviewer.
 
 Use `appropriate-test-level` when coverage is proportionate, and `abstain` only when the available evidence cannot support a review at all.
@@ -129,7 +181,7 @@ export function priceFor(order: Order): Money {
 ```ts
 // pricing.e2e.test.ts
 test('member discount', async () => {
-  const app = await useApplication()
+  const app = await withServer()
   await app.database.seedMemberWithTotal('10000')
   const response = await app.request('/orders/1/receipt')
   expect(await response.text()).toContain('95.00')

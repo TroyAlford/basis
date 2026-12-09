@@ -23,7 +23,7 @@ const { Column, Table } = TypedTable.of<Person>()
  * Wait for an event handler's update to settle.
  * @returns A promise resolved after the update.
  */
-const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
+const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
 /**
  * The header's Select All checkbox.

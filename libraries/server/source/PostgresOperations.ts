@@ -83,7 +83,7 @@ export interface PostgresRollbackResult {
 }
 
 /** One immutable backup manifest. */
-interface BackupManifest {
+export interface BackupManifest {
   /** Approved physical/migration artifact for the backup version. */
   readonly artifact: MigrationArtifact,
   /** SHA-256 archive digest. */
@@ -106,12 +106,110 @@ export interface PostgresVerification {
   readonly dataDigest?: string,
 }
 
+/** The recovery branch selected by the durable cutover boundary. */
+export type PostgresCutoverBranch = 'before-detach' | 'committed' | 'detached'
+
+/**
+ * Select the recovery branch for a cutover failure.
+ * @param sourceDetached - Whether the live source had already been detached.
+ * @param sourceCommitted - Whether the target had already committed.
+ * @returns The required recovery branch.
+ */
+export function postgresCutoverBranch(
+  sourceDetached: boolean,
+  sourceCommitted: boolean,
+): PostgresCutoverBranch {
+  if (sourceCommitted) return 'committed'
+  return sourceDetached ? 'detached' : 'before-detach'
+}
+
+/**
+ * Finish a durably committed cutover without ever entering rollback.
+ * @param markCommitted - Persist the committed phase.
+ * @param onCommitted - Record the in-memory committed boundary.
+ * @param cleanup - Remove post-commit volumes.
+ * @param clearJournal - Remove the cutover journal.
+ * @returns Non-fatal cleanup warnings, including a failed journal removal.
+ */
+export async function finishCommittedCutover(
+  markCommitted: () => Promise<void>,
+  onCommitted: () => void,
+  cleanup: () => Promise<readonly PostgresCleanupWarning[]>,
+  clearJournal: () => Promise<void>,
+): Promise<readonly PostgresCleanupWarning[]> {
+  await markCommitted()
+  onCommitted()
+  const warnings = [...await cleanup()]
+  try {
+    await clearJournal()
+  } catch (error) {
+    warnings.push({
+      message: error instanceof Error ? error.message : String(error),
+      resource: 'cutover journal',
+    })
+  }
+  return warnings
+}
+
+/**
+ * Recover a pre-commit failure, clearing the journal and resources only after recovery succeeds.
+ * @param recover - Restore the source or its recovery volume.
+ * @param clearJournal - Remove the cutover journal.
+ * @param removeCandidate - Remove the disposable candidate.
+ * @param removeRecovery - Remove the retained recovery volume.
+ */
+export async function recoverBeforeCommit(
+  recover: () => Promise<void>,
+  clearJournal: () => Promise<void>,
+  removeCandidate: () => Promise<void>,
+  removeRecovery: () => Promise<void>,
+): Promise<void> {
+  await recover()
+  await clearJournal()
+  await removeCandidate()
+  await removeRecovery()
+}
+
 /** One candidate volume and container. */
 export interface PostgresCandidate {
   /** Candidate container name. */
   readonly container: string,
   /** Candidate volume name. */
   readonly volume: string,
+}
+
+/**
+ * Validate one parsed backup manifest without touching the filesystem.
+ * @param parsed - Parsed sidecar manifest.
+ * @returns The validated manifest.
+ * @throws {Error} When required verification or provenance fields are absent.
+ */
+export function validateBackupManifest(parsed: unknown): BackupManifest {
+  if (typeof parsed !== 'object' || parsed === null) throw new Error('Backup manifest is not an object')
+  const manifest = parsed as Partial<BackupManifest>
+  if (manifest.version !== MANIFEST_VERSION) throw new Error('Backup manifest version is unsupported')
+  if (typeof manifest.checksum !== 'string' || typeof manifest.dataDigest !== 'string') {
+    throw new Error('Backup manifest is missing verification data')
+  }
+  if (typeof manifest.image !== 'string' || typeof manifest.createdAt !== 'string') {
+    throw new Error('Backup manifest is missing provenance')
+  }
+  if (typeof manifest.artifact !== 'object' || manifest.artifact === null) {
+    throw new Error('Backup manifest is missing its approved artifact')
+  }
+  return manifest as BackupManifest
+}
+
+/**
+ * Verify the archive checksum against its validated manifest.
+ * @param manifest - Validated backup manifest.
+ * @param digest - Actual archive digest.
+ * @throws {Error} When the digest differs from the manifest.
+ */
+export function assertBackupChecksum(manifest: BackupManifest, digest: string): void {
+  if (digest !== manifest.checksum) {
+    throw new Error('Backup archive checksum does not match its manifest')
+  }
 }
 
 /**
@@ -332,6 +430,7 @@ export class ManagedPostgresOperations {
         ownerUrl,
         manifest.artifact.appRole ?? MANAGED_APP_ROLE,
         port,
+        manifest.artifact.schema,
       )
       await this.#docker([
         'docker', 'cp', backupPath, `${restore.container}:/tmp/basis-restore.dump`,
@@ -396,16 +495,25 @@ export class ManagedPostgresOperations {
       )
       await this.#service.waitReady()
       await this.#verifyService(target)
-      await this.#service.markCutover('committed')
-      await this.#service.clearCutover()
-      sourceCommitted = true
-      return await this.#cleanupCommitted(restore.volume, recoveryVolume)
+      return await finishCommittedCutover(
+        () => this.#service.markCutover('committed'),
+        () => {
+          sourceCommitted = true
+        },
+        () => this.#cleanupCommitted(restore.volume, recoveryVolume),
+        () => this.#service.clearCutover(),
+      )
     } catch (error) {
-      if (sourceCommitted) throw error
-      if (!sourceDetached) {
+      const branch = postgresCutoverBranch(sourceDetached, sourceCommitted)
+      if (branch === 'committed') throw error
+      if (branch === 'before-detach') {
         try {
-          await this.#recoverBeforeDetach(recoveryVolume, previousImage, recovery, restore)
-          await this.#service.clearCutover()
+          await recoverBeforeCommit(
+            () => this.#recoverBeforeDetach(recoveryVolume, previousImage, recovery),
+            () => this.#service.clearCutover(),
+            () => this.#dispose(restore),
+            () => this.#service.removeVolume(recoveryVolume),
+          )
         } catch (recoveryError) {
           throw new Error(
             'PostgreSQL cutover failed before detaching the source ' +
@@ -418,10 +526,12 @@ export class ManagedPostgresOperations {
         throw error
       }
       try {
-        await this.#restoreRecovery(recoveryVolume, previousImage, recovery)
-        await this.#service.clearCutover()
-        await this.#service.removeVolume(restore.volume)
-        await this.#service.removeVolume(recoveryVolume)
+        await recoverBeforeCommit(
+          () => this.#restoreRecovery(recoveryVolume, previousImage, recovery),
+          () => this.#service.clearCutover(),
+          () => this.#service.removeVolume(restore.volume),
+          () => this.#service.removeVolume(recoveryVolume),
+        )
       } catch (rollbackError) {
         throw new Error(
           `PostgreSQL upgrade failed (${error instanceof Error ? error.message : String(error)}) ` +
@@ -487,13 +597,11 @@ export class ManagedPostgresOperations {
    * @param recoveryVolume - Proven recovery copy.
    * @param previousImage - Previous source image.
    * @param manifest - Recovery point manifest.
-   * @param candidate - Candidate restore to clean up after source recovery.
    */
   async #recoverBeforeDetach(
     recoveryVolume: string,
     previousImage: string,
     manifest: PostgresVerification,
-    candidate: PostgresCandidate,
   ): Promise<void> {
     const hasVolume = await this.#service.volumeExists()
     if (hasVolume) {
@@ -516,8 +624,6 @@ export class ManagedPostgresOperations {
     } else {
       await this.#restoreRecovery(recoveryVolume, previousImage, manifest)
     }
-    await this.#dispose(candidate)
-    await this.#service.removeVolume(recoveryVolume)
   }
 
   /**
@@ -568,6 +674,8 @@ export class ManagedPostgresOperations {
     await this.#service.provisionApplicationRole(
       ownerUrl,
       manifest.artifact.appRole ?? MANAGED_APP_ROLE,
+      undefined,
+      manifest.artifact.schema,
     )
     await this.#verify(ownerUrl, manifest)
   }
@@ -604,21 +712,10 @@ export class ManagedPostgresOperations {
   async #readBackup(path: string): Promise<BackupManifest> {
     const manifestPath = `${path}.json`
     const parsed = JSON.parse(await readFile(manifestPath, 'utf8')) as unknown
-    if (typeof parsed !== 'object' || parsed === null) throw new Error('Backup manifest is not an object')
-    const manifest = parsed as Partial<BackupManifest>
-    if (manifest.version !== MANIFEST_VERSION) throw new Error('Backup manifest version is unsupported')
-    if (typeof manifest.checksum !== 'string' || typeof manifest.dataDigest !== 'string') {
-      throw new Error('Backup manifest is missing verification data')
-    }
-    if (typeof manifest.image !== 'string' || typeof manifest.createdAt !== 'string') {
-      throw new Error('Backup manifest is missing provenance')
-    }
-    if (typeof manifest.artifact !== 'object' || manifest.artifact === null) {
-      throw new Error('Backup manifest is missing its approved artifact')
-    }
+    const manifest = validateBackupManifest(parsed)
     const digest = await checksum(Bun.file(path))
-    if (digest !== manifest.checksum) throw new Error('Backup archive checksum does not match its manifest')
-    return manifest as BackupManifest
+    assertBackupChecksum(manifest, digest)
+    return manifest
   }
 
   /**

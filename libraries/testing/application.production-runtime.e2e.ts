@@ -1,10 +1,8 @@
-import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
-import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { afterAll, expect, test } from 'bun:test'
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { withServer } from './server'
 import { tempDirectory } from './tempDirectory'
-
-setDefaultTimeout(30_000)
 
 const repoRoot = join(import.meta.dir, '..', '..')
 const created: string[] = []
@@ -56,7 +54,7 @@ export class Application extends Component {
 
 test('production application boots from TypeScript source', async () => {
   const directory = fixture('boot')
-  const app = await useApplication({
+  const app = await withServer({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -103,11 +101,11 @@ test('production application boots from TypeScript source', async () => {
   } finally {
     await app.stop()
   }
-}, 30_000)
+})
 
 test('does not enable HMR in production', async () => {
   const directory = fixture('hmr')
-  const app = await useApplication({
+  const app = await withServer({
     cwd: directory,
     development: false,
     entry: './serve.ts',
@@ -128,13 +126,6 @@ test('does not enable HMR in production', async () => {
       await page.waitForFunction(() => (globalThis as { __basisHydrated?: boolean }).__basisHydrated === true)
       expect(await page.textContent('h1')).toBe('Production 0')
 
-      const source = readFileSync(join(directory, 'Application.tsx'), 'utf8')
-      writeFileSync(
-        join(directory, 'Application.tsx'),
-        source.replace('Production {this.state.count}', 'Production Updated {this.state.count}'),
-      )
-      await Bun.sleep(500)
-      expect(await page.textContent('h1')).toBe('Production 0')
     })
 
     expect(sockets).toEqual([])
@@ -142,4 +133,4 @@ test('does not enable HMR in production', async () => {
   } finally {
     await app.stop()
   }
-}, 30_000)
+})

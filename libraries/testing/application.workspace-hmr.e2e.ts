@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { useApplication } from './application'
+import { withServer } from './server'
 import { tempDirectory } from './tempDirectory'
 
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -85,7 +85,7 @@ export class Application extends Component {
 
 test('transforms and hot-replaces first-party workspace JSX behind a node_modules symlink', async () => {
   const directory = fixture()
-  const app = await useApplication({ cwd: directory, development: false, entry: './serve.ts' })
+  const app = await withServer({ cwd: directory, development: false, entry: './serve.ts' })
 
   try {
     const html = await Bun.fetch(app.url).then(response => response.text())
@@ -125,4 +125,4 @@ test('transforms and hot-replaces first-party workspace JSX behind a node_module
   } finally {
     await app.stop()
   }
-}, 60_000)
+})

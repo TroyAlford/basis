@@ -26,6 +26,7 @@ interface Job {
 
 interface Step {
   env?: Record<string, string>,
+  id?: string,
   name?: string,
   run?: string,
   uses?: string,
@@ -347,6 +348,41 @@ describe('portable required gate', () => {
     expect(step?.env?.HEAD_SHA).toBe('${{ inputs.head-sha }}')
     expect(step?.env?.CHECK_NAMES).toBe('${{ inputs.check-names }}')
     expect(step?.run).toContain('run.sh')
+  })
+})
+
+describe('Basis canonical CI workflow', () => {
+  const workflow = loadYaml('.github/workflows/ci.yml')
+
+  test('runs the canonical E2E lane without competing or legacy jobs', () => {
+    expect(workflow.jobs?.database).toBeUndefined()
+    expect(workflow.jobs?.lifecycle).toBeUndefined()
+    expect(workflow.jobs?.['production-hmr']).toBeUndefined()
+    const runs = Object.values(workflow.jobs ?? {})
+      .flatMap(job => job.steps ?? [])
+      .map(step => step.run ?? '')
+    expect(runs.filter(run => run === 'bun run test:e2e')).toHaveLength(1)
+    expect(runs.some(run => (
+      run.includes('bun test --timeout') || run.includes('application.production-hmr')
+    ))).toBe(false)
+  })
+
+  test('requires only the canonical jobs and lanes', () => {
+    const required = workflow.jobs?.required
+    expect(required?.needs).toContain('unit')
+    expect(required?.needs).toContain('e2e')
+    expect(required?.needs).not.toContain('database')
+    expect(required?.needs).not.toContain('lifecycle')
+    expect(required?.needs).not.toContain('production-hmr')
+    const run = (required?.steps ?? []).map(step => step.run ?? '').join('\n')
+    expect(run).toContain('for lane in unit e2e docs')
+    expect(run).toContain('check_group unit unit docs')
+    expect(run).toContain('check_group e2e e2e')
+  })
+
+  test('delegates trusted legacy base decisions to the canonical lane reducer', () => {
+    const derive = workflow.jobs?.impact?.steps?.find(step => step.id === 'lanes')
+    expect(derive?.run).toBe('bash .github/ci/derive-lanes.sh')
   })
 })
 

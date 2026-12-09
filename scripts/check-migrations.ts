@@ -3,7 +3,7 @@ import { DatabaseRelease, Graph, loadRelease } from 'basis/server'
 import { directories } from 'basis/utilities'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
-import { removeService } from '../libraries/server/testing/DatabaseFixture'
+import { ManagedPostgresService } from '../libraries/server/source/ManagedPostgresService'
 import { gitFile, gitFiles, resolveRevision } from './migration-git'
 
 /** Generated Graph snapshot used by the repository migration gate. */
@@ -114,7 +114,9 @@ async function main(): Promise<number> {
     return 0
   } finally {
     process.chdir(root)
-    removeService(install)
+    const service = new ManagedPostgresService({ installation: install })
+    await service.removeContainer()
+    await service.removeVolume()
     await rm(sandbox, { force: true, recursive: true })
   }
 }

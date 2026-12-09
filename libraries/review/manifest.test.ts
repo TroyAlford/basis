@@ -70,11 +70,19 @@ describe('standard review manifest', () => {
       'mocked-integration',
       'missing-system-proof',
       'implementation-coupled-assertion',
+      'real-time-wait',
+      'platform-proof',
+      'real-side-effect',
+      'per-test-database-lifecycle',
       'consider-test-seam',
       'appropriate-test-level',
       'abstain',
     ])
     expect(reviewer?.instructions).toContain('## Assert the contract, not the implementation shape')
+    expect(reviewer?.instructions).toContain('## No real waiting')
+    expect(reviewer?.instructions).toContain('## Test our code, not the platform')
+    expect(reviewer?.instructions).toContain('## Mock the side effect, don\'t perform it')
+    expect(reviewer?.instructions).toContain('## One database per run')
     expect(reviewer?.instructions).toContain('### Private DOM structure standing in for a screenshot')
     expect(reviewer?.instructions).toContain('### Conditional presence is observable behavior')
   })

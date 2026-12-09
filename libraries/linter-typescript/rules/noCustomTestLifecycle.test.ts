@@ -11,16 +11,16 @@ const expectsReport = (code: string): void => {
 }
 
 describe('noCustomTestLifecycle', () => {
-  test('reports startApplication', () => {
-    expectsReport('import { startApplication } from \'basis/testing\'\nawait startApplication()')
+  test('reports startServer', () => {
+    expectsReport('import { startServer } from \'basis/testing\'\nawait startServer()')
   })
 
-  test('reports an aliased startApplication', () => {
-    expectsReport('import { startApplication as start } from \'basis/testing\'\nawait start()')
+  test('reports an aliased startServer', () => {
+    expectsReport('import { startServer as start } from \'basis/testing\'\nawait start()')
   })
 
-  test('reports stopApplications', () => {
-    expectsReport('import { stopApplications } from \'basis/testing\'\nawait stopApplications()')
+  test('reports stopServers', () => {
+    expectsReport('import { stopServers } from \'basis/testing\'\nawait stopServers()')
   })
 
   test('reports registerRunCleanup', () => {
@@ -45,22 +45,22 @@ describe('noCustomTestLifecycle', () => {
 
   test('reports lifecycle orchestration inside a hook', () => {
     expectsReport([
-      'import { startApplication } from \'basis/testing\'',
-      'beforeAll(async () => { await startApplication() })',
+      'import { startServer } from \'basis/testing\'',
+      'beforeAll(async () => { await startServer() })',
     ].join('\n'))
   })
 
-  test('allows the Basis application fixture', () => {
+  test('allows the Basis server fixture', () => {
     expect(lint([
-      'import { useApplication } from \'basis/testing\'',
-      'await useApplication(() => undefined)',
+      'import { withServer } from \'basis/testing\'',
+      'await withServer({ entry: \'./app.ts\' })',
     ].join('\n'))).toHaveLength(0)
   })
 
   test('allows the Basis database fixture', () => {
     expect(lint([
-      'import { useDatabaseFixture } from \'basis/testing\'',
-      'await useDatabaseFixture(\'test\')',
+      'import { withDatabase } from \'basis/testing\'',
+      'await withDatabase(\'test\', async () => undefined)',
     ].join('\n'))).toHaveLength(0)
   })
 

@@ -7,7 +7,7 @@ const expectsReport = (code: string): void => {
   const messages = lint(code)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noDirectApplicationNavigation')
-  expect(messages[0]?.message).toContain('app.visit')
+  expect(messages[0]?.message).toContain('browser.visit')
 }
 
 describe('noDirectApplicationNavigation', () => {
@@ -41,8 +41,8 @@ describe('noDirectApplicationNavigation', () => {
 
   test('allows app.visit', () => {
     expect(lint([
-      'import { useApplication } from \'basis/testing\'',
-      'const app = await useApplication({ entry: \'./serve.ts\' })',
+      'import { withServer } from \'basis/testing\'',
+      'const app = await withServer({ entry: \'./serve.ts\' })',
       'await app.visit(\'/workspace\', async page => page.click(\'button\'))',
     ].join('\n'))).toHaveLength(0)
   })

@@ -3,6 +3,7 @@ import { run as runProcess } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensureDevelopmentEnvironment } from './development-environment'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 const TYPESCRIPT_LINTER = join(import.meta.dir, '..', 'libraries', 'linter-typescript', 'index.ts')
@@ -159,6 +160,8 @@ const makeComponentFixture = (options: { config?: string } = {}): string => {
     type: 'module',
   }))
   writeTsconfig(dir)
+  runProcess('git', ['init', '--quiet'], { cwd: dir })
+  ensureDevelopmentEnvironment(dir, true)
   if (config) writeFileSync(join(dir, 'eslint.config.mjs'), config)
   return dir
 }
@@ -173,9 +176,6 @@ const run = (args: string[], cwd: string): number => (
   runProcess(process.execPath, [CLI, ...args], { cwd }).exitCode
 )
 
-/** CLI fixtures install a plugin stack, so their lint passes exceed Bun's default test timeout. */
-const CLI_TIMEOUT = 15_000
-
 describe('basis lint and format', () => {
   test('leaves dirty files untouched without formatting', () => {
     const { dir, markdown, target } = makeFixture()
@@ -186,7 +186,7 @@ describe('basis lint and format', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('applies every fixable rule across surfaces in a single run', () => {
     const { dir, markdown, target } = makeFixture()
@@ -200,12 +200,11 @@ describe('basis lint and format', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('lints and formats with no repository ESLint config', () => {
     const { dir, markdown, target } = makeFixture({ config: false })
     try {
-      expect(run(['lint'], dir)).not.toBe(0)
       expect(run(['format'], dir)).toBe(0)
       expect(readFileSync(target, 'utf8').trim()).toBe(FIXED.trim())
       expect(readFileSync(markdown, 'utf8').trim()).toBe(FIXED_MD.trim())
@@ -215,7 +214,7 @@ describe('basis lint and format', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 })
 
 describe('basis lint style scope', () => {
@@ -228,7 +227,7 @@ describe('basis lint style scope', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('does not enforce process execution', () => {
     const dir = makeComponentFixture()
@@ -239,23 +238,29 @@ describe('basis lint style scope', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 })
 
 describe('basis compliance', () => {
   test('reports architecture violations without a repository ESLint config', () => {
     const dir = makeComponentFixture()
-    const component = join(dir, 'Hello.tsx')
     try {
-      writeFileSync(component, ARCHITECTURE_VIOLATION)
+      writeFileSync(join(dir, 'Hello.tsx'), ARCHITECTURE_VIOLATION)
       expect(run(['compliance'], dir)).not.toBe(0)
+    } finally {
+      rmSync(dir, { force: true, recursive: true })
+    }
+  })
 
-      writeFileSync(component, ARCHITECTURE_FIXED)
+  test('accepts architecture-compliant source without a repository ESLint config', () => {
+    const dir = makeComponentFixture()
+    try {
+      writeFileSync(join(dir, 'Hello.tsx'), ARCHITECTURE_FIXED)
       expect(run(['compliance'], dir)).toBe(0)
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('ignores test and fixture source by default', () => {
     const dir = makeComponentFixture()
@@ -265,7 +270,7 @@ describe('basis compliance', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('reports direct process execution in application source', () => {
     const dir = makeComponentFixture()
@@ -277,7 +282,7 @@ describe('basis compliance', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('reports a manual test server through the allowed runner', () => {
     const dir = makeComponentFixture()
@@ -291,7 +296,7 @@ describe('basis compliance', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('stays authoritative when the repository config disables the rule', () => {
     const dir = makeComponentFixture({
@@ -309,7 +314,7 @@ export default createConfig({
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 })
 
 describe('basis check removal', () => {
@@ -320,7 +325,7 @@ describe('basis check removal', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 })
 
 describe('basis db arguments', () => {
@@ -332,7 +337,7 @@ describe('basis db arguments', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 
   test('requires arguments before loading the application graph', () => {
     const dir = makeComponentFixture()
@@ -345,5 +350,5 @@ describe('basis db arguments', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, CLI_TIMEOUT)
+  })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DOCKER_UNAVAILABLE_HELP, dockerUnavailableError, parsePublishedPort, parseServerEndpoint, playwrightImage } from './browser'
+import { DOCKER_UNAVAILABLE_HELP, dockerUnavailableError, parseServerEndpoint, playwrightImage, withBrowser, withCapturePage } from './browser'
 
 describe('snapshot runtime guidance', () => {
   test('pins the container image to the installed Playwright version', () => {
@@ -26,6 +26,13 @@ describe('snapshot runtime guidance', () => {
   })
 })
 
+describe('browser preparation', () => {
+  test('refuses to start the runtime from an accessor', async () => {
+    await expect(withBrowser()).rejects.toThrow('not prepared')
+    await expect(withCapturePage(async () => undefined)).rejects.toThrow('not prepared')
+  })
+})
+
 describe('run-server endpoint parsing', () => {
   test('extracts the endpoint from the container log', () => {
     const log = `
@@ -44,19 +51,5 @@ Listening on ws://127.0.0.1:46565/
 
   test('reports no endpoint before the server announces one', () => {
     expect(parseServerEndpoint('starting up\n')).toBeNull()
-  })
-})
-
-describe('published port parsing', () => {
-  test('extracts the host port Docker published', () => {
-    expect(parsePublishedPort('127.0.0.1:32768')).toBe(32768)
-  })
-
-  test('extracts the port from IPv6 output', () => {
-    expect(parsePublishedPort('[::1]:32768')).toBe(32768)
-  })
-
-  test('reports no port when nothing is published', () => {
-    expect(parsePublishedPort('')).toBeNull()
   })
 })

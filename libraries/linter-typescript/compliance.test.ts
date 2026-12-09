@@ -128,8 +128,8 @@ describe('createComplianceConfig', () => {
 
   test('allows application visits in test source', () => {
     const code = [
-      'import { useApplication } from \'basis/testing\'',
-      'const app = await useApplication({ entry: \'./serve.ts\' })',
+      'import { withServer } from \'basis/testing\'',
+      'const app = await withServer({ entry: \'./serve.ts\' })',
       'await app.visit(\'/workspace\', async page => page.click(\'button\'))',
     ].join('\n')
     expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
@@ -143,10 +143,48 @@ describe('createComplianceConfig', () => {
     expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noCommittedTestDatabaseWrite'])
   })
 
-  test('allows withDatabase', () => {
+  test('allows e2e database work', () => {
     const code = [
-      'import { withDatabase } from \'basis/testing\'',
-      'await withDatabase(\'test\', null, database => database.query(\'Note\', { fields: [\'id\'] }))',
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'test\', async ({ database }) => database.query(\'Note\', { fields: [\'id\'] }))',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
+  })
+
+  test('rejects sleeping tests', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'test(\'slow\', async () => { await Bun.sleep(100) })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noTestSleep'])
+  })
+
+  test('allows fixture delays outside test files', () => {
+    expect(messagesFor('setTimeout(() => channel.send(\'pong\'), 2_500)', 'testing/server/serve.ts'))
+      .toEqual([])
+  })
+
+  test('requires numeric test timeouts within the limit', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'test(\'slow\', () => {}, 30_000)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('rejects a shared test timeout constant', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'const TIMEOUT = 150_000',
+      'test(\'slow\', () => {}, TIMEOUT)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('allows a test timeout at the limit', () => {
+    const code = [
+      'import { test } from \'bun:test\'',
+      'test(\'slow\', () => {}, 5_000)',
     ].join('\n')
     expect(messagesFor(code, 'src/example.test.ts')).toEqual([])
   })

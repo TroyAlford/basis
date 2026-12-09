@@ -237,7 +237,7 @@ function failureDisposition(error: unknown): FailureDisposition {
  * @param error - Original failure.
  * @returns Code and retryability.
  */
-function classifyFailure(phase: string, error: unknown): {
+export function classifyReleaseFailure(phase: string, error: unknown): {
   readonly code: ReleaseErrorCode,
   readonly retryable: boolean,
 } {
@@ -263,6 +263,58 @@ function classifyFailure(phase: string, error: unknown): {
       : { code: 'RELEASE_TRANSIENT', retryable: true }
   }
   return { code: 'RELEASE_STATE_INVALID', retryable: false }
+}
+
+/** The permitted retry behavior for a recorded release failure. */
+export type ReleaseRetryPlan = 'abort' | 'fresh' | 'reuse-backup'
+
+/**
+ * Select retry behavior from the recorded failure and retained backup.
+ * @param failure - Durable failure record, when present.
+ * @param candidateId - Exact candidate identity for this attempt.
+ * @param backupExists - Whether the recorded backup is still available.
+ * @returns Abort, retry with the recorded backup, or retry fresh.
+ */
+export function planReleaseRetry(
+  failure: ReleaseFailure | null,
+  candidateId: string,
+  backupExists: boolean,
+): ReleaseRetryPlan {
+  if (!failure || failure.candidateId !== candidateId) return 'fresh'
+  if (!failure.retryable) return 'abort'
+  return failure.backup && backupExists ? 'reuse-backup' : 'fresh'
+}
+
+/** Resource obligations after a failed release attempt. */
+export interface ReleaseFailureRecoveryPlan {
+  /** Whether to persist the failure record. */
+  readonly recordFailure: boolean,
+  /** Whether to remove the uncommitted candidate container/volume. */
+  readonly removeCandidate: boolean,
+  /** Whether to restart the stopped source after a pre-promotion failure. */
+  readonly restartSource: boolean,
+}
+
+/**
+ * Select cleanup and restart obligations for a failed release attempt.
+ * @param options - Failure phase and observed resources.
+ * @param options.candidatePresent - Whether an uncommitted candidate exists.
+ * @param options.phase - Release phase that failed.
+ * @param options.promoting - Whether promotion had already started.
+ * @param options.sourceStopped - Whether the source had been stopped.
+ * @returns Resource obligations that must run before recording the failure.
+ */
+export function planReleaseFailureRecovery(options: {
+  readonly candidatePresent: boolean,
+  readonly phase: string,
+  readonly promoting: boolean,
+  readonly sourceStopped: boolean,
+}): ReleaseFailureRecoveryPlan {
+  return {
+    recordFailure: options.phase !== 'lock',
+    removeCandidate: !options.promoting && options.candidatePresent,
+    restartSource: !options.promoting && options.sourceStopped,
+  }
 }
 
 /** One coded release failure with durable classification. */
@@ -477,11 +529,7 @@ export class DatabaseRelease {
     let backup: PostgresBackup | undefined
     try {
       const recordedFailure = await this.failure()
-      if (
-        recordedFailure
-        && recordedFailure.candidateId === candidateId
-        && !recordedFailure.retryable
-      ) {
+      if (planReleaseRetry(recordedFailure, candidateId, false) === 'abort' && recordedFailure) {
         throw new ReleaseError(recordedFailure)
       }
       phase = 'lock'
@@ -498,11 +546,14 @@ export class DatabaseRelease {
       const target = (plan.pending.at(-1) ?? plan.applied.at(-1)) as MigrationArtifact
       const previousFailure = await this.failure()
       let reusableBackup: PostgresBackup | undefined
-      if (
-        previousFailure?.candidateId === candidateId
-      ) {
-        if (!previousFailure.retryable) throw new ReleaseError(previousFailure)
-        if (previousFailure.backup && await this.#backupExists(previousFailure.backup)) {
+      if (previousFailure?.candidateId === candidateId) {
+        const retry = planReleaseRetry(
+          previousFailure,
+          candidateId,
+          previousFailure.backup !== undefined && await this.#backupExists(previousFailure.backup),
+        )
+        if (retry === 'abort') throw new ReleaseError(previousFailure)
+        if (retry === 'reuse-backup' && previousFailure.backup) {
           reusableBackup = previousFailure.backup
         }
       }
@@ -535,6 +586,7 @@ export class DatabaseRelease {
         ownerUrl,
         target.appRole ?? MANAGED_APP_ROLE,
         port,
+        target.schema,
       )
       candidateSql = new BunSQL(ownerUrl)
       await candidateSql.connect()
@@ -599,12 +651,18 @@ export class DatabaseRelease {
       if (error instanceof ReleaseError) throw error
       await sourceSql?.close().catch(() => undefined)
       await candidateSql?.close().catch(() => undefined)
-      if (!promoting && candidate) {
+      const recovery = planReleaseFailureRecovery({
+        candidatePresent: candidate !== null,
+        phase,
+        promoting,
+        sourceStopped,
+      })
+      if (recovery.removeCandidate && candidate) {
         await this.#service.removeContainer(candidate.container).catch(() => undefined)
         await this.#service.removeVolume(candidate.volume).catch(() => undefined)
       }
       let failure = error
-      if (!promoting && sourceStopped) {
+      if (recovery.restartSource) {
         await this.#service.startContainer().catch((restartError: unknown) => {
           failure = new AggregateError(
             [error, restartError],
@@ -621,7 +679,7 @@ export class DatabaseRelease {
         backup,
         candidateId,
       )
-      if (phase !== 'lock') await this.#writeFailure(record).catch(() => undefined)
+      if (recovery.recordFailure) await this.#writeFailure(record).catch(() => undefined)
       throw new ReleaseError(record, error)
     } finally {
       await sourceSql?.close().catch(() => undefined)
@@ -691,7 +749,7 @@ export class DatabaseRelease {
     backup?: PostgresBackup,
     candidateId = 'unknown',
   ): ReleaseFailure {
-    const classification = classifyFailure(phase, error)
+    const classification = classifyReleaseFailure(phase, error)
     return {
       ...(backup === undefined ? {} : { backup }),
       candidateId,
