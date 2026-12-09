@@ -168,8 +168,8 @@ The shared `e2eEnvironment.e2e.ts` owns the infrastructure proof for one prepare
 
 Feature coverage is being rebuilt deliberately against the canonical reference application:
 
-- implemented: `Query.e2e.ts` and `Collection.e2e.ts`;
-- planned under the Phase 2 checklist: `Mutation`, `Authorization`, `Validation`, and `Audit` feature suites plus the remaining cross-cutting assertions and final gates.
+- implemented: `Query.e2e.ts`, `Collection.e2e.ts`, `Mutation.e2e.ts`, and `Authorization.e2e.ts`;
+- planned under the Phase 2 checklist: `Validation` and `Audit` feature suites plus the remaining cross-cutting assertions and final gates.
 
 Tests must reuse the shared `e2e()` registration and seeded rows. Do not resurrect obsolete command wrappers, alternate fixture registries, per-test schemas, or per-lane application roots to reproduce removed implementation detail. Third-party Docker/PostgreSQL mechanics are not Basis test contracts.
 
