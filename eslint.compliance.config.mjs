@@ -26,24 +26,12 @@ const RULE_ALLOWANCES = {
     'testing/server/WithAsset.tsx',
     'testing/walkthrough/Application.tsx',
   ],
-  '@basis/no-committed-test-database-write': [
-    'libraries/server/source/ConstraintValidation.e2e.ts',
-    'libraries/server/source/CreateAuthorization.e2e.ts',
-    'libraries/server/source/Database.e2e.ts',
-    'libraries/server/source/Mutation.e2e.ts',
-  ],
-  '@basis/no-custom-database-fixture': [
-    'libraries/server/testing/SpecializedProof.ts',
-  ],
   '@basis/no-custom-test-lifecycle': [
     'libraries/server/source/Server.test.ts',
-    'libraries/server/testing/SpecializedProof.ts',
     'libraries/testing/bun.ts',
   ],
   '@basis/no-custom-test-server': [
     'consumer/test/react-runtime.ts',
-    'libraries/server/source/Authorization.e2e.ts',
-    'libraries/server/source/RequestContext.e2e.ts',
     'libraries/testing/server.ts',
     'testing/docs/serve.ts',
   ],
@@ -66,9 +54,7 @@ const RULE_ALLOWANCES = {
     'testing/e2e/seed.ts',
   ],
   '@basis/no-test-database-isolation-framework': [
-    'libraries/server/source/Database.e2e.ts',
     'libraries/server/source/Migration.e2e.ts',
-    'libraries/server/testing/SpecializedProof.ts',
   ],
 }
 
