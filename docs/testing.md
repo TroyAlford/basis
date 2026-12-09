@@ -129,6 +129,8 @@ The Basis E2E fixture has exactly one application Graph (`testing/e2e/graph.ts`)
 
 Commit the authored intent: the canonical Graph, the minimal release-version difference and explicit data-migration SQL, deterministic seed source, and authored golden SQL expectations. Do not commit generated migration JSON, manifests, or expected physical-schema snapshots for a disposable test application. Those are derived at runtime, serialized into the run-scoped temporary directory, and consumed through the normal release loading and readiness path.
 
+The production application model remains a pure Graph and explicit migration-directory loader. Only the E2E preparation layer owns the disposable fallback: a present committed `migrations/manifest.json` always wins and is validated normally; only when it is absent may E2E import the application root's `release.ts`, generate into a run-scoped directory, and pass that directory explicitly to the loader.
+
 Production application migration history is different: its independent historical identity is part of the contract, so it remains committed. A deliberately small historical compatibility artifact may also be committed when a specific compatibility test requires it.
 
 ## Database isolation

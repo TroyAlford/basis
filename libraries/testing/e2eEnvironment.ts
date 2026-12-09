@@ -1,7 +1,8 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadApplicationGraph, loadApplicationModel } from '../server/source/ApplicationModel'
-import type { Database } from '../server/source/Database'
+import type { Database, OwnerDatabase } from '../server/source/Database'
 import { createDatabase, PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
 import { ManagedPostgresService } from '../server/source/ManagedPostgresService'
@@ -49,6 +50,37 @@ function assertNotDisposed(): void {
 }
 
 /**
+ * Resolve the reviewed migration directory for one E2E application.
+ *
+ * A present committed manifest always wins. Only when it is absent does the
+ * disposable E2E application get to provide a root `release.ts` preparation
+ * function; generated artifacts are serialized into a run-scoped temp directory.
+ * @param root - Application project root.
+ * @param owner - Prepared owner capability.
+ * @returns The migration directory for the pure application-model loader.
+ */
+async function resolveMigrations(root: string, owner: OwnerDatabase): Promise<string> {
+  const committed = join(root, 'migrations')
+  if (existsSync(join(committed, 'manifest.json'))) return committed
+
+  const releasePath = join(root, 'release.ts')
+  if (!existsSync(releasePath)) {
+    throw new Error(
+      `Basis: expected ${join(committed, 'manifest.json')} or ${releasePath} for the E2E application`,
+    )
+  }
+  const module = await import(pathToFileURL(releasePath).href) as {
+    prepareMigrations?: (directory: string, owner: OwnerDatabase) => Promise<void> | void,
+  }
+  if (typeof module.prepareMigrations !== 'function') {
+    throw new Error(`Basis: expected ${releasePath} to export prepareMigrations(directory, owner)`)
+  }
+  const directory = tempDirectory('e2e-migrations')
+  await module.prepareMigrations(directory, owner)
+  return directory
+}
+
+/**
  * Prepare the one run-owned E2E environment.
  * @returns The prepared environment.
  */
@@ -83,9 +115,8 @@ async function prepare(): Promise<E2EEnvironment> {
   assertNotDisposed()
 
   const model = await loadApplicationModel(root, {
-    generatedMigrations: tempDirectory('e2e-migrations'),
     graph,
-    owner: ownerDatabase,
+    migrations: await resolveMigrations(root, ownerDatabase),
   })
   assertNotDisposed()
 

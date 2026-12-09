@@ -1,20 +1,17 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { OwnerDatabase } from './Database'
 import type { Graph } from './Graph'
 import type { LoadedRelease } from './Release'
 import { loadRelease } from './Release'
 import type { MigrationArtifact } from './Schema'
 
-/** Optional runtime release generation capabilities for a disposable application. */
+/** Optional already-resolved inputs for the application model loader. */
 export interface ApplicationModelOptions {
-  /** Run-scoped directory receiving generated migration artifacts. */
-  readonly generatedMigrations?: string,
   /** Already-resolved application Graph. */
   readonly graph?: Graph,
-  /** Prepared owner capability used by a runtime release generator. */
-  readonly owner?: OwnerDatabase,
+  /** Explicit migration directory, or the application root's `migrations/` by default. */
+  readonly migrations?: string,
 }
 
 /** One resolved application database model. */
@@ -58,13 +55,12 @@ export async function loadApplicationGraph(root: string): Promise<Graph> {
 /**
  * Resolve an application's canonical Graph and reviewed migrations.
  *
- * Static applications use a checked-in root `migrations/` directory. A
- * disposable application may instead provide a root `release.ts` exporting
- * `prepareMigrations(directory, owner)`; the prepared E2E environment supplies
- * a run-scoped directory and owner capability, then loads the generated release
- * through the same manifest/checksum path as a checked-in release.
+ * This is a pure production loader: it imports the root `graph.ts` and reads an
+ * explicit migration directory (the root `migrations/` directory by default).
+ * Disposable runtime release preparation belongs to the E2E preparation layer,
+ * which passes its resolved directory explicitly.
  * @param root - Application project root.
- * @param options - Optional pre-resolved Graph or runtime release generation.
+ * @param options - Optional pre-resolved Graph or explicit migration directory.
  * @returns The resolved application model.
  */
 export async function loadApplicationModel(
@@ -72,24 +68,7 @@ export async function loadApplicationModel(
   options: ApplicationModelOptions = {},
 ): Promise<ApplicationModel> {
   const graph = options.graph ?? await loadApplicationGraph(root)
-  let migrations = join(root, 'migrations')
-  const releasePath = join(root, 'release.ts')
-  if (existsSync(releasePath)) {
-    const module = await import(pathToFileURL(releasePath).href) as {
-      prepareMigrations?: (directory: string, owner: OwnerDatabase) => Promise<void> | void,
-    }
-    if (typeof module.prepareMigrations !== 'function') {
-      throw new Error(`Expected ${releasePath} to export prepareMigrations(directory, owner)`)
-    }
-    if (options.generatedMigrations === undefined || options.owner === undefined) {
-      throw new Error(
-        'Basis: a runtime release requires a run-scoped migrations directory and owner capability',
-      )
-    }
-    await module.prepareMigrations(options.generatedMigrations, options.owner)
-    migrations = options.generatedMigrations
-  }
-
+  const migrations = options.migrations ?? join(root, 'migrations')
   const release = await loadRelease(migrations, graph)
   const artifact = release.migrations.at(-1)
   if (artifact === undefined) throw new Error('No reviewed database migrations exist')
