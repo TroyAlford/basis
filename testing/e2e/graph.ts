@@ -729,6 +729,35 @@ export const fixtureGraph = new Graph({
       },
       {
         fields: [
+          {
+            field: 'groups',
+            target: 'FilterContractGroup',
+            type: 'Collection',
+            via: 'FilterContractMembership[item = @].group',
+          },
+          {
+            field: 'entries',
+            target: 'FilterContractMembership',
+            type: 'Collection',
+            via: 'FilterContractMembership[item = @]',
+          },
+          {
+            field: 'entriesCopy',
+            target: 'FilterContractMembership',
+            type: 'Collection',
+            via: 'FilterContractMembership[item = @]',
+          },
+        ],
+        name: 'FilterContractItem',
+        security: { [Action.Read]: Security.Public },
+      },
+      {
+        fields: [{ field: 'label', type: 'String' }],
+        name: 'FilterContractGroup',
+        security: { [Action.Read]: Security.Public },
+      },
+      {
+        fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
         ],
@@ -881,6 +910,18 @@ export const fixtureGraph = new Graph({
             { where: 'project.owner = $me' },
             { where: "project.members $contains (id = $me $and membership.role = 'admin')" },
           ],
+        },
+      },
+      {
+        between: [
+          { field: 'item', target: 'FilterContractItem' },
+          { field: 'group', target: 'FilterContractGroup' },
+        ],
+        fields: [{ field: 'quantity', type: 'Number' }],
+        name: 'FilterContractMembership',
+        security: {
+          [Action.Create]: Security.Public,
+          [Action.Read]: Security.Public,
         },
       },
       {
