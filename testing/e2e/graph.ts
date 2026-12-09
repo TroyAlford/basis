@@ -690,6 +690,44 @@ export const fixtureGraph = new Graph({
         },
       },
       {
+        fields: [{ field: 'label', type: 'String' }],
+        name: 'InverseUser',
+        security: { [Action.Create]: Security.Public, [Action.Read]: Security.Public },
+      },
+      {
+        fields: [
+          { field: 'label', type: 'String' },
+          { cardinality: 'One', field: 'profile', inverse: 'person', target: 'InverseProfile', type: 'Inverse' },
+        ],
+        name: 'InversePerson',
+        security: { [Action.Create]: Security.Public, [Action.Read]: Security.Public },
+      },
+      {
+        fields: [
+          { field: 'label', type: 'String' },
+          { field: 'owner', target: 'InverseUser', type: 'Entity' },
+          { field: 'person', inverse: 'profile', target: 'InversePerson', type: 'Entity' },
+          { cardinality: 'Many', field: 'items', inverse: 'profile', target: 'InverseItem', type: 'Inverse' },
+        ],
+        name: 'InverseProfile',
+        security: {
+          [Action.Create]: Security.Public,
+          [Action.Read]: { where: 'owner = $me' },
+        },
+      },
+      {
+        fields: [
+          { field: 'label', type: 'String' },
+          { field: 'owner', target: 'InverseUser', type: 'Entity' },
+          { field: 'profile', inverse: 'items', target: 'InverseProfile', type: 'Entity' },
+        ],
+        name: 'InverseItem',
+        security: {
+          [Action.Create]: Security.Public,
+          [Action.Read]: { where: 'owner = $me' },
+        },
+      },
+      {
         fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
