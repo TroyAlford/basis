@@ -1,6 +1,6 @@
 {
   "appRole": "basis_app",
-  "checksum": "8a644531d7e428fa947c79ca65993a35822204feab7ce1f2ec1f664155df5c85",
+  "checksum": "81442a9cbe08f69d39e8681bdfcaf6e400e7ce1366ac9d4955f96a7b7af2c269",
   "expected": {
     "constraints": [
       {
@@ -645,6 +645,42 @@
       {
         "column": "id",
         "definition": "foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteUser_Entity_mti_fkey",
+        "sql": "alter table \"ConcreteUser\" add constraint \"ConcreteUser_Entity_mti_fkey\" foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteUser",
+        "target": "Entity",
+        "targetColumn": "id"
+      },
+      {
+        "column": "id",
+        "definition": "foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteWorkspace_Entity_mti_fkey",
+        "sql": "alter table \"ConcreteWorkspace\" add constraint \"ConcreteWorkspace_Entity_mti_fkey\" foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteWorkspace",
+        "target": "Entity",
+        "targetColumn": "id"
+      },
+      {
+        "column": "id",
+        "definition": "foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteDocument_Entity_mti_fkey",
+        "sql": "alter table \"ConcreteDocument\" add constraint \"ConcreteDocument_Entity_mti_fkey\" foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteDocument",
+        "target": "Entity",
+        "targetColumn": "id"
+      },
+      {
+        "column": "id",
+        "definition": "foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteArt_Entity_mti_fkey",
+        "sql": "alter table \"ConcreteArt\" add constraint \"ConcreteArt_Entity_mti_fkey\" foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteArt",
+        "target": "Entity",
+        "targetColumn": "id"
+      },
+      {
+        "column": "id",
+        "definition": "foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
         "name": "MigrationProbe_Entity_mti_fkey",
         "sql": "alter table \"MigrationProbe\" add constraint \"MigrationProbe_Entity_mti_fkey\" foreign key (\"id\") references \"Entity\" (\"id\") deferrable initially immediate",
         "table": "MigrationProbe",
@@ -946,6 +982,33 @@
         "sql": "alter table \"InverseItem\" add constraint \"InverseItem_profile_fkey\" foreign key (\"profile.id\") references \"InverseProfile\" (\"id\") deferrable initially immediate",
         "table": "InverseItem",
         "target": "InverseProfile",
+        "targetColumn": "id"
+      },
+      {
+        "column": "workspace.id",
+        "definition": "foreign key (\"workspace.id\") references \"ConcreteWorkspace\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteDocument_workspace_fkey",
+        "sql": "alter table \"ConcreteDocument\" add constraint \"ConcreteDocument_workspace_fkey\" foreign key (\"workspace.id\") references \"ConcreteWorkspace\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteDocument",
+        "target": "ConcreteWorkspace",
+        "targetColumn": "id"
+      },
+      {
+        "column": "backup.id",
+        "definition": "foreign key (\"backup.id\") references \"ConcreteArt\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteDocument_backup_fkey",
+        "sql": "alter table \"ConcreteDocument\" add constraint \"ConcreteDocument_backup_fkey\" foreign key (\"backup.id\") references \"ConcreteArt\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteDocument",
+        "target": "ConcreteArt",
+        "targetColumn": "id"
+      },
+      {
+        "column": "owner.id",
+        "definition": "foreign key (\"owner.id\") references \"ConcreteUser\" (\"id\") deferrable initially immediate",
+        "name": "ConcreteArt_owner_fkey",
+        "sql": "alter table \"ConcreteArt\" add constraint \"ConcreteArt_owner_fkey\" foreign key (\"owner.id\") references \"ConcreteUser\" (\"id\") deferrable initially immediate",
+        "table": "ConcreteArt",
+        "target": "ConcreteUser",
         "targetColumn": "id"
       },
       {
@@ -1494,14 +1557,14 @@
     ],
     "functions": [
       {
-        "body": "\ndeclare\n  root_id text;\n  root_entity text;\nbegin\n  root_id := new.\"id\";\n  select \"entity\" into root_entity from \"Entity\" where \"id\" = root_id;\n  if not found then\n    return null;\n  end if;\n  case root_entity\n    when 'Role' then\n        if not exists (select 1 from \"Role\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ExternalIdentity' then\n        if not exists (select 1 from \"ExternalIdentity\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Note' then\n        if not exists (select 1 from \"Note\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Account' then\n        if not exists (select 1 from \"Account\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'NumberRow' then\n        if not exists (select 1 from \"NumberRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'QueryRow' then\n        if not exists (select 1 from \"QueryRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberUser' then\n        if not exists (select 1 from \"MemberUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Article' then\n        if not exists (select 1 from \"Article\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'SystemUser' then\n        if not exists (select 1 from \"SystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Client' then\n        if not exists (select 1 from \"Client\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiSystemUser' then\n        if not exists (select 1 from \"MtiSystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiClient' then\n        if not exists (select 1 from \"MtiClient\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Novel' then\n        if not exists (select 1 from \"Novel\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleUser' then\n        if not exists (select 1 from \"CycleUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleCar' then\n        if not exists (select 1 from \"CycleCar\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TreeNode' then\n        if not exists (select 1 from \"TreeNode\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AnonymousNote' then\n        if not exists (select 1 from \"AnonymousNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberNote' then\n        if not exists (select 1 from \"MemberNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Project' then\n        if not exists (select 1 from \"Project\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Task' then\n        if not exists (select 1 from \"Task\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Workspace' then\n        if not exists (select 1 from \"Workspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Owner' then\n        if not exists (select 1 from \"Owner\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Revision' then\n        if not exists (select 1 from \"Revision\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Document' then\n        if not exists (select 1 from \"Document\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Section' then\n        if not exists (select 1 from \"Section\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Asset' then\n        if not exists (select 1 from \"Asset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Piece' then\n        if not exists (select 1 from \"Piece\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Resource' then\n        if not exists (select 1 from \"Resource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ArrayResource' then\n        if not exists (select 1 from \"ArrayResource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateLeaf' then\n        if not exists (select 1 from \"CreateLeaf\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateSibling' then\n        if not exists (select 1 from \"CreateSibling\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'GuardedWorkspace' then\n        if not exists (select 1 from \"GuardedWorkspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchGroup' then\n        if not exists (select 1 from \"BatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchMember' then\n        if not exists (select 1 from \"BatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchBadge' then\n        if not exists (select 1 from \"BatchBadge\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchGroup' then\n        if not exists (select 1 from \"OwnedBatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchMember' then\n        if not exists (select 1 from \"OwnedBatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationUser' then\n        if not exists (select 1 from \"MutationUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationEmployee' then\n        if not exists (select 1 from \"MutationEmployee\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationArticle' then\n        if not exists (select 1 from \"MutationArticle\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationComment' then\n        if not exists (select 1 from \"MutationComment\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMUser' then\n        if not exists (select 1 from \"CMUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMParent' then\n        if not exists (select 1 from \"CMParent\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMChild' then\n        if not exists (select 1 from \"CMChild\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMImageAsset' then\n        if not exists (select 1 from \"CMImageAsset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMProject' then\n        if not exists (select 1 from \"CMProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRUser' then\n        if not exists (select 1 from \"CRUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRProject' then\n        if not exists (select 1 from \"CRProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditItem' then\n        if not exists (select 1 from \"AuditItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditDetailedRecord' then\n        if not exists (select 1 from \"AuditDetailedRecord\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TraversalPerson' then\n        if not exists (select 1 from \"TraversalPerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterGroup' then\n        if not exists (select 1 from \"FilterGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterItem' then\n        if not exists (select 1 from \"FilterItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipUser' then\n        if not exists (select 1 from \"RelationshipUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipProject' then\n        if not exists (select 1 from \"RelationshipProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseUser' then\n        if not exists (select 1 from \"InverseUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InversePerson' then\n        if not exists (select 1 from \"InversePerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseProfile' then\n        if not exists (select 1 from \"InverseProfile\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseItem' then\n        if not exists (select 1 from \"InverseItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractItem' then\n        if not exists (select 1 from \"FilterContractItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractGroup' then\n        if not exists (select 1 from \"FilterContractGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MigrationProbe' then\n        if not exists (select 1 from \"MigrationProbe\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    else\n      raise exception 'unknown concrete entity %', root_entity;\n  end case;\n  return new;\nend\n",
+        "body": "\ndeclare\n  root_id text;\n  root_entity text;\nbegin\n  root_id := new.\"id\";\n  select \"entity\" into root_entity from \"Entity\" where \"id\" = root_id;\n  if not found then\n    return null;\n  end if;\n  case root_entity\n    when 'Role' then\n        if not exists (select 1 from \"Role\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ExternalIdentity' then\n        if not exists (select 1 from \"ExternalIdentity\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Note' then\n        if not exists (select 1 from \"Note\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Account' then\n        if not exists (select 1 from \"Account\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'NumberRow' then\n        if not exists (select 1 from \"NumberRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'QueryRow' then\n        if not exists (select 1 from \"QueryRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberUser' then\n        if not exists (select 1 from \"MemberUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Article' then\n        if not exists (select 1 from \"Article\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'SystemUser' then\n        if not exists (select 1 from \"SystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Client' then\n        if not exists (select 1 from \"Client\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiSystemUser' then\n        if not exists (select 1 from \"MtiSystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiClient' then\n        if not exists (select 1 from \"MtiClient\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Novel' then\n        if not exists (select 1 from \"Novel\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleUser' then\n        if not exists (select 1 from \"CycleUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleCar' then\n        if not exists (select 1 from \"CycleCar\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TreeNode' then\n        if not exists (select 1 from \"TreeNode\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AnonymousNote' then\n        if not exists (select 1 from \"AnonymousNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberNote' then\n        if not exists (select 1 from \"MemberNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Project' then\n        if not exists (select 1 from \"Project\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Task' then\n        if not exists (select 1 from \"Task\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Workspace' then\n        if not exists (select 1 from \"Workspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Owner' then\n        if not exists (select 1 from \"Owner\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Revision' then\n        if not exists (select 1 from \"Revision\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Document' then\n        if not exists (select 1 from \"Document\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Section' then\n        if not exists (select 1 from \"Section\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Asset' then\n        if not exists (select 1 from \"Asset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Piece' then\n        if not exists (select 1 from \"Piece\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Resource' then\n        if not exists (select 1 from \"Resource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ArrayResource' then\n        if not exists (select 1 from \"ArrayResource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateLeaf' then\n        if not exists (select 1 from \"CreateLeaf\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateSibling' then\n        if not exists (select 1 from \"CreateSibling\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'GuardedWorkspace' then\n        if not exists (select 1 from \"GuardedWorkspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchGroup' then\n        if not exists (select 1 from \"BatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchMember' then\n        if not exists (select 1 from \"BatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchBadge' then\n        if not exists (select 1 from \"BatchBadge\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchGroup' then\n        if not exists (select 1 from \"OwnedBatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchMember' then\n        if not exists (select 1 from \"OwnedBatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationUser' then\n        if not exists (select 1 from \"MutationUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationEmployee' then\n        if not exists (select 1 from \"MutationEmployee\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationArticle' then\n        if not exists (select 1 from \"MutationArticle\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationComment' then\n        if not exists (select 1 from \"MutationComment\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMUser' then\n        if not exists (select 1 from \"CMUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMParent' then\n        if not exists (select 1 from \"CMParent\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMChild' then\n        if not exists (select 1 from \"CMChild\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMImageAsset' then\n        if not exists (select 1 from \"CMImageAsset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMProject' then\n        if not exists (select 1 from \"CMProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRUser' then\n        if not exists (select 1 from \"CRUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRProject' then\n        if not exists (select 1 from \"CRProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditItem' then\n        if not exists (select 1 from \"AuditItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditDetailedRecord' then\n        if not exists (select 1 from \"AuditDetailedRecord\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TraversalPerson' then\n        if not exists (select 1 from \"TraversalPerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterGroup' then\n        if not exists (select 1 from \"FilterGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterItem' then\n        if not exists (select 1 from \"FilterItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipUser' then\n        if not exists (select 1 from \"RelationshipUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipProject' then\n        if not exists (select 1 from \"RelationshipProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseUser' then\n        if not exists (select 1 from \"InverseUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InversePerson' then\n        if not exists (select 1 from \"InversePerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseProfile' then\n        if not exists (select 1 from \"InverseProfile\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseItem' then\n        if not exists (select 1 from \"InverseItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractItem' then\n        if not exists (select 1 from \"FilterContractItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractGroup' then\n        if not exists (select 1 from \"FilterContractGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteUser' then\n        if not exists (select 1 from \"ConcreteUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteWorkspace' then\n        if not exists (select 1 from \"ConcreteWorkspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteDocument' then\n        if not exists (select 1 from \"ConcreteDocument\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteArt' then\n        if not exists (select 1 from \"ConcreteArt\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MigrationProbe' then\n        if not exists (select 1 from \"MigrationProbe\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    else\n      raise exception 'unknown concrete entity %', root_entity;\n  end case;\n  return new;\nend\n",
         "lifecycle": true,
         "name": "Entity_validate_leaf",
         "required": [
           "Entity_validate_leaf"
         ],
         "securityDefiner": false,
-        "sql": "create or replace function \"Entity_validate_leaf\"() returns trigger language plpgsql as $$\ndeclare\n  root_id text;\n  root_entity text;\nbegin\n  root_id := new.\"id\";\n  select \"entity\" into root_entity from \"Entity\" where \"id\" = root_id;\n  if not found then\n    return null;\n  end if;\n  case root_entity\n    when 'Role' then\n        if not exists (select 1 from \"Role\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ExternalIdentity' then\n        if not exists (select 1 from \"ExternalIdentity\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Note' then\n        if not exists (select 1 from \"Note\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Account' then\n        if not exists (select 1 from \"Account\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'NumberRow' then\n        if not exists (select 1 from \"NumberRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'QueryRow' then\n        if not exists (select 1 from \"QueryRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberUser' then\n        if not exists (select 1 from \"MemberUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Article' then\n        if not exists (select 1 from \"Article\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'SystemUser' then\n        if not exists (select 1 from \"SystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Client' then\n        if not exists (select 1 from \"Client\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiSystemUser' then\n        if not exists (select 1 from \"MtiSystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiClient' then\n        if not exists (select 1 from \"MtiClient\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Novel' then\n        if not exists (select 1 from \"Novel\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleUser' then\n        if not exists (select 1 from \"CycleUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleCar' then\n        if not exists (select 1 from \"CycleCar\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TreeNode' then\n        if not exists (select 1 from \"TreeNode\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AnonymousNote' then\n        if not exists (select 1 from \"AnonymousNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberNote' then\n        if not exists (select 1 from \"MemberNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Project' then\n        if not exists (select 1 from \"Project\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Task' then\n        if not exists (select 1 from \"Task\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Workspace' then\n        if not exists (select 1 from \"Workspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Owner' then\n        if not exists (select 1 from \"Owner\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Revision' then\n        if not exists (select 1 from \"Revision\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Document' then\n        if not exists (select 1 from \"Document\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Section' then\n        if not exists (select 1 from \"Section\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Asset' then\n        if not exists (select 1 from \"Asset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Piece' then\n        if not exists (select 1 from \"Piece\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Resource' then\n        if not exists (select 1 from \"Resource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ArrayResource' then\n        if not exists (select 1 from \"ArrayResource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateLeaf' then\n        if not exists (select 1 from \"CreateLeaf\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateSibling' then\n        if not exists (select 1 from \"CreateSibling\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'GuardedWorkspace' then\n        if not exists (select 1 from \"GuardedWorkspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchGroup' then\n        if not exists (select 1 from \"BatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchMember' then\n        if not exists (select 1 from \"BatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchBadge' then\n        if not exists (select 1 from \"BatchBadge\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchGroup' then\n        if not exists (select 1 from \"OwnedBatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchMember' then\n        if not exists (select 1 from \"OwnedBatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationUser' then\n        if not exists (select 1 from \"MutationUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationEmployee' then\n        if not exists (select 1 from \"MutationEmployee\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationArticle' then\n        if not exists (select 1 from \"MutationArticle\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationComment' then\n        if not exists (select 1 from \"MutationComment\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMUser' then\n        if not exists (select 1 from \"CMUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMParent' then\n        if not exists (select 1 from \"CMParent\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMChild' then\n        if not exists (select 1 from \"CMChild\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMImageAsset' then\n        if not exists (select 1 from \"CMImageAsset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMProject' then\n        if not exists (select 1 from \"CMProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRUser' then\n        if not exists (select 1 from \"CRUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRProject' then\n        if not exists (select 1 from \"CRProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditItem' then\n        if not exists (select 1 from \"AuditItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditDetailedRecord' then\n        if not exists (select 1 from \"AuditDetailedRecord\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TraversalPerson' then\n        if not exists (select 1 from \"TraversalPerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterGroup' then\n        if not exists (select 1 from \"FilterGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterItem' then\n        if not exists (select 1 from \"FilterItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipUser' then\n        if not exists (select 1 from \"RelationshipUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipProject' then\n        if not exists (select 1 from \"RelationshipProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseUser' then\n        if not exists (select 1 from \"InverseUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InversePerson' then\n        if not exists (select 1 from \"InversePerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseProfile' then\n        if not exists (select 1 from \"InverseProfile\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseItem' then\n        if not exists (select 1 from \"InverseItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractItem' then\n        if not exists (select 1 from \"FilterContractItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractGroup' then\n        if not exists (select 1 from \"FilterContractGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MigrationProbe' then\n        if not exists (select 1 from \"MigrationProbe\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    else\n      raise exception 'unknown concrete entity %', root_entity;\n  end case;\n  return new;\nend\n$$"
+        "sql": "create or replace function \"Entity_validate_leaf\"() returns trigger language plpgsql as $$\ndeclare\n  root_id text;\n  root_entity text;\nbegin\n  root_id := new.\"id\";\n  select \"entity\" into root_entity from \"Entity\" where \"id\" = root_id;\n  if not found then\n    return null;\n  end if;\n  case root_entity\n    when 'Role' then\n        if not exists (select 1 from \"Role\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ExternalIdentity' then\n        if not exists (select 1 from \"ExternalIdentity\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Note' then\n        if not exists (select 1 from \"Note\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Account' then\n        if not exists (select 1 from \"Account\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'NumberRow' then\n        if not exists (select 1 from \"NumberRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'QueryRow' then\n        if not exists (select 1 from \"QueryRow\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberUser' then\n        if not exists (select 1 from \"MemberUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Article' then\n        if not exists (select 1 from \"Article\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'SystemUser' then\n        if not exists (select 1 from \"SystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Client' then\n        if not exists (select 1 from \"Client\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiSystemUser' then\n        if not exists (select 1 from \"MtiSystemUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MtiClient' then\n        if not exists (select 1 from \"MtiClient\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Novel' then\n        if not exists (select 1 from \"Novel\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleUser' then\n        if not exists (select 1 from \"CycleUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CycleCar' then\n        if not exists (select 1 from \"CycleCar\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TreeNode' then\n        if not exists (select 1 from \"TreeNode\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AnonymousNote' then\n        if not exists (select 1 from \"AnonymousNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MemberNote' then\n        if not exists (select 1 from \"MemberNote\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Project' then\n        if not exists (select 1 from \"Project\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Task' then\n        if not exists (select 1 from \"Task\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Workspace' then\n        if not exists (select 1 from \"Workspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Owner' then\n        if not exists (select 1 from \"Owner\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Revision' then\n        if not exists (select 1 from \"Revision\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Document' then\n        if not exists (select 1 from \"Document\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Section' then\n        if not exists (select 1 from \"Section\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Asset' then\n        if not exists (select 1 from \"Asset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Piece' then\n        if not exists (select 1 from \"Piece\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'Resource' then\n        if not exists (select 1 from \"Resource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ArrayResource' then\n        if not exists (select 1 from \"ArrayResource\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateLeaf' then\n        if not exists (select 1 from \"CreateLeaf\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CreateSibling' then\n        if not exists (select 1 from \"CreateSibling\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'GuardedWorkspace' then\n        if not exists (select 1 from \"GuardedWorkspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchGroup' then\n        if not exists (select 1 from \"BatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchMember' then\n        if not exists (select 1 from \"BatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'BatchBadge' then\n        if not exists (select 1 from \"BatchBadge\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchGroup' then\n        if not exists (select 1 from \"OwnedBatchGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'OwnedBatchMember' then\n        if not exists (select 1 from \"OwnedBatchMember\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationUser' then\n        if not exists (select 1 from \"MutationUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationEmployee' then\n        if not exists (select 1 from \"MutationEmployee\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationArticle' then\n        if not exists (select 1 from \"MutationArticle\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MutationComment' then\n        if not exists (select 1 from \"MutationComment\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMUser' then\n        if not exists (select 1 from \"CMUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMParent' then\n        if not exists (select 1 from \"CMParent\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMChild' then\n        if not exists (select 1 from \"CMChild\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMImageAsset' then\n        if not exists (select 1 from \"CMImageAsset\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CMProject' then\n        if not exists (select 1 from \"CMProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRUser' then\n        if not exists (select 1 from \"CRUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'CRProject' then\n        if not exists (select 1 from \"CRProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditItem' then\n        if not exists (select 1 from \"AuditItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'AuditDetailedRecord' then\n        if not exists (select 1 from \"AuditDetailedRecord\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'TraversalPerson' then\n        if not exists (select 1 from \"TraversalPerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterGroup' then\n        if not exists (select 1 from \"FilterGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterItem' then\n        if not exists (select 1 from \"FilterItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipUser' then\n        if not exists (select 1 from \"RelationshipUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'RelationshipProject' then\n        if not exists (select 1 from \"RelationshipProject\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseUser' then\n        if not exists (select 1 from \"InverseUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InversePerson' then\n        if not exists (select 1 from \"InversePerson\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseProfile' then\n        if not exists (select 1 from \"InverseProfile\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'InverseItem' then\n        if not exists (select 1 from \"InverseItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractItem' then\n        if not exists (select 1 from \"FilterContractItem\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'FilterContractGroup' then\n        if not exists (select 1 from \"FilterContractGroup\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteUser' then\n        if not exists (select 1 from \"ConcreteUser\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteWorkspace' then\n        if not exists (select 1 from \"ConcreteWorkspace\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteDocument' then\n        if not exists (select 1 from \"ConcreteDocument\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'ConcreteArt' then\n        if not exists (select 1 from \"ConcreteArt\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    when 'MigrationProbe' then\n        if not exists (select 1 from \"MigrationProbe\" where \"id\" = root_id) then\n          raise exception 'incomplete root row % for entity %', root_id, root_entity;\n        end if;\n    else\n      raise exception 'unknown concrete entity %', root_entity;\n  end case;\n  return new;\nend\n$$"
       },
       {
         "body": "\ndeclare\n  key text;\n  root_entity text;\n  leaf_present integer;\nbegin\n  if tg_op = 'UPDATE'\n    and to_jsonb(old)->>'id' is distinct from to_jsonb(new)->>'id' then\n    raise exception 'leaf row identity is immutable';\n  end if;\n  if tg_op = 'DELETE' then\n    key := to_jsonb(old)->>'id';\n  else\n    key := to_jsonb(new)->>'id';\n  end if;\n  execute format('select 1 from %I where \"id\" = $1', tg_table_name)\n    into leaf_present using key;\n  if leaf_present is not null then\n    select \"entity\" into root_entity from \"Entity\" where \"id\" = key;\n    if not found then\n      raise exception 'leaf row % has no root row', key;\n    end if;\n    if root_entity is distinct from tg_table_name then\n      raise exception 'leaf row % must match root entity %, found %',\n        key, tg_table_name, root_entity;\n    end if;\n  elsif exists (\n    select 1 from \"Entity\" where \"id\" = key and \"entity\" = tg_table_name\n  ) then\n    raise exception 'deleting leaf row % would leave an incomplete root row', key;\n  end if;\n  return null;\nend\n",
@@ -1630,6 +1693,18 @@
         "securityDefiner": true,
         "signature": "root_id text",
         "sql": "\n      CREATE OR REPLACE FUNCTION basis_fixture_v2.policy_a61f5c7af918be6a(root_id text)\n      RETURNS boolean\n      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = basis_fixture_v2, public, basis, pg_temp AS $basis$\n        SELECT EXISTS (\n          SELECT 1\n          FROM \"RelationshipProject\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND (((TRUE AND EXISTS (SELECT 1 FROM \"Membership\" \"__policy_0_members_rel\" JOIN \"RelationshipUser\" \"__policy_0_members_target\" ON \"__policy_0_members_target\".\"id\" = \"__policy_0_members_rel\".\"user.id\" JOIN \"Entity\" \"__policy_0_members_root\" ON \"__policy_0_members_root\".\"id\" = \"__policy_0_members_target\".\"id\" WHERE \"__policy_0_members_rel\".\"project.id\" = __row.\"id\" AND (\"__policy_0_members_target\".\"id\" IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), ''))))))\n        )\n      $basis$;\n    "
+      },
+      {
+        "body": "SELECT EXISTS (\n          SELECT 1\n          FROM \"ConcreteUser\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND (__row.\"id\" IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), ''))\n        )",
+        "lifecycle": false,
+        "name": "policy_975318b3650162a6",
+        "required": [
+          "policy_975318b3650162a6"
+        ],
+        "searchPath": "basis_fixture_v2, public, basis, pg_temp",
+        "securityDefiner": true,
+        "signature": "root_id text",
+        "sql": "\n      CREATE OR REPLACE FUNCTION basis_fixture_v2.policy_975318b3650162a6(root_id text)\n      RETURNS boolean\n      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = basis_fixture_v2, public, basis, pg_temp AS $basis$\n        SELECT EXISTS (\n          SELECT 1\n          FROM \"ConcreteUser\" AS \"__row\"\n          WHERE \"__row\".\"id\" = root_id\n            AND (__row.\"id\" IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), ''))\n        )\n      $basis$;\n    "
       },
       {
         "body": "SELECT EXISTS (\n          SELECT 1\n          FROM \"Membership\" AS \"__row\"\n          WHERE \"__row\".\"project.id\" = projectId AND \"__row\".\"user.id\" = userId\n            AND ((SELECT \"owner.id\" FROM \"RelationshipProject\" __policy_field WHERE __policy_field.\"id\" = __row.\"project.id\") IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), ''))\n        )",
@@ -5324,6 +5399,182 @@
       },
       {
         "command": "SELECT",
+        "definition": "USING (((TRUE AND basis_fixture_v2.policy_975318b3650162a6(\"ConcreteUser\".\"id\")))) WITH CHECK TRUE",
+        "name": "basis_ConcreteUser_read",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteUser_read\" ON \"ConcreteUser\" FOR SELECT TO \"basis_app\" USING ((((TRUE AND basis_fixture_v2.policy_975318b3650162a6(\"ConcreteUser\".\"id\")))))",
+        "table": "ConcreteUser"
+      },
+      {
+        "command": "INSERT",
+        "definition": "USING TRUE WITH CHECK FALSE",
+        "name": "basis_ConcreteUser_create",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteUser_create\" ON \"ConcreteUser\" FOR INSERT TO \"basis_app\" WITH CHECK (FALSE)",
+        "table": "ConcreteUser"
+      },
+      {
+        "command": "UPDATE",
+        "definition": "USING FALSE WITH CHECK FALSE",
+        "name": "basis_ConcreteUser_update",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteUser_update\" ON \"ConcreteUser\" FOR UPDATE TO \"basis_app\" USING (FALSE) WITH CHECK (FALSE)",
+        "table": "ConcreteUser"
+      },
+      {
+        "command": "DELETE",
+        "definition": "USING FALSE WITH CHECK TRUE",
+        "name": "basis_ConcreteUser_delete",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteUser_delete\" ON \"ConcreteUser\" FOR DELETE TO \"basis_app\" USING (FALSE)",
+        "table": "ConcreteUser"
+      },
+      {
+        "command": "SELECT",
+        "definition": "USING (((TRUE AND TRUE))) WITH CHECK TRUE",
+        "name": "basis_ConcreteWorkspace_read",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteWorkspace_read\" ON \"ConcreteWorkspace\" FOR SELECT TO \"basis_app\" USING ((((TRUE AND TRUE))))",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "command": "INSERT",
+        "definition": "USING TRUE WITH CHECK FALSE",
+        "name": "basis_ConcreteWorkspace_create",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteWorkspace_create\" ON \"ConcreteWorkspace\" FOR INSERT TO \"basis_app\" WITH CHECK (FALSE)",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "command": "UPDATE",
+        "definition": "USING FALSE WITH CHECK FALSE",
+        "name": "basis_ConcreteWorkspace_update",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteWorkspace_update\" ON \"ConcreteWorkspace\" FOR UPDATE TO \"basis_app\" USING (FALSE) WITH CHECK (FALSE)",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "command": "DELETE",
+        "definition": "USING FALSE WITH CHECK TRUE",
+        "name": "basis_ConcreteWorkspace_delete",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteWorkspace_delete\" ON \"ConcreteWorkspace\" FOR DELETE TO \"basis_app\" USING (FALSE)",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "command": "SELECT",
+        "definition": "USING (((TRUE AND TRUE))) WITH CHECK TRUE",
+        "name": "basis_ConcreteDocument_read",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteDocument_read\" ON \"ConcreteDocument\" FOR SELECT TO \"basis_app\" USING ((((TRUE AND TRUE))))",
+        "table": "ConcreteDocument"
+      },
+      {
+        "command": "INSERT",
+        "definition": "USING TRUE WITH CHECK FALSE",
+        "name": "basis_ConcreteDocument_create",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteDocument_create\" ON \"ConcreteDocument\" FOR INSERT TO \"basis_app\" WITH CHECK (FALSE)",
+        "table": "ConcreteDocument"
+      },
+      {
+        "command": "UPDATE",
+        "definition": "USING FALSE WITH CHECK FALSE",
+        "name": "basis_ConcreteDocument_update",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteDocument_update\" ON \"ConcreteDocument\" FOR UPDATE TO \"basis_app\" USING (FALSE) WITH CHECK (FALSE)",
+        "table": "ConcreteDocument"
+      },
+      {
+        "command": "DELETE",
+        "definition": "USING FALSE WITH CHECK TRUE",
+        "name": "basis_ConcreteDocument_delete",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteDocument_delete\" ON \"ConcreteDocument\" FOR DELETE TO \"basis_app\" USING (FALSE)",
+        "table": "ConcreteDocument"
+      },
+      {
+        "command": "SELECT",
+        "definition": "USING (((TRUE AND (\"ConcreteArt\".\"owner.id\" IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), ''))))) WITH CHECK TRUE",
+        "name": "basis_ConcreteArt_read",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteArt_read\" ON \"ConcreteArt\" FOR SELECT TO \"basis_app\" USING ((((TRUE AND (\"ConcreteArt\".\"owner.id\" IS NOT DISTINCT FROM nullif(current_setting('actor.id', true), ''))))))",
+        "table": "ConcreteArt"
+      },
+      {
+        "command": "INSERT",
+        "definition": "USING TRUE WITH CHECK FALSE",
+        "name": "basis_ConcreteArt_create",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteArt_create\" ON \"ConcreteArt\" FOR INSERT TO \"basis_app\" WITH CHECK (FALSE)",
+        "table": "ConcreteArt"
+      },
+      {
+        "command": "UPDATE",
+        "definition": "USING FALSE WITH CHECK FALSE",
+        "name": "basis_ConcreteArt_update",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteArt_update\" ON \"ConcreteArt\" FOR UPDATE TO \"basis_app\" USING (FALSE) WITH CHECK (FALSE)",
+        "table": "ConcreteArt"
+      },
+      {
+        "command": "DELETE",
+        "definition": "USING FALSE WITH CHECK TRUE",
+        "name": "basis_ConcreteArt_delete",
+        "permissive": "PERMISSIVE",
+        "roles": [
+          "basis_app"
+        ],
+        "sql": "CREATE POLICY \"basis_ConcreteArt_delete\" ON \"ConcreteArt\" FOR DELETE TO \"basis_app\" USING (FALSE)",
+        "table": "ConcreteArt"
+      },
+      {
+        "command": "SELECT",
         "definition": "USING (((TRUE AND TRUE))) WITH CHECK TRUE",
         "name": "basis_MigrationProbe_read",
         "permissive": "PERMISSIVE",
@@ -6036,7 +6287,7 @@
           },
           {
             "name": "Entity_entity_check",
-            "sql": "alter table \"Entity\" add constraint \"Entity_entity_check\" check (\"entity\" in ('Role', 'ExternalIdentity', 'Note', 'Account', 'NumberRow', 'QueryRow', 'MemberUser', 'Article', 'SystemUser', 'Client', 'MtiSystemUser', 'MtiClient', 'Novel', 'CycleUser', 'CycleCar', 'TreeNode', 'AnonymousNote', 'MemberNote', 'Project', 'Task', 'Workspace', 'Owner', 'Revision', 'Document', 'Section', 'Asset', 'Piece', 'Resource', 'ArrayResource', 'CreateLeaf', 'CreateSibling', 'GuardedWorkspace', 'BatchGroup', 'BatchMember', 'BatchBadge', 'OwnedBatchGroup', 'OwnedBatchMember', 'MutationUser', 'MutationEmployee', 'MutationArticle', 'MutationComment', 'CMUser', 'CMParent', 'CMChild', 'CMImageAsset', 'CMProject', 'CRUser', 'CRProject', 'AuditItem', 'AuditDetailedRecord', 'TraversalPerson', 'FilterGroup', 'FilterItem', 'RelationshipUser', 'RelationshipProject', 'InverseUser', 'InversePerson', 'InverseProfile', 'InverseItem', 'FilterContractItem', 'FilterContractGroup', 'MigrationProbe'))"
+            "sql": "alter table \"Entity\" add constraint \"Entity_entity_check\" check (\"entity\" in ('Role', 'ExternalIdentity', 'Note', 'Account', 'NumberRow', 'QueryRow', 'MemberUser', 'Article', 'SystemUser', 'Client', 'MtiSystemUser', 'MtiClient', 'Novel', 'CycleUser', 'CycleCar', 'TreeNode', 'AnonymousNote', 'MemberNote', 'Project', 'Task', 'Workspace', 'Owner', 'Revision', 'Document', 'Section', 'Asset', 'Piece', 'Resource', 'ArrayResource', 'CreateLeaf', 'CreateSibling', 'GuardedWorkspace', 'BatchGroup', 'BatchMember', 'BatchBadge', 'OwnedBatchGroup', 'OwnedBatchMember', 'MutationUser', 'MutationEmployee', 'MutationArticle', 'MutationComment', 'CMUser', 'CMParent', 'CMChild', 'CMImageAsset', 'CMProject', 'CRUser', 'CRProject', 'AuditItem', 'AuditDetailedRecord', 'TraversalPerson', 'FilterGroup', 'FilterItem', 'RelationshipUser', 'RelationshipProject', 'InverseUser', 'InversePerson', 'InverseProfile', 'InverseItem', 'FilterContractItem', 'FilterContractGroup', 'ConcreteUser', 'ConcreteWorkspace', 'ConcreteDocument', 'ConcreteArt', 'MigrationProbe'))"
           }
         ],
         "columns": [
@@ -6118,7 +6369,7 @@
           "id"
         ],
         "rowSecurity": false,
-        "sql": "create table \"Entity\" (\n\"id\" text primary key,\n\"name\" text not null,\n\"entity\" text not null,\n\"createdAt\" timestamptz,\n\"createdBy.id\" text,\n\"lastUpdatedAt\" timestamptz,\n\"lastUpdatedBy.id\" text,\nconstraint \"Entity_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end)),\nconstraint \"Entity_entity_check\" check (\"entity\" in ('Role', 'ExternalIdentity', 'Note', 'Account', 'NumberRow', 'QueryRow', 'MemberUser', 'Article', 'SystemUser', 'Client', 'MtiSystemUser', 'MtiClient', 'Novel', 'CycleUser', 'CycleCar', 'TreeNode', 'AnonymousNote', 'MemberNote', 'Project', 'Task', 'Workspace', 'Owner', 'Revision', 'Document', 'Section', 'Asset', 'Piece', 'Resource', 'ArrayResource', 'CreateLeaf', 'CreateSibling', 'GuardedWorkspace', 'BatchGroup', 'BatchMember', 'BatchBadge', 'OwnedBatchGroup', 'OwnedBatchMember', 'MutationUser', 'MutationEmployee', 'MutationArticle', 'MutationComment', 'CMUser', 'CMParent', 'CMChild', 'CMImageAsset', 'CMProject', 'CRUser', 'CRProject', 'AuditItem', 'AuditDetailedRecord', 'TraversalPerson', 'FilterGroup', 'FilterItem', 'RelationshipUser', 'RelationshipProject', 'InverseUser', 'InversePerson', 'InverseProfile', 'InverseItem', 'FilterContractItem', 'FilterContractGroup', 'MigrationProbe'))\n)"
+        "sql": "create table \"Entity\" (\n\"id\" text primary key,\n\"name\" text not null,\n\"entity\" text not null,\n\"createdAt\" timestamptz,\n\"createdBy.id\" text,\n\"lastUpdatedAt\" timestamptz,\n\"lastUpdatedBy.id\" text,\nconstraint \"Entity_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end)),\nconstraint \"Entity_entity_check\" check (\"entity\" in ('Role', 'ExternalIdentity', 'Note', 'Account', 'NumberRow', 'QueryRow', 'MemberUser', 'Article', 'SystemUser', 'Client', 'MtiSystemUser', 'MtiClient', 'Novel', 'CycleUser', 'CycleCar', 'TreeNode', 'AnonymousNote', 'MemberNote', 'Project', 'Task', 'Workspace', 'Owner', 'Revision', 'Document', 'Section', 'Asset', 'Piece', 'Resource', 'ArrayResource', 'CreateLeaf', 'CreateSibling', 'GuardedWorkspace', 'BatchGroup', 'BatchMember', 'BatchBadge', 'OwnedBatchGroup', 'OwnedBatchMember', 'MutationUser', 'MutationEmployee', 'MutationArticle', 'MutationComment', 'CMUser', 'CMParent', 'CMChild', 'CMImageAsset', 'CMProject', 'CRUser', 'CRProject', 'AuditItem', 'AuditDetailedRecord', 'TraversalPerson', 'FilterGroup', 'FilterItem', 'RelationshipUser', 'RelationshipProject', 'InverseUser', 'InversePerson', 'InverseProfile', 'InverseItem', 'FilterContractItem', 'FilterContractGroup', 'ConcreteUser', 'ConcreteWorkspace', 'ConcreteDocument', 'ConcreteArt', 'MigrationProbe'))\n)"
       },
       {
         "checks": [
@@ -8569,6 +8820,120 @@
       {
         "checks": [
           {
+            "name": "ConcreteUser_id_format_check",
+            "sql": "alter table \"ConcreteUser\" add constraint \"ConcreteUser_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))"
+          }
+        ],
+        "columns": [
+          {
+            "name": "id",
+            "nullable": false,
+            "primaryKey": true,
+            "sqlType": "text"
+          }
+        ],
+        "forceRowSecurity": true,
+        "indexes": [],
+        "name": "ConcreteUser",
+        "primaryKey": [
+          "id"
+        ],
+        "rowSecurity": true,
+        "sql": "create table \"ConcreteUser\" (\n\"id\" text primary key,\nconstraint \"ConcreteUser_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))\n)"
+      },
+      {
+        "checks": [
+          {
+            "name": "ConcreteWorkspace_id_format_check",
+            "sql": "alter table \"ConcreteWorkspace\" add constraint \"ConcreteWorkspace_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))"
+          }
+        ],
+        "columns": [
+          {
+            "name": "id",
+            "nullable": false,
+            "primaryKey": true,
+            "sqlType": "text"
+          }
+        ],
+        "forceRowSecurity": true,
+        "indexes": [],
+        "name": "ConcreteWorkspace",
+        "primaryKey": [
+          "id"
+        ],
+        "rowSecurity": true,
+        "sql": "create table \"ConcreteWorkspace\" (\n\"id\" text primary key,\nconstraint \"ConcreteWorkspace_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))\n)"
+      },
+      {
+        "checks": [
+          {
+            "name": "ConcreteDocument_id_format_check",
+            "sql": "alter table \"ConcreteDocument\" add constraint \"ConcreteDocument_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))"
+          }
+        ],
+        "columns": [
+          {
+            "name": "id",
+            "nullable": false,
+            "primaryKey": true,
+            "sqlType": "text"
+          },
+          {
+            "name": "workspace.id",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "text"
+          },
+          {
+            "name": "backup.id",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "text"
+          }
+        ],
+        "forceRowSecurity": true,
+        "indexes": [],
+        "name": "ConcreteDocument",
+        "primaryKey": [
+          "id"
+        ],
+        "rowSecurity": true,
+        "sql": "create table \"ConcreteDocument\" (\n\"id\" text primary key,\n\"workspace.id\" text,\n\"backup.id\" text,\nconstraint \"ConcreteDocument_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))\n)"
+      },
+      {
+        "checks": [
+          {
+            "name": "ConcreteArt_id_format_check",
+            "sql": "alter table \"ConcreteArt\" add constraint \"ConcreteArt_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))"
+          }
+        ],
+        "columns": [
+          {
+            "name": "id",
+            "nullable": false,
+            "primaryKey": true,
+            "sqlType": "text"
+          },
+          {
+            "name": "owner.id",
+            "nullable": true,
+            "primaryKey": false,
+            "sqlType": "text"
+          }
+        ],
+        "forceRowSecurity": true,
+        "indexes": [],
+        "name": "ConcreteArt",
+        "primaryKey": [
+          "id"
+        ],
+        "rowSecurity": true,
+        "sql": "create table \"ConcreteArt\" (\n\"id\" text primary key,\n\"owner.id\" text,\nconstraint \"ConcreteArt_id_format_check\" check ((\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or case\n    when \"id\" ~ '^(0|-?[1-9][0-9]*)$' and length(\"id\") <= 20\n      then \"id\"::numeric between -9223372036854775808 and 9223372036854775807\n    else false\n  end))\n)"
+      },
+      {
+        "checks": [
+          {
             "name": "MigrationProbe_id_format_check",
             "sql": "alter table \"MigrationProbe\" add constraint \"MigrationProbe_id_format_check\" check (\"id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
           }
@@ -10410,6 +10775,46 @@
         "name": "FilterContractGroup_leaf_check",
         "sql": "create constraint trigger \"FilterContractGroup_leaf_check\" after insert or update or delete on \"FilterContractGroup\" deferrable initially deferred for each row execute function \"Entity_validate_leaf_row\"()",
         "table": "FilterContractGroup",
+        "type": 29
+      },
+      {
+        "constraint": true,
+        "deferrable": true,
+        "functionName": "Entity_validate_leaf_row",
+        "initDeferred": true,
+        "name": "ConcreteUser_leaf_check",
+        "sql": "create constraint trigger \"ConcreteUser_leaf_check\" after insert or update or delete on \"ConcreteUser\" deferrable initially deferred for each row execute function \"Entity_validate_leaf_row\"()",
+        "table": "ConcreteUser",
+        "type": 29
+      },
+      {
+        "constraint": true,
+        "deferrable": true,
+        "functionName": "Entity_validate_leaf_row",
+        "initDeferred": true,
+        "name": "ConcreteWorkspace_leaf_check",
+        "sql": "create constraint trigger \"ConcreteWorkspace_leaf_check\" after insert or update or delete on \"ConcreteWorkspace\" deferrable initially deferred for each row execute function \"Entity_validate_leaf_row\"()",
+        "table": "ConcreteWorkspace",
+        "type": 29
+      },
+      {
+        "constraint": true,
+        "deferrable": true,
+        "functionName": "Entity_validate_leaf_row",
+        "initDeferred": true,
+        "name": "ConcreteDocument_leaf_check",
+        "sql": "create constraint trigger \"ConcreteDocument_leaf_check\" after insert or update or delete on \"ConcreteDocument\" deferrable initially deferred for each row execute function \"Entity_validate_leaf_row\"()",
+        "table": "ConcreteDocument",
+        "type": 29
+      },
+      {
+        "constraint": true,
+        "deferrable": true,
+        "functionName": "Entity_validate_leaf_row",
+        "initDeferred": true,
+        "name": "ConcreteArt_leaf_check",
+        "sql": "create constraint trigger \"ConcreteArt_leaf_check\" after insert or update or delete on \"ConcreteArt\" deferrable initially deferred for each row execute function \"Entity_validate_leaf_row\"()",
+        "table": "ConcreteArt",
         "type": 29
       },
       {
@@ -13238,6 +13643,166 @@
         "table": "FilterContractGroup"
       },
       {
+        "grantName": "grant:basis_app:table:ConcreteUser:SELECT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteUser:SELECT",
+        "object": "table",
+        "privilege": "SELECT",
+        "sql": "GRANT SELECT ON \"ConcreteUser\" TO \"basis_app\"",
+        "table": "ConcreteUser"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteUser:INSERT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteUser:INSERT",
+        "object": "table",
+        "privilege": "INSERT",
+        "sql": "GRANT INSERT ON \"ConcreteUser\" TO \"basis_app\"",
+        "table": "ConcreteUser"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteUser:UPDATE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteUser:UPDATE",
+        "object": "table",
+        "privilege": "UPDATE",
+        "sql": "GRANT UPDATE ON \"ConcreteUser\" TO \"basis_app\"",
+        "table": "ConcreteUser"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteUser:DELETE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteUser:DELETE",
+        "object": "table",
+        "privilege": "DELETE",
+        "sql": "GRANT DELETE ON \"ConcreteUser\" TO \"basis_app\"",
+        "table": "ConcreteUser"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteWorkspace:SELECT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteWorkspace:SELECT",
+        "object": "table",
+        "privilege": "SELECT",
+        "sql": "GRANT SELECT ON \"ConcreteWorkspace\" TO \"basis_app\"",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteWorkspace:INSERT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteWorkspace:INSERT",
+        "object": "table",
+        "privilege": "INSERT",
+        "sql": "GRANT INSERT ON \"ConcreteWorkspace\" TO \"basis_app\"",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteWorkspace:UPDATE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteWorkspace:UPDATE",
+        "object": "table",
+        "privilege": "UPDATE",
+        "sql": "GRANT UPDATE ON \"ConcreteWorkspace\" TO \"basis_app\"",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteWorkspace:DELETE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteWorkspace:DELETE",
+        "object": "table",
+        "privilege": "DELETE",
+        "sql": "GRANT DELETE ON \"ConcreteWorkspace\" TO \"basis_app\"",
+        "table": "ConcreteWorkspace"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteDocument:SELECT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteDocument:SELECT",
+        "object": "table",
+        "privilege": "SELECT",
+        "sql": "GRANT SELECT ON \"ConcreteDocument\" TO \"basis_app\"",
+        "table": "ConcreteDocument"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteDocument:INSERT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteDocument:INSERT",
+        "object": "table",
+        "privilege": "INSERT",
+        "sql": "GRANT INSERT ON \"ConcreteDocument\" TO \"basis_app\"",
+        "table": "ConcreteDocument"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteDocument:UPDATE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteDocument:UPDATE",
+        "object": "table",
+        "privilege": "UPDATE",
+        "sql": "GRANT UPDATE ON \"ConcreteDocument\" TO \"basis_app\"",
+        "table": "ConcreteDocument"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteDocument:DELETE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteDocument:DELETE",
+        "object": "table",
+        "privilege": "DELETE",
+        "sql": "GRANT DELETE ON \"ConcreteDocument\" TO \"basis_app\"",
+        "table": "ConcreteDocument"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteArt:SELECT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteArt:SELECT",
+        "object": "table",
+        "privilege": "SELECT",
+        "sql": "GRANT SELECT ON \"ConcreteArt\" TO \"basis_app\"",
+        "table": "ConcreteArt"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteArt:INSERT",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteArt:INSERT",
+        "object": "table",
+        "privilege": "INSERT",
+        "sql": "GRANT INSERT ON \"ConcreteArt\" TO \"basis_app\"",
+        "table": "ConcreteArt"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteArt:UPDATE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteArt:UPDATE",
+        "object": "table",
+        "privilege": "UPDATE",
+        "sql": "GRANT UPDATE ON \"ConcreteArt\" TO \"basis_app\"",
+        "table": "ConcreteArt"
+      },
+      {
+        "grantName": "grant:basis_app:table:ConcreteArt:DELETE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:table:ConcreteArt:DELETE",
+        "object": "table",
+        "privilege": "DELETE",
+        "sql": "GRANT DELETE ON \"ConcreteArt\" TO \"basis_app\"",
+        "table": "ConcreteArt"
+      },
+      {
         "grantName": "grant:basis_app:table:MigrationProbe:SELECT",
         "grantee": "basis_app",
         "kind": "grant",
@@ -14106,6 +14671,26 @@
         "object": "function",
         "privilege": "EXECUTE",
         "sql": "REVOKE ALL ON FUNCTION basis_fixture_v2.policy_a61f5c7af918be6a(root_id text) FROM PUBLIC"
+      },
+      {
+        "function": "policy_975318b3650162a6",
+        "grantName": "grant:basis_app:function:policy_975318b3650162a6:EXECUTE",
+        "grantee": "basis_app",
+        "kind": "grant",
+        "name": "grant:basis_app:function:policy_975318b3650162a6:EXECUTE",
+        "object": "function",
+        "privilege": "EXECUTE",
+        "sql": "GRANT EXECUTE ON FUNCTION basis_fixture_v2.policy_975318b3650162a6(root_id text) TO \"basis_app\""
+      },
+      {
+        "function": "policy_975318b3650162a6",
+        "grantName": "grant:PUBLIC:function:policy_975318b3650162a6:EXECUTE",
+        "grantee": "PUBLIC",
+        "kind": "revoke",
+        "name": "revoke:grant:PUBLIC:function:policy_975318b3650162a6:EXECUTE",
+        "object": "function",
+        "privilege": "EXECUTE",
+        "sql": "REVOKE ALL ON FUNCTION basis_fixture_v2.policy_975318b3650162a6(root_id text) FROM PUBLIC"
       },
       {
         "function": "policy_ecc2a72c15266382",
@@ -15337,8 +15922,8 @@
   ],
   "planHash": "d0b0747897f6ff70c7d8a3abd7c5b386298d39417af406098f893d4575d34803",
   "schema": "basis_fixture_v2",
-  "sourceHash": "0ce4bf41e37860b529a9b9eaff2c14b960a889b8f22b6be0f323fb2193deceda",
-  "targetHash": "0d96b28ebd9ae4149a6ba99246eb3a1b1f3777a30e667357f1ca6eaf4295385b",
+  "sourceHash": "723c211231d78a177996a102fd8b9c6e5ff42a8d0285d1c2178aa03b169e7b7f",
+  "targetHash": "8867241e91d3997184c994f1acb73128e2d59b4bc7713bf41a327a620fdd6664",
   "version": "0002-release",
   "superuser": true
 }

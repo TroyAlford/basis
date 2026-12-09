@@ -757,6 +757,29 @@ export const fixtureGraph = new Graph({
         security: { [Action.Read]: Security.Public },
       },
       {
+        fields: [],
+        name: 'ConcreteUser',
+        security: { [Action.Read]: { where: 'id = $me' } },
+      },
+      {
+        fields: [],
+        name: 'ConcreteWorkspace',
+        security: { [Action.Read]: Security.Public },
+      },
+      {
+        fields: [
+          { field: 'workspace', target: 'ConcreteWorkspace', type: 'Entity' },
+          { field: 'backup', nullable: true, target: 'ConcreteArt', type: 'Entity' },
+        ],
+        name: 'ConcreteDocument',
+        security: { [Action.Read]: Security.Public },
+      },
+      {
+        fields: [{ field: 'owner', target: 'ConcreteUser', type: 'Entity' }],
+        name: 'ConcreteArt',
+        security: { [Action.Read]: { where: 'owner = $me' } },
+      },
+      {
         fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
