@@ -3,7 +3,7 @@ import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
 
-const { accounts, projects, tickets, users, workspaces } = fixtureRows
+const { accounts, attachments, projects, tickets, users, workspaces } = fixtureRows
 
 /**
  * Project one exact list of identities.
@@ -413,28 +413,63 @@ e2e('projects concrete references and excludes inaccessible review targets', asy
   ])
 }, { actor: users.alice })
 
-e2e('round-trips adversarial bound values without interpreting them', async ({ database }) => {
-  const [project] = await database.query<{
-    attachmentEntries: {
-      $matched: number,
-      $total: number,
-      items: { note: string | null }[],
+e2e('retains a readable root while nulling an inaccessible optional reference', async ({ database }) => {
+  const [document] = await database.query<{
+    backupAttachment: { entity: string, id: string, name: string } | null,
+    id: string,
+  }>('Document', {
+    fields: ['id', 'backupAttachment.name'],
+    where: { id: fixtureRows.documents.architecture },
+  })
+  expect(document).toEqual({
+    backupAttachment: null,
+    id: fixtureRows.documents.architecture,
+  })
+}, { actor: users.alice })
+
+e2e('projects the same optional reference for its owner', async ({ database }) => {
+  const [document] = await database.query<{
+    backupAttachment: { entity: string, id: string, name: string } | null,
+    id: string,
+  }>('Document', {
+    fields: ['id', 'backupAttachment.name'],
+    where: { id: fixtureRows.documents.architecture },
+  })
+  expect(document).toEqual({
+    backupAttachment: {
+      entity: 'ImageAttachment',
+      id: attachments.privateDesign,
+      name: 'Private Design',
     },
-  }>('Project', {
-    fields: ['id', 'attachmentEntries{$orderBy:position,$limit:null}', 'attachmentEntries.note'],
-    where: { id: projects.atlasRoadmap },
+    id: fixtureRows.documents.architecture,
   })
-  expect(project?.attachmentEntries).toEqual({
-    $matched: 5,
-    $total: 5,
-    items: [
-      { note: "O'Brien" },
-      { note: '$1' },
-      { note: '\'; DROP TABLE "Label"; --' },
-      { note: null },
-      { note: 'ordinary text' },
-    ],
-  })
+}, { actor: users.bob })
+
+e2e('binds adversarial literals through collection predicates', async ({ database }) => {
+  const query = async (
+    directive: string,
+  ): Promise<{ $matched: number, $total: number, items: { note: string, position: number }[] }> => {
+    const [project] = await database.query<{
+      attachmentEntries: { $matched: number, $total: number, items: { note: string, position: number }[] },
+    }>('Project', {
+      fields: ['id', directive, 'attachmentEntries.note', 'attachmentEntries.position'],
+      where: { id: projects.atlasRoadmap },
+    })
+    if (!project) throw new Error('Expected the seeded Atlas Roadmap project')
+    return project.attachmentEntries
+  }
+
+  expect(await query("attachmentEntries[note = 'O\\'Brien']{$orderBy:position,$limit:null}"))
+    .toEqual({ $matched: 1, $total: 5, items: [{ note: "O'Brien", position: 1 }] })
+  expect(await query("attachmentEntries[note = '$1']{$orderBy:position,$limit:null}"))
+    .toEqual({ $matched: 1, $total: 5, items: [{ note: '$1', position: 2 }] })
+  expect(await query("attachmentEntries[note = '\\'; DROP TABLE \"Label\"; --']{$orderBy:position,$limit:null}"))
+    .toEqual({
+      $matched: 1,
+      $total: 5,
+      items: [{ note: '\'; DROP TABLE "Label"; --', position: 3 }],
+    })
+
   expect(await database.query<{ code: string }>('Label', {
     fields: ['code'],
     where: { code: 'backend' },

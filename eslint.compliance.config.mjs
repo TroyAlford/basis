@@ -53,9 +53,6 @@ const RULE_ALLOWANCES = {
     'consumer/testing.ts',
     'testing/e2e/seed.ts',
   ],
-  '@basis/no-test-database-isolation-framework': [
-    'libraries/server/source/Migration.e2e.ts',
-  ],
 }
 
 const repoRoot = resolve(import.meta.dir)

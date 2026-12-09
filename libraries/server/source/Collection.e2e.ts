@@ -160,6 +160,50 @@ e2e('projects inverse, directional, and self-referential collections', async ({ 
   })
 }, { actor: users.ada })
 
+e2e('pages a collection through a resolved inverse-one identity', async ({ database }) => {
+  const page = async (offset: number): Promise<{
+    id: string,
+    profile: {
+      documents: {
+        $matched: number,
+        $total: number,
+        items: { entity: string, id: string, name: string }[],
+      },
+    },
+  }> => {
+    const [user] = await database.query<{
+      id: string,
+      profile: {
+        documents: {
+          $matched: number,
+          $total: number,
+          items: { entity: string, id: string, name: string }[],
+        },
+      },
+    }>('User', {
+      fields: ['id', `profile.documents{$orderBy:name,$limit:1,$offset:${offset}}`, 'profile.documents.name'],
+      where: { id: users.alice },
+    })
+    if (!user) throw new Error('Expected the seeded Alice user')
+    return user
+  }
+
+  expect((await page(0)).profile.documents).toEqual({
+    $matched: 2,
+    $total: 2,
+    items: [{
+      entity: 'Specification',
+      id: fixtureRows.documents.architecture,
+      name: 'Architecture',
+    }],
+  })
+  expect((await page(1)).profile.documents).toEqual({
+    $matched: 2,
+    $total: 2,
+    items: [{ entity: 'Guide', id: fixtureRows.documents.handbook, name: 'Handbook' }],
+  })
+}, { actor: users.alice })
+
 e2e('separates entity identity from relationship-record identity', async ({ database }) => {
   const [workspace] = await database.query<{
     code: string,
@@ -351,10 +395,12 @@ e2e('combines authored and caller filters while preserving matched versus total'
       'id',
       "attachmentEntries[role = 'Editable']{$orderBy:position,$limit:null}",
       'attachmentEntries.position',
-      'editableAttachments[quantity >= 5]{$orderBy:-quantity,$limit:null}',
+      'editableAttachments[quantity >= 5]{$orderBy:-quantity,$limit:1,$offset:1}',
       'editableAttachments.quantity',
     ],
-    where: { id: projects.atlasRoadmap },
+    where:
+      `id = '${projects.atlasRoadmap}' ` +
+      `$and attachmentEntries $contains (label = '${labels.backend}')`,
   })
   expect(project).toEqual({
     attachmentEntries: {
@@ -365,7 +411,7 @@ e2e('combines authored and caller filters while preserving matched versus total'
     editableAttachments: {
       $matched: 2,
       $total: 4,
-      items: [{ quantity: 6 }, { quantity: 5 }],
+      items: [{ quantity: 5 }],
     },
     id: projects.atlasRoadmap,
   })
@@ -396,6 +442,14 @@ e2e('distinguishes same-edge conjunction from independent edge existence', async
       "$and members $contains (workspaceMembership.role = 'Editor')",
   })
   expect(differentEdges).toEqual([{ code: 'ATLAS', id: workspaces.atlas }])
+
+  const sameEdgePositive = await database.query<{ code: string, id: string }>('Workspace', {
+    ...options,
+    where:
+      "code = 'ATLAS' " +
+      `$and members $contains (id = '${users.bob}' $and workspaceMembership.role = 'Editor')`,
+  })
+  expect(sameEdgePositive).toEqual([{ code: 'ATLAS', id: workspaces.atlas }])
 
   const sameEdge = await database.query<{ code: string, id: string }>('Workspace', {
     ...options,
