@@ -664,6 +664,32 @@ export const fixtureGraph = new Graph({
         security: publicActions,
       },
       {
+        fields: [{ field: 'email', type: 'String' }],
+        name: 'RelationshipUser',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'owner', target: 'RelationshipUser', type: 'Entity' },
+          {
+            field: 'members',
+            target: 'RelationshipUser',
+            type: 'Collection',
+            via: 'Membership[project = @].user',
+          },
+        ],
+        name: 'RelationshipProject',
+        security: {
+          [Action.Create]: { where: 'owner = $me' },
+          [Action.Delete]: { where: 'owner = $me' },
+          [Action.Read]: [
+            { where: 'owner = $me' },
+            { where: 'members $contains (id = $me)' },
+          ],
+          [Action.Update]: { where: 'owner = $me' },
+        },
+      },
+      {
         fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
@@ -792,6 +818,32 @@ export const fixtureGraph = new Graph({
         fields: [{ field: 'quantity', type: 'Number' }],
         name: 'FilterGroupItem',
         security: publicActions,
+      },
+      {
+        between: [
+          { field: 'project', target: 'RelationshipProject' },
+          { field: 'user', target: 'RelationshipUser' },
+        ],
+        fields: [{ field: 'role', type: 'String' }],
+        name: 'Membership',
+        security: {
+          [Action.Create]: [
+            { where: 'project.owner = $me' },
+            { where: "project.members $contains (id = $me $and membership.role = 'admin')" },
+          ],
+          [Action.Delete]: [
+            { where: 'project.owner = $me' },
+            { where: "project.members $contains (id = $me $and membership.role = 'admin')" },
+          ],
+          [Action.Read]: [
+            { where: 'project.owner = $me' },
+            { where: "project.members $contains (id = $me $and membership.role = 'admin')" },
+          ],
+          [Action.Update]: [
+            { where: 'project.owner = $me' },
+            { where: "project.members $contains (id = $me $and membership.role = 'admin')" },
+          ],
+        },
       },
       {
         between: [
