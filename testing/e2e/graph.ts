@@ -646,13 +646,13 @@ export const fixtureGraph = new Graph({
       {
         fields: [
           {
-            field: 'printings',
-            target: 'FilterPrinting',
+            field: 'items',
+            target: 'FilterItem',
             type: 'Collection',
-            via: 'FilterDeckPrinting[deck = @].printing',
+            via: 'FilterGroupItem[group = @].item',
           },
         ],
-        name: 'FilterDeck',
+        name: 'FilterGroup',
         security: publicActions,
       },
       {
@@ -660,7 +660,7 @@ export const fixtureGraph = new Graph({
           { field: 'title', type: 'String' },
           { field: 'enabled', type: 'Boolean' },
         ],
-        name: 'FilterPrinting',
+        name: 'FilterItem',
         security: publicActions,
       },
       {
@@ -786,11 +786,11 @@ export const fixtureGraph = new Graph({
       },
       {
         between: [
-          { field: 'deck', target: 'FilterDeck' },
-          { field: 'printing', target: 'FilterPrinting' },
+          { field: 'group', target: 'FilterGroup' },
+          { field: 'item', target: 'FilterItem' },
         ],
         fields: [{ field: 'quantity', type: 'Number' }],
-        name: 'FilterDeckPrinting',
+        name: 'FilterGroupItem',
         security: publicActions,
       },
       {
