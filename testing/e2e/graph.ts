@@ -626,6 +626,25 @@ export const fixtureGraph = new Graph({
       },
       {
         fields: [
+          { field: 'label', type: 'String' },
+          {
+            field: 'following',
+            target: 'TraversalPerson',
+            type: 'Collection',
+            via: 'TraversalFollow[follower = @].followed',
+          },
+          {
+            field: 'followers',
+            target: 'TraversalPerson',
+            type: 'Collection',
+            via: 'TraversalFollow[followed = @].follower',
+          },
+        ],
+        name: 'TraversalPerson',
+        security: publicActions,
+      },
+      {
+        fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
         ],
@@ -734,6 +753,15 @@ export const fixtureGraph = new Graph({
         ],
         fields: [{ field: 'role', type: 'String' }],
         name: 'AuditMembership',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'follower', target: 'TraversalPerson' },
+          { field: 'followed', target: 'TraversalPerson' },
+        ],
+        fields: [],
+        name: 'TraversalFollow',
         security: publicActions,
       },
       {
