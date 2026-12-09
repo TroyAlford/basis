@@ -3,19 +3,100 @@ import { Operator } from 'basis/server'
 import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
+import { preparedE2E } from '../../testing/e2eEnvironment'
 
-const { attachments, labels, profiles, projects, users } = fixtureRows
+const { attachments, labels, projects, sections, tickets, users } = fixtureRows
 
 const createdTicket = '00000000-0000-4000-8000-000000003001'
 const createdSpecification = '00000000-0000-4000-8000-000000003002'
-const firstLabel = '00000000-0000-4000-8000-000000003003'
-const secondLabel = '00000000-0000-4000-8000-000000003004'
 const batchLabel = '00000000-0000-4000-8000-000000003005'
 const failedLabel = '00000000-0000-4000-8000-000000003006'
 const upsertLabel = '00000000-0000-4000-8000-000000003007'
 const savepointLabel = '00000000-0000-4000-8000-000000003008'
 const savepointFailure = '00000000-0000-4000-8000-000000003009'
 const savepointSuccess = '00000000-0000-4000-8000-000000003010'
+
+const projectAttachmentFields = [
+  'id',
+  'attachmentEntries{$orderBy:position,$limit:null}',
+  'attachmentEntries.attachment',
+  'attachmentEntries.label',
+  'attachmentEntries.position',
+  'attachmentEntries.quantity',
+  'attachmentEntries.role',
+  'attachmentEntries.note',
+] as const
+
+const atlasRoadmapEdges = [
+  {
+    attachment: attachments.diagram,
+    label: labels.backend,
+    note: "O'Brien",
+    position: 1,
+    quantity: 2,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.diagram,
+    label: labels.urgent,
+    note: '$1',
+    position: 2,
+    quantity: 5,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.interface,
+    label: labels.frontend,
+    note: '\'; DROP TABLE "Label"; --',
+    position: 3,
+    quantity: 1,
+    role: 'Locked',
+  },
+  {
+    attachment: attachments.manual,
+    label: labels.documentation,
+    note: null,
+    position: 4,
+    quantity: 6,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.privateDesign,
+    label: labels.archived,
+    note: 'ordinary text',
+    position: 5,
+    quantity: 3,
+    role: 'Editable',
+  },
+]
+
+const atlasDeliveryEdges = [
+  {
+    attachment: attachments.interface,
+    label: labels.frontend,
+    note: 'delivery',
+    position: 1,
+    quantity: 5,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.manual,
+    label: labels.documentation,
+    note: 'delivery manual',
+    position: 2,
+    quantity: 1,
+    role: 'Editable',
+  },
+]
+
+interface AttachmentEntry {
+  readonly attachment: string,
+  readonly label: string,
+  readonly note: string | null,
+  readonly position: number,
+  readonly quantity: number,
+  readonly role: string,
+}
 
 e2e('creates MTI records with defaults and explicit nullable values', async ({ database }) => {
   const ticket = await database.create('Ticket', {
@@ -99,7 +180,7 @@ e2e('creates MTI records with defaults and explicit nullable values', async ({ d
     id: createdSpecification,
     name: 'Created specification',
     owner: users.alice,
-    profile: profiles.alice,
+    profile: fixtureRows.profiles.alice,
     project: projects.atlasRoadmap,
     rank: 6,
     title: 'Created specification',
@@ -130,7 +211,7 @@ e2e('persists arrays and JSON through create and update', async ({ database }) =
     owner: users.alice,
     project: projects.atlasRoadmap,
     rank: 5,
-    relatedIds: [fixtureRows.tickets.api],
+    relatedIds: [tickets.api],
     scores: [1],
     severity: 'High',
     tags: ['one'],
@@ -139,7 +220,7 @@ e2e('persists arrays and JSON through create and update', async ({ database }) =
     aliases: ['mutation-alias'],
     details: { nested: [1] },
     metadata: { kind: 'before' },
-    relatedIds: [fixtureRows.tickets.api],
+    relatedIds: [tickets.api],
     scores: [1],
     tags: ['one'],
   })
@@ -176,96 +257,78 @@ e2e('persists arrays and JSON through create and update', async ({ database }) =
 }, { actor: users.alice })
 
 e2e('updates inherited and concrete fields and deletes through polymorphic targets', async ({ database }) => {
-  await database.create('Ticket', {
-    id: createdTicket,
-    name: 'Mutable ticket',
-    owner: users.alice,
-    project: projects.atlasRoadmap,
-    rank: 5,
-    severity: 'High',
-    title: 'Mutable ticket',
-  })
-
-  const concrete = await database.edit('Ticket', { id: createdTicket }, {
+  expect(await database.edit('Ticket', { id: tickets.backlog }, {
     estimate: 3,
     severity: 'Low',
-    title: 'Updated ticket',
-  })
-  expect(concrete).toMatchObject({
+    title: 'Updated backlog',
+  })).toMatchObject({
     edited: 1,
     record: {
       estimate: 3,
-      id: createdTicket,
+      id: tickets.backlog,
       severity: 'Low',
-      title: 'Updated ticket',
+      title: 'Updated backlog',
     },
   })
 
-  const inherited = await database.edit('WorkItem', { id: createdTicket }, {
+  expect(await database.edit('WorkItem', { id: tickets.backlog }, {
     status: 'InProgress',
-  })
-  expect(inherited).toMatchObject({
+  })).toMatchObject({
     edited: 1,
-    record: { id: createdTicket, status: 'InProgress' },
+    record: { id: tickets.backlog, status: 'InProgress' },
   })
   expect(await database.query('Ticket', {
     fields: ['id', 'title', 'estimate', 'severity', 'status'],
-    where: { id: createdTicket },
+    where: { id: tickets.backlog },
   })).toEqual([{
     estimate: 3,
-    id: createdTicket,
+    id: tickets.backlog,
     severity: 'Low',
     status: 'InProgress',
-    title: 'Updated ticket',
+    title: 'Updated backlog',
   }])
 
-  expect(await database.delete('WorkItem', { id: createdTicket })).toEqual({ deleted: 1 })
-  expect(await database.query('Ticket', { fields: ['id'], where: { id: createdTicket } })).toEqual([])
+  expect(await database.delete('WorkItem', { id: tickets.backlog })).toEqual({ deleted: 1 })
+  expect(await database.query('Ticket', { fields: ['id'], where: { id: tickets.backlog } })).toEqual([])
 }, { actor: users.alice })
 
-e2e('updates and deletes frozen sets with accurate counts and empty-match no-ops', async ({ database }) => {
-  expect(await database.create('Label', [
-    { code: 'mutation-one', color: '#111111', id: firstLabel, name: 'Mutation one' },
-    { code: 'mutation-two', color: '#222222', id: secondLabel, name: 'Mutation two' },
-  ])).toEqual({ created: 2 })
-
-  const edited = await database.edit(
+e2e('updates and deletes seeded sets with accurate counts and empty-match no-ops', async ({ database }) => {
+  expect(await database.edit(
     'Label',
-    "code $in ['mutation-one', 'mutation-two']",
+    "code $in ['backend', 'frontend']",
     { color: '#abcdef' },
-  )
-  expect(edited).toEqual({ edited: 2 })
+  )).toEqual({ edited: 2 })
   expect(await database.query('Label', {
     fields: ['code', 'color'],
     orderBy: 'code',
     where: {
       field: 'code',
       operator: Operator.Comparison.In,
-      value: ['mutation-one', 'mutation-two'],
+      value: ['backend', 'frontend'],
     },
   })).toEqual([
-    { code: 'mutation-one', color: '#abcdef' },
-    { code: 'mutation-two', color: '#abcdef' },
+    { code: 'backend', color: '#abcdef' },
+    { code: 'frontend', color: '#abcdef' },
   ])
 
   expect(await database.edit('Label', { code: 'mutation-never' }, { color: '#000000' }))
     .toEqual({ edited: 0 })
   expect(await database.delete('Label', { code: 'mutation-never' })).toEqual({ deleted: 0 })
 
-  expect(await database.delete('Label', {
-    field: 'code',
+  expect(await database.delete('Ticket', {
+    field: 'id',
     operator: Operator.Comparison.In,
-    value: ['mutation-one', 'mutation-two'],
+    value: [tickets.backlog, tickets.cleanup],
   })).toEqual({ deleted: 2 })
-  expect(await database.query('Label', {
+  expect(await database.query('Ticket', {
     fields: ['id'],
     where: {
       field: 'id',
       operator: Operator.Comparison.In,
-      value: [firstLabel, secondLabel],
+      value: [tickets.backlog, tickets.cleanup],
     },
   })).toEqual([])
-}, { actor: null })
+}, { actor: users.ada })
 
 e2e('creates batches atomically and preserves transaction usability after failure', async ({ database }) => {
   expect(await database.create('Label', [
@@ -319,24 +382,26 @@ e2e('creates batches atomically and preserves transaction usability after failur
   })
 }, { actor: null })
 
-e2e('upserts create and update paths and rejects ambiguous or mismatched selectors', async ({ database }) => {
-  const created = await database.upsert('Label', { code: 'mutation-upsert' }, {
+e2e('upserts create and update paths and reject ambiguous or mismatched selectors', async ({ database }) => {
+  expect(await database.upsert('Label', { code: 'mutation-upsert' }, {
     code: 'mutation-upsert',
     color: '#111111',
     id: upsertLabel,
     name: 'Mutation upsert',
-  })
-  expect(created).toMatchObject({
+  })).toMatchObject({
     created: 1,
     edited: 0,
     record: { code: 'mutation-upsert', id: upsertLabel, name: 'Mutation upsert' },
   })
+  expect(await database.query('Label', {
+    fields: ['code', 'color', 'name'],
+    where: { id: upsertLabel },
+  })).toEqual([{ code: 'mutation-upsert', color: '#111111', name: 'Mutation upsert' }])
 
-  const edited = await database.upsert('Label', { code: 'mutation-upsert' }, {
+  expect(await database.upsert('Label', { code: 'mutation-upsert' }, {
     color: '#222222',
     name: 'Mutation upsert updated',
-  })
-  expect(edited).toMatchObject({
+  })).toMatchObject({
     created: 0,
     edited: 1,
     record: {
@@ -346,6 +411,14 @@ e2e('upserts create and update paths and rejects ambiguous or mismatched selecto
       name: 'Mutation upsert updated',
     },
   })
+  expect(await database.query('Label', {
+    fields: ['code', 'color', 'name'],
+    where: { id: upsertLabel },
+  })).toEqual([{
+    code: 'mutation-upsert',
+    color: '#222222',
+    name: 'Mutation upsert updated',
+  }])
 
   await expect(database.upsert('Label', {
     field: 'sortOrder',
@@ -356,15 +429,26 @@ e2e('upserts create and update paths and rejects ambiguous or mismatched selecto
     id: savepointFailure,
     name: 'Mutation ambiguous',
   })).rejects.toMatchObject({ code: 'cardinality' })
-
   await expect(database.upsert('Label', { code: 'mutation-never' }, {
     code: 'mutation-mismatch',
     id: savepointFailure,
     name: 'Mutation mismatch',
   })).rejects.toMatchObject({ code: 'operation' })
   expect(await database.query('Label', {
+    fields: ['code', 'color', 'name'],
+    where: { id: upsertLabel },
+  })).toEqual([{
+    code: 'mutation-upsert',
+    color: '#222222',
+    name: 'Mutation upsert updated',
+  }])
+  expect(await database.query('Label', {
     fields: ['id'],
-    where: { id: savepointFailure },
+    where: {
+      field: 'id',
+      operator: Operator.Comparison.In,
+      value: [savepointFailure],
+    },
   })).toEqual([])
 
   await expect(database.create('WorkItem', {
@@ -403,56 +487,213 @@ e2e('mutates named ternary relationships by composite identity', async ({ databa
     edited: 1,
     record: { ...edge, quantity: 9 },
   })
+  expect((await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+  }>('Project', {
+    fields: projectAttachmentFields,
+    where: { id: projects.atlasRoadmap },
+  }))[0]?.attachmentEntries).toEqual({
+    $matched: 6,
+    $total: 6,
+    items: [
+      ...atlasRoadmapEdges,
+      {
+        attachment: attachments.unattachedFile,
+        label: labels.unused,
+        note: null,
+        position: 6,
+        quantity: 9,
+        role: 'Editable',
+      },
+    ],
+  })
 
   expect(await database.delete('ProjectAttachment', identity)).toEqual({ deleted: 1 })
-  expect(await database.query('Project', {
-    fields: ['id', 'attachmentEntries{$limit:null}', 'attachmentEntries.attachment'],
+  expect((await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+  }>('Project', {
+    fields: projectAttachmentFields,
     where: { id: projects.atlasRoadmap },
-  })).toEqual([expect.objectContaining({
-    attachmentEntries: expect.objectContaining({
-      $matched: 5,
-      $total: 5,
-      items: expect.not.arrayContaining([
-        expect.objectContaining({ attachment: attachments.unattachedFile }),
-      ]),
-    }),
-    id: projects.atlasRoadmap,
-  })])
+  }))[0]?.attachmentEntries).toEqual({
+    $matched: 5,
+    $total: 5,
+    items: atlasRoadmapEdges,
+  })
+}, { actor: users.alice })
+
+e2e('keeps sibling composite edges independent', async ({ database }) => {
+  const backendIdentity = {
+    filters: [
+      { field: 'project', operator: Operator.Comparison.Equal, value: projects.atlasRoadmap },
+      { field: 'attachment', operator: Operator.Comparison.Equal, value: attachments.diagram },
+      { field: 'label', operator: Operator.Comparison.Equal, value: labels.backend },
+    ],
+    operator: Operator.Logical.And,
+  }
+  expect(await database.edit('ProjectAttachment', backendIdentity, {
+    quantity: 11,
+  })).toMatchObject({
+    edited: 1,
+    record: {
+      attachment: attachments.diagram,
+      label: labels.backend,
+      quantity: 11,
+    },
+  })
+  expect((await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+  }>('Project', {
+    fields: projectAttachmentFields,
+    where: { id: projects.atlasRoadmap },
+  }))[0]?.attachmentEntries.items).toEqual([
+    { ...atlasRoadmapEdges[0], quantity: 11 },
+    atlasRoadmapEdges[1],
+    atlasRoadmapEdges[2],
+    atlasRoadmapEdges[3],
+    atlasRoadmapEdges[4],
+  ])
+
+  expect(await database.delete('ProjectAttachment', {
+    filters: [
+      { field: 'project', operator: Operator.Comparison.Equal, value: projects.atlasRoadmap },
+      { field: 'attachment', operator: Operator.Comparison.Equal, value: attachments.diagram },
+      { field: 'label', operator: Operator.Comparison.Equal, value: labels.urgent },
+    ],
+    operator: Operator.Logical.And,
+  })).toEqual({ deleted: 1 })
+  expect((await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+  }>('Project', {
+    fields: projectAttachmentFields,
+    where: { id: projects.atlasRoadmap },
+  }))[0]?.attachmentEntries).toEqual({
+    $matched: 4,
+    $total: 4,
+    items: [
+      { ...atlasRoadmapEdges[0], quantity: 11 },
+      atlasRoadmapEdges[2],
+      atlasRoadmapEdges[3],
+      atlasRoadmapEdges[4],
+    ],
+  })
+}, { actor: users.alice })
+
+e2e('associates and removes inverse references without deleting targets', async ({ database }) => {
+  let design!: { attachments: CollectionMutationTarget }
+  let target!: { entity: string, id: string, name: string }
+
+  await database.tx(async sql => {
+    const edited = await sql.edit('Section', { id: sections.design }, {
+      heading: 'Design',
+    })
+    design = edited.record as unknown as { attachments: CollectionMutationTarget }
+    const targetEdit = await sql.edit('FileAttachment', { id: attachments.unattachedFile }, {
+      filename: 'unattached.txt',
+    })
+    target = targetEdit.record as unknown as { entity: string, id: string, name: string }
+
+    expect(await design.attachments.add(target)).toMatchObject({
+      $matched: 1,
+      $total: 3,
+      items: [{ id: attachments.unattachedFile, name: 'Unattached File' }],
+    })
+    expect(await sql.query('Attachment', {
+      fields: ['id', 'section.name'],
+      where: { id: attachments.unattachedFile },
+    })).toEqual([{
+      id: attachments.unattachedFile,
+      section: { entity: 'Section', id: sections.design, name: 'Design' },
+    }])
+
+    expect(await design.attachments.remove(target)).toMatchObject({
+      $matched: 1,
+      $total: 2,
+    })
+    expect(await sql.query('Attachment', {
+      fields: ['id', 'section'],
+      where: { id: attachments.unattachedFile },
+    })).toEqual([{ id: attachments.unattachedFile, section: null }])
+  })
+
+  await expect(design.attachments.add(target)).rejects.toThrow(/no longer active/u)
+
+  expect(await database.query('Section', {
+    fields: ['id', 'attachments{$orderBy:name,$limit:null}', 'attachments.name'],
+    where: { id: sections.design },
+  })).toEqual([{
+    attachments: {
+      $matched: 2,
+      $total: 2,
+      items: [
+        { entity: 'ImageAttachment', id: attachments.diagram, name: 'Diagram' },
+        { entity: 'FileAttachment', id: attachments.manual, name: 'Manual' },
+      ],
+    },
+    id: sections.design,
+  }])
 }, { actor: users.alice })
 
 e2e('mutates a relationship-backed collection through its navigator', async ({ database }) => {
+  const newEdge = {
+    attachment: attachments.unattachedImage,
+    label: labels.unused,
+    position: 6,
+    quantity: 4,
+    role: 'Editable',
+  }
+  const secondEdge = {
+    attachment: attachments.unattachedFile,
+    label: labels.documentation,
+    position: 7,
+    quantity: 2,
+    role: 'Editable',
+  }
+  let project!: { attachmentEntries: CollectionMutationTarget }
+
   await database.tx(async sql => {
     const editedProject = await sql.edit('Project', { id: projects.atlasRoadmap }, {
       description: 'Mutation navigator project',
     })
-    expect(editedProject).toMatchObject({
-      edited: 1,
-      record: { description: 'Mutation navigator project', id: projects.atlasRoadmap },
-    })
-    const project = editedProject.record as unknown as {
-      attachmentEntries: CollectionMutationTarget,
-      id: string,
-    }
+    project = editedProject.record as unknown as { attachmentEntries: CollectionMutationTarget }
 
-    const added = await project.attachmentEntries.add({
-      attachment: attachments.unattachedImage,
-      label: labels.unused,
-      position: 6,
-      quantity: 4,
-      role: 'Editable',
+    expect((await sql.query<{
+      attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+    }>('Project', {
+      fields: projectAttachmentFields,
+      where: { id: projects.atlasRoadmap },
+    }))[0]?.attachmentEntries).toEqual({
+      $matched: 5,
+      $total: 5,
+      items: atlasRoadmapEdges,
     })
+
+    await expect(project.attachmentEntries.add(
+      newEdge,
+      {
+        attachment: attachments.diagram,
+        label: labels.backend,
+        position: 1,
+        quantity: 2,
+        role: 'Editable',
+      },
+    )).rejects.toMatchObject({ code: 'constraint' })
+    expect((await sql.query<{
+      attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+    }>('Project', {
+      fields: projectAttachmentFields,
+      where: { id: projects.atlasRoadmap },
+    }))[0]?.attachmentEntries).toEqual({
+      $matched: 5,
+      $total: 5,
+      items: atlasRoadmapEdges,
+    })
+
+    const added = await project.attachmentEntries.add(newEdge)
     expect(added).toMatchObject({
       $matched: 1,
       $total: 6,
-      items: [{
-        attachment: attachments.unattachedImage,
-        label: labels.unused,
-        position: 6,
-        quantity: 4,
-        role: 'Editable',
-      }],
+      items: [newEdge],
     })
-
     const edited = await project.attachmentEntries.edit(
       { attachment: attachments.unattachedImage },
       { quantity: 9 },
@@ -460,23 +701,70 @@ e2e('mutates a relationship-backed collection through its navigator', async ({ d
     expect(edited).toMatchObject({
       $matched: 1,
       $total: 6,
-      items: [{ attachment: attachments.unattachedImage, quantity: 9 }],
+      items: [{ ...newEdge, quantity: 9 }],
     })
+    expect(await project.attachmentEntries.remove(added.items[0]))
+      .toMatchObject({ $matched: 1, $total: 5 })
 
-    const removed = await project.attachmentEntries.remove(added.items[0])
-    expect(removed).toMatchObject({ $matched: 1, $total: 5 })
+    const batch = await project.attachmentEntries.add(newEdge, secondEdge)
+    expect(batch).toMatchObject({
+      $matched: 2,
+      $total: 7,
+      items: [newEdge, secondEdge],
+    })
+    expect(await project.attachmentEntries.remove(batch.items[0], batch.items[1]))
+      .toMatchObject({ $matched: 2, $total: 5 })
+  })
+
+  await expect(project.attachmentEntries.add(newEdge)).rejects.toThrow(/no longer active/u)
+
+  expect((await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+  }>('Project', {
+    fields: projectAttachmentFields,
+    where: { id: projects.atlasRoadmap },
+  }))[0]?.attachmentEntries).toEqual({
+    $matched: 5,
+    $total: 5,
+    items: atlasRoadmapEdges,
+  })
+}, { actor: users.alice })
+
+e2e('clears only the authorized relationship population', async ({ database }) => {
+  await database.tx(async sql => {
+    const editedProject = await sql.edit('Project', { id: projects.atlasRoadmap }, {
+      description: 'Mutation clear project',
+    })
+    const project = editedProject.record as unknown as { attachmentEntries: CollectionMutationTarget }
+    expect(await project.attachmentEntries.clear()).toMatchObject({
+      $matched: 4,
+      $total: 1,
+    })
   })
 
   expect((await database.query<{
-    attachmentEntries: { $matched: number, $total: number, items: { attachment: string }[] },
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
   }>('Project', {
-    fields: ['id', 'attachmentEntries{$limit:null}', 'attachmentEntries.attachment'],
+    fields: projectAttachmentFields,
     where: { id: projects.atlasRoadmap },
-  }))[0]?.attachmentEntries).toMatchObject({
-    $matched: 5,
-    $total: 5,
-    items: expect.not.arrayContaining([
-      expect.objectContaining({ attachment: attachments.unattachedImage }),
-    ]),
+  }))[0]?.attachmentEntries).toEqual({
+    $matched: 1,
+    $total: 1,
+    items: [atlasRoadmapEdges[2]],
   })
+
+  expect(await preparedE2E().database.asOwner(async owner => owner.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+    id: string,
+  }>('Project', {
+    fields: projectAttachmentFields,
+    where: { id: projects.atlasDelivery },
+  }))).toEqual([{
+    attachmentEntries: {
+      $matched: 2,
+      $total: 2,
+      items: atlasDeliveryEdges,
+    },
+    id: projects.atlasDelivery,
+  }])
 }, { actor: users.alice })

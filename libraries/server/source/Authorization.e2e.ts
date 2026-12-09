@@ -4,12 +4,13 @@ import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
 import { preparedE2E } from '../../testing/e2eEnvironment'
 
-const { attachments, labels, projects, sections, tickets, users, workspaces } = fixtureRows
+const { attachments, documents, labels, projects, sections, tickets, users, workspaces } = fixtureRows
 
 const rankFiveTicket = '00000000-0000-4000-8000-000000004001'
 const rankThirtyFiveTicket = '00000000-0000-4000-8000-000000004002'
 const rankFortyFiveTicket = '00000000-0000-4000-8000-000000004003'
 const claireTicket = '00000000-0000-4000-8000-000000004004'
+const danTicket = '00000000-0000-4000-8000-000000004005'
 
 const membershipIdentity = (workspace: string, user: string) => ({
   filters: [
@@ -56,6 +57,7 @@ e2e('separates anonymous, member, and administrator workspace reads', async ({ s
     { code: 'CIPHER' },
     { code: 'PORTFOLIO' },
   ])
+  expect(await read('00000000-0000-4000-8000-000000009999')).toEqual([])
 }, { actor: null })
 
 e2e('authorizes project announcements through workspace membership', async ({ database }) => {
@@ -90,7 +92,44 @@ e2e('authorizes aliased section-label paths through primary and backup documents
     { label: labels.urgent, section: sections.deployment },
     { label: labels.backend, section: sections.operations },
   ])
+
+  expect(await database.sql<{ position: number }[]>`
+    UPDATE "SectionLabel"
+    SET "position" = 9
+    WHERE "section.id" = ${sections.design} AND "label.id" = ${labels.backend}
+    RETURNING "position"
+  `).toEqual([])
+  expect(await preparedE2E().database.asOwner(async owner => owner.sql<{ position: number }[]>`
+    SELECT "position"
+    FROM "SectionLabel"
+    WHERE "section.id" = ${sections.design} AND "label.id" = ${labels.backend}
+  `)).toEqual([{ position: 1 }])
 }, { actor: users.alice })
+
+e2e('admin updates and deletes section labels through PostgreSQL', async ({ database }) => {
+  expect(await database.sql<{ label: string, position: number, section: string }[]>`
+    UPDATE "SectionLabel"
+    SET "position" = 2
+    WHERE "section.id" = ${sections.design} AND "label.id" = ${labels.backend}
+    RETURNING "section.id" AS "section", "label.id" AS "label", "position"
+  `).toEqual([{ label: labels.backend, position: 2, section: sections.design }])
+  expect(await preparedE2E().database.asOwner(async owner => owner.sql<{ position: number }[]>`
+    SELECT "position"
+    FROM "SectionLabel"
+    WHERE "section.id" = ${sections.design} AND "label.id" = ${labels.backend}
+  `)).toEqual([{ position: 2 }])
+
+  expect(await database.sql<{ label: string, position: number, section: string }[]>`
+    DELETE FROM "SectionLabel"
+    WHERE "section.id" = ${sections.design} AND "label.id" = ${labels.backend}
+    RETURNING "section.id" AS "section", "label.id" AS "label", "position"
+  `).toEqual([{ label: labels.backend, position: 2, section: sections.design }])
+  expect(await preparedE2E().database.asOwner(async owner => owner.sql<{ position: number }[]>`
+    SELECT "position"
+    FROM "SectionLabel"
+    WHERE "section.id" = ${sections.design} AND "label.id" = ${labels.backend}
+  `)).toEqual([])
+}, { actor: users.ada })
 
 e2e('separates work item read, create, update, and delete thresholds', async ({ database }) => {
   expect(await database.query<{ id: string, rank: number }>('Ticket', {
@@ -206,7 +245,6 @@ e2e('requires the create grant in addition to workspace membership', async ({ da
     id: claireTicket,
     name: 'Claire ticket',
     owner: users.claire,
-    project: projects.atlasRoadmap,
     rank: 5,
     severity: 'Low',
     title: 'Claire ticket',
@@ -217,6 +255,30 @@ e2e('requires the create grant in addition to workspace membership', async ({ da
     where: { id: claireTicket },
   }))).toEqual([])
 }, { actor: users.claire })
+
+e2e('requires edit grants independently of workspace ownership', async ({ database }) => {
+  expect(await database.create('Ticket', {
+    id: danTicket,
+    name: 'Dan unattached',
+    owner: users.contractorDan,
+    rank: 5,
+    severity: 'Low',
+    title: 'Dan unattached',
+  })).toMatchObject({
+    id: danTicket,
+    owner: { entity: 'Contractor', id: users.contractorDan, name: 'Dan' },
+    title: 'Dan unattached',
+  })
+
+  expect(await database.edit('Guide', { id: documents.researchGuide }, {
+    title: 'Unauthorized edit',
+  })).toEqual({ edited: 0 })
+
+  expect(await preparedE2E().database.asOwner(async owner => owner.query<{ title: string }>('Guide', {
+    fields: ['title'],
+    where: { id: documents.researchGuide },
+  }))).toEqual([{ title: 'Research' }])
+}, { actor: users.contractorDan })
 
 e2e('delegates workspace management to the owner and manager', async ({ database }) => {
   expect(await database.edit('Workspace', { code: 'BEACON' }, {
