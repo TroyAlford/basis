@@ -637,7 +637,7 @@ describe('Graph relationship and collection mutations', () => {
       await owner.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES
-          (${actor}, 'Editor', 'User'),
+          (${actor}, 'Editor', 'MemberUser'),
           (${hidden}, 'Hidden', 'CRUser'),
           (${hiddenProject}, 'Hidden project', 'CRProject')
       `
@@ -646,14 +646,16 @@ describe('Graph relationship and collection mutations', () => {
         VALUES (${actor}, 'Editor', 'editor@example.com')
       `
       await owner.sql`
+        INSERT INTO "MemberUser" ("id")
+        VALUES (${actor})
+      `
+      await owner.sql`
         INSERT INTO "CRProject" ("id", "title")
         VALUES (${hiddenProject}, 'Hidden project')
       `
       await owner.sql`
         INSERT INTO "CRUser" ("id", "email", "visible")
-        VALUES
-          (${actor}, 'editor@example.com', TRUE),
-          (${hidden}, 'hidden@example.com', FALSE)
+        VALUES (${hidden}, 'hidden@example.com', FALSE)
       `
       await owner.sql`
         INSERT INTO "UserRole" ("user.id", "role.id")
@@ -792,7 +794,7 @@ describe('Graph relationship and collection mutations', () => {
       await owner.sql`
         INSERT INTO "Entity" ("id", "name", "entity")
         VALUES
-          (${actor}, 'Viewer', 'User'),
+          (${actor}, 'Viewer', 'MemberUser'),
           (${projectId}, 'Unauthorized', 'CRProject'),
           (${userA}, 'A', 'CRUser'),
           (${userB}, 'B', 'CRUser')
@@ -802,9 +804,12 @@ describe('Graph relationship and collection mutations', () => {
         VALUES (${actor}, 'Viewer', 'viewer@example.com')
       `
       await owner.sql`
+        INSERT INTO "MemberUser" ("id")
+        VALUES (${actor})
+      `
+      await owner.sql`
         INSERT INTO "CRUser" ("id", "email")
         VALUES
-          (${actor}, 'viewer@example.com'),
           (${userA}, 'a@example.com'),
           (${userB}, 'b@example.com')
       `

@@ -146,7 +146,15 @@ export const fixtureGraph = new Graph({
           { field: 'email', type: 'String' },
         ],
         name: 'User',
-        security: { [Action.Read]: Security.Public },
+        security: {
+          [Action.Delete]: Security.Public,
+          [Action.Read]: Security.Public,
+        },
+      },
+      {
+        extends: 'User',
+        fields: [],
+        name: 'MemberUser',
       },
       {
         fields: [

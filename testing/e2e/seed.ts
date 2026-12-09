@@ -13,8 +13,8 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
   await sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
-      (${row.alice}, 'Alice', 'User'),
-      (${row.bob}, 'Bob', 'User'),
+      (${row.alice}, 'Alice', 'MemberUser'),
+      (${row.bob}, 'Bob', 'MemberUser'),
       (${row.memberNote}, 'Member note', 'MemberNote'),
       (${row.linkedNote}, 'Linked note', 'MemberNote'),
       (${row.anonymousNote}, 'Anonymous note', 'AnonymousNote'),
@@ -38,6 +38,10 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
     VALUES
       (${row.alice}, 'Alice', 'alice@example.com'),
       (${row.bob}, 'Bob', 'bob@example.com')
+  `
+  await sql`
+    INSERT INTO "MemberUser" ("id")
+    VALUES (${row.alice}), (${row.bob})
   `
   await sql`
     INSERT INTO "Note" ("id", "title", "active", "score", "dueOn", "publishedAt")
@@ -199,9 +203,9 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
   await sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
-      (${row.auditActorA}, 'Actor A', 'User'),
-      (${row.auditActorB}, 'Actor B', 'User'),
-      (${row.auditActorC}, 'Actor C', 'User'),
+      (${row.auditActorA}, 'Actor A', 'MemberUser'),
+      (${row.auditActorB}, 'Actor B', 'MemberUser'),
+      (${row.auditActorC}, 'Actor C', 'MemberUser'),
       (${row.auditIdentity}, 'test:actor-a', 'ExternalIdentity')
   `
   await sql`
@@ -210,6 +214,10 @@ async function seedFixtureRows(sql: BunSQL): Promise<void> {
       (${row.auditActorA}, 'Actor A', 'actor-a@example.com'),
       (${row.auditActorB}, 'Actor B', 'actor-b@example.com'),
       (${row.auditActorC}, 'Actor C', 'actor-c@example.com')
+  `
+  await sql`
+    INSERT INTO "MemberUser" ("id")
+    VALUES (${row.auditActorA}), (${row.auditActorB}), (${row.auditActorC})
   `
   await sql`
     INSERT INTO "UserRole" ("user.id", "role.id")

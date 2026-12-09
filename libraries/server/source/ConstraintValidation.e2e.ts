@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { fixtureRows } from '../../../testing/e2e/graph'
 import { e2e } from '../../testing'
+import { preparedE2E } from '../../testing/e2eEnvironment'
 import { withDatabase } from '../testing/DatabaseFixture'
 import type { DatabaseTransaction } from './Database'
 import { MutationError } from './Mutation'
@@ -127,41 +128,39 @@ describe('Graph validation constraints', () => {
       owner: rows.ownerA,
     }))).toBeDefined()
   })
-  test('accepts valid self-revocation and rejects invalid self-revocation', async () => {
+  e2e('accepts valid self-revocation', async ({ database }) => {
     const guard = rows.guardedWorkspace
-    await withDatabase('validation-self-valid', rows.alice, async database => {
-      await database.tx(async sql => {
-        await sql.edit('GuardedWorkspace', { id: guard }, { title: 'Valid edit' })
-        await database.sql`
-          DELETE FROM "GuardedMembership"
-          WHERE "workspace.id" = ${guard}
-        `
-      })
+    await database.tx(async sql => {
+      await sql.edit('GuardedWorkspace', { id: guard }, { title: 'Valid edit' })
+      await database.sql`
+        DELETE FROM "GuardedMembership"
+        WHERE "workspace.id" = ${guard}
+      `
     })
-    await withDatabase('validation-self-invalid', rows.alice, async database => {
-      await expect(database.tx(async sql => {
-        await sql.edit('GuardedWorkspace', { id: guard }, { flag: false })
-        await database.sql`
-          DELETE FROM "GuardedMembership"
-          WHERE "workspace.id" = ${guard}
-        `
-      })).rejects.toThrow('guardedFlag')
-    })
-  })
+  }, { actor: rows.alice })
 
-  test('keeps validation armed when an attempted delete removes no rows', async () => {
-    await withDatabase('validation-denied-delete', rows.alice, async database => {
-      let deleted = -1
-      const failure = await database.tx(async sql => {
-        await sql.edit('GuardedWorkspace', { id: rows.guardedWorkspace }, { flag: false })
-        deleted = (await sql.delete('GuardedWorkspace', { id: rows.guardedWorkspace })).deleted
-      }).catch((error: unknown) => error)
-      expect(deleted).toBe(0)
-      expect(failure).toBeInstanceOf(MutationError)
-      expect((failure as MutationError).code).toBe('constraint')
-      expect((failure as Error).message).toContain('guardedFlag')
-    })
-  })
+  e2e('rejects invalid self-revocation', async ({ database }) => {
+    const guard = rows.guardedWorkspace
+    await expect(database.tx(async sql => {
+      await sql.edit('GuardedWorkspace', { id: guard }, { flag: false })
+      await database.sql`
+        DELETE FROM "GuardedMembership"
+        WHERE "workspace.id" = ${guard}
+      `
+    })).rejects.toThrow('guardedFlag')
+  }, { actor: rows.alice })
+
+  e2e('keeps validation armed when an attempted delete removes no rows', async ({ database }) => {
+    let deleted = -1
+    const failure = await database.tx(async sql => {
+      await sql.edit('GuardedWorkspace', { id: rows.guardedWorkspace }, { flag: false })
+      deleted = (await sql.delete('GuardedWorkspace', { id: rows.guardedWorkspace })).deleted
+    }).catch((error: unknown) => error)
+    expect(deleted).toBe(0)
+    expect(failure).toBeInstanceOf(MutationError)
+    expect((failure as MutationError).code).toBe('constraint')
+    expect((failure as Error).message).toContain('guardedFlag')
+  }, { actor: rows.alice })
 
   e2e('validates inherited and child MTI fields through canonical root provenance', async ({ database }) => {
     expect(await database.edit('Document', { id: rows.validDocument }, { title: 'Inherited edit' }))
@@ -281,44 +280,42 @@ describe('Graph validation constraints', () => {
     })
   })
 
-  test('owner elevation uses canonical validation for direct CRUD and transactions', async () => {
-    await withDatabase('validation-owner-crud', null, async database => {
-      await database.asOwner(async owner => {
-        await expect(owner.create('Document', {
+  e2e('owner elevation uses canonical validation for direct CRUD and transactions', async ({ database }) => {
+    await preparedE2E().database.asOwner(async owner => {
+      await expect(owner.create('Document', {
+        flag: true,
+        name: 'Owner invalid',
+        note: 'note',
+        owner: rows.ownerB,
+        revision: rows.revisionA,
+        status: 'ok',
+        title: 'Owner invalid',
+      })).rejects.toThrow('consistentRevisionOwner')
+      expect(await owner.query('Document', {
+        fields: ['id'],
+        where: { title: 'Owner invalid' },
+      })).toEqual([])
+
+      await owner.tx(async sql => {
+        const document = await sql.create('Document', {
           flag: true,
-          name: 'Owner invalid',
+          name: 'Owner repair',
           note: 'note',
           owner: rows.ownerB,
           revision: rows.revisionA,
           status: 'ok',
-          title: 'Owner invalid',
-        })).rejects.toThrow('consistentRevisionOwner')
-        expect(await owner.query('Document', {
-          fields: ['id'],
-          where: { title: 'Owner invalid' },
-        })).toEqual([])
-
-        await owner.tx(async sql => {
-          const document = await sql.create('Document', {
-            flag: true,
-            name: 'Owner repair',
-            note: 'note',
-            owner: rows.ownerB,
-            revision: rows.revisionA,
-            status: 'ok',
-            title: 'Owner repair',
-          })
-          await sql.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
+          title: 'Owner repair',
         })
+        await sql.edit('Document', { id: identify(document) }, { owner: rows.ownerA })
       })
-      expect(await database.query('Document', {
-        fields: ['title'],
-        where: { title: 'Owner repair' },
-      })).toEqual([{ title: 'Owner repair' }])
-      expect(await database.query('Document', {
-        fields: ['id'],
-        where: { title: 'Owner invalid' },
-      })).toEqual([])
     })
+    expect(await database.query('Document', {
+      fields: ['title'],
+      where: { title: 'Owner repair' },
+    })).toEqual([{ title: 'Owner repair' }])
+    expect(await database.query('Document', {
+      fields: ['id'],
+      where: { title: 'Owner invalid' },
+    })).toEqual([])
   })
 })

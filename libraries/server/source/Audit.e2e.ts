@@ -1,13 +1,13 @@
 import { describe, expect } from 'bun:test'
-import { FIXTURE_SCHEMA } from '../../../testing/e2e/graph'
+import { FIXTURE_SCHEMA, fixtureRows } from '../../../testing/e2e/graph'
 import { e2e } from '../../testing'
 import { preparedE2E } from '../../testing/e2eEnvironment'
 import { currentActor, runAsRequestActor } from './ActorContext'
 import type { OwnerDatabase } from './Database'
 
-const actorA = '00000000-0000-4000-8000-000000000201'
-const actorB = '00000000-0000-4000-8000-000000000202'
-const actorC = '00000000-0000-4000-8000-000000000203'
+const actorA = fixtureRows.auditActorA
+const actorB = fixtureRows.auditActorB
+const actorC = fixtureRows.auditActorC
 
 /** One persisted audit projection. */
 interface AuditRow {
@@ -19,19 +19,6 @@ interface AuditRow {
   readonly lastUpdatedAt: string,
   /** Last update actor id. */
   readonly lastUpdatedBy: string | null,
-}
-
-/**
- * Run work as one actor with matching database actor context.
- * @param actor - Actor id, or null for anonymous.
- * @param work - Work to run.
- * @returns The work result.
- */
-async function asActor<T>(
-  actor: string | null,
-  work: () => Promise<T>,
-): Promise<T> {
-  return await runAsRequestActor({ id: actor }, work)
 }
 
 /**
@@ -110,7 +97,7 @@ describe('Automatic entity audit metadata', () => {
     expect(initial.lastUpdatedAt).toBe(initial.createdAt)
 
     await ageAudit('Entity', 'id', created.id)
-    await asActor(actorB, () => database.edit(
+    await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditItem',
       { field: 'id', operator: '$eq', value: created.id },
       { title: 'Edited' },
@@ -135,7 +122,7 @@ describe('Automatic entity audit metadata', () => {
     const initial = await auditRow(database, created.id)
 
     await ageAudit('Entity', 'id', created.id)
-    await asActor(actorB, () => database.edit(
+    await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditDetailedRecord',
       { field: 'id', operator: '$eq', value: created.id },
       { detail: 'second', title: 'Second' },
@@ -160,7 +147,7 @@ describe('Automatic entity audit metadata', () => {
       auditRow(database, changed.id),
     ])
 
-    expect(await asActor(actorB, () => database.edit(
+    expect(await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditItem',
       { field: 'title', operator: '$in', value: ['Same', 'Other'] },
       { title: 'Same' },
@@ -184,7 +171,7 @@ describe('Automatic entity audit metadata', () => {
     const created = await database.create('AuditItem', { name: 'Upsert', title: 'Upsert' })
     const initial = await auditRow(database, created.id)
 
-    expect(await asActor(actorB, () => database.upsert(
+    expect(await runAsRequestActor({ id: actorB }, () => database.upsert(
       'AuditItem',
       'title == \'Upsert\'',
       { title: 'Upsert' },
@@ -207,7 +194,7 @@ describe('Automatic entity audit metadata', () => {
     `).toEqual([{ createdAt: expect.any(String), role: 'owner' }])
 
     await ageAudit('AuditMembership', 'item.id', item.id)
-    await asActor(actorB, () => database.edit(
+    await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditMembership',
       { field: 'item', operator: '$eq', value: item.id },
       { role: 'editor' },
@@ -221,14 +208,14 @@ describe('Automatic entity audit metadata', () => {
     expect(edited?.lastUpdatedAt > (initial?.lastUpdatedAt ?? '')).toBe(true)
     expect(await auditRow(database, item.id)).toEqual(itemAudit)
 
-    await asActor(actorB, () => database.edit(
+    await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditMembership',
       { field: 'item', operator: '$eq', value: item.id },
       { role: 'editor' },
     ))
     expect(await membershipAudit(database, item.id)).toEqual(edited)
 
-    expect(await asActor(actorB, () => database.edit(
+    expect(await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditMembership',
       { field: 'item', operator: '$eq', value: item.id },
       { user: actorC },
@@ -243,7 +230,7 @@ describe('Automatic entity audit metadata', () => {
     })
     expect(await auditRow(database, item.id)).toEqual(itemAudit)
 
-    expect(await asActor(actorB, () => database.delete(
+    expect(await runAsRequestActor({ id: actorB }, () => database.delete(
       'AuditMembership',
       { field: 'item', operator: '$eq', value: item.id },
     ))).toMatchObject({ deleted: 1 })
@@ -282,22 +269,22 @@ describe('Automatic entity audit metadata', () => {
 
   e2e('enforces the User identity lifecycle inside the transaction', async ({ database }) => {
     const item = await database.create('AuditItem', { name: 'Lifecycle', title: 'Lifecycle' })
-    await asActor(actorB, () => database.edit(
+    await runAsRequestActor({ id: actorB }, () => database.edit(
       'AuditItem',
       { field: 'id', operator: '$eq', value: item.id },
       { title: 'Edited' },
     ))
     const attributed = await auditRow(database, item.id)
 
-    await expect(asActor(actorB, () => preparedE2E().database.asOwner(owner => owner.tx(
+    await expect(runAsRequestActor({ id: actorB }, () => preparedE2E().database.asOwner(owner => owner.tx(
       tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
     )))).rejects.toThrow('Only the User or an administrator can delete a User')
-    await expect(asActor(actorC, () => database.delete(
+    await expect(runAsRequestActor({ id: actorC }, () => database.delete(
       'User',
       { field: 'id', operator: '$eq', value: actorA },
     ))).rejects.toThrow('explicit owner-scoped transaction')
 
-    expect(await asActor(actorA, () => preparedE2E().database.asOwner(owner => owner.tx(
+    expect(await runAsRequestActor({ id: actorA }, () => preparedE2E().database.asOwner(owner => owner.tx(
       tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
     )))).toMatchObject({ deleted: 1 })
     const [deleted] = await database.sql<{ deletedAt: string | null }[]>`
@@ -310,7 +297,7 @@ describe('Automatic entity audit metadata', () => {
     expect(softAudit).toMatchObject({ lastUpdatedBy: actorA })
     expect(softAudit.lastUpdatedAt).not.toBeNull()
 
-    expect(await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.tx(
+    expect(await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.tx(
       tx => tx.delete('User', { field: 'id', operator: '$eq', value: actorA }),
     )))).toMatchObject({ deleted: 1 })
     expect(await auditRow(database, actorA)).toEqual(softAudit)
@@ -323,20 +310,20 @@ describe('Automatic entity audit metadata', () => {
       SELECT basis.resolve_identity(${FIXTURE_SCHEMA}, ${actorA}) AS "id"
     `).toEqual([{ id: null }])
 
-    const direct = await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.tx(
-      tx => tx.create('User', { email: 'direct@example.com', label: 'Direct', name: 'Direct' }),
+    const direct = await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.tx(
+      tx => tx.create('MemberUser', { email: 'direct@example.com', label: 'Direct', name: 'Direct' }),
     )))
-    expect(await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.delete(
+    expect(await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.delete(
       'User',
       { field: 'id', operator: '$eq', value: direct.id },
     )))).toMatchObject({ deleted: 1 })
 
-    const blocked = await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.tx(
-      tx => tx.create('User', { email: 'blocked@example.com', label: 'Blocked', name: 'Blocked' }),
+    const blocked = await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.tx(
+      tx => tx.create('MemberUser', { email: 'blocked@example.com', label: 'Blocked', name: 'Blocked' }),
     )))
     let blockedError: unknown
     try {
-      await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.tx(
+      await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.tx(
         tx => tx.delete('User', { field: 'id', operator: '$eq', value: blocked.id }),
       )))
     } catch (error) {
@@ -349,17 +336,17 @@ describe('Automatic entity audit metadata', () => {
       WHERE "id" = ${blocked.id}
     `).toEqual([{ deletedAt: null }])
 
-    const hard = await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.tx(
-      tx => tx.create('User', { email: 'hard-delete@example.com', label: 'Hard delete', name: 'Hard delete' }),
+    const hard = await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.tx(
+      tx => tx.create('MemberUser', { email: 'hard-delete@example.com', label: 'Hard delete', name: 'Hard delete' }),
     )))
-    await expect(asActor(actorB, () => preparedE2E().database.asOwner(owner => owner.tx(
+    await expect(runAsRequestActor({ id: actorB }, () => preparedE2E().database.asOwner(owner => owner.tx(
       tx => tx.delete(
         'User',
         { field: 'id', operator: '$eq', value: hard.id },
         { hard: true },
       ),
     )))).rejects.toThrow('Administrator required to hard-delete a User')
-    expect(await asActor(actorC, () => preparedE2E().database.asOwner(owner => owner.tx(
+    expect(await runAsRequestActor({ id: actorC }, () => preparedE2E().database.asOwner(owner => owner.tx(
       tx => tx.delete(
         'User',
         { field: 'id', operator: '$eq', value: hard.id },
