@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { compileEntityQuery, queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
@@ -103,7 +103,7 @@ const graph = new Graph({
 
 describe('flat collection pagination', () => {
   test('scopes nested collections to the selected parent page', async () => {
-    await withDatabase('flat-collection-pagination', ownerUser, async database => {
+    await withSpecializedProof('flat-collection-pagination', ownerUser, async database => {
       const options = {
         fields: [
           'id',
@@ -229,7 +229,7 @@ describe('flat collection pagination', () => {
       expect(Math.max(...targetRows)).toBeLessThanOrEqual(10)
     }, {
       graph,
-      setup: async (database: DatabaseContext) => {
+      setup: async (database: SpecializedProofContext) => {
         await database.create('User', [
           { id: ownerUser, label: 'Owner', name: 'Owner' },
           { id: other, label: 'Other', name: 'Other' },
@@ -289,7 +289,7 @@ describe('flat collection pagination', () => {
   })
 
   test('keeps independent item and matched edge filters for one target', async () => {
-    await withDatabase('flat-edge-filter', ownerUser, async database => {
+    await withSpecializedProof('flat-edge-filter', ownerUser, async database => {
       const definition = database.entities.entity('Parent')
       if (definition === undefined) throw new Error('Parent definition missing')
       const compiled = compilePolymorphicQuery(database.entities, definition, {
@@ -319,7 +319,7 @@ describe('flat collection pagination', () => {
       expect(reverse.children.$total).toBe(1)
     }, {
       graph,
-      setup: async (database: DatabaseContext) => {
+      setup: async (database: SpecializedProofContext) => {
         await database.create('User', { id: ownerUser, label: 'Owner', name: 'Owner' })
         await database.create('Parent', { id: parent, label: 'Parent', name: 'Parent', owner: ownerUser })
         await database.create('Child', { id: child(0), label: 'Child', name: 'Child', owner: ownerUser })
@@ -348,7 +348,7 @@ describe('flat collection pagination', () => {
   })
 
   test('keeps asymmetric item and matched domains across distinct targets with paging', async () => {
-    await withDatabase('flat-edge-filter-asymmetric', ownerUser, async database => {
+    await withSpecializedProof('flat-edge-filter-asymmetric', ownerUser, async database => {
       const definition = database.entities.entity('Parent')
       if (definition === undefined) throw new Error('Parent definition missing')
       const compile = (offset: number) => compilePolymorphicQuery(
@@ -391,7 +391,7 @@ describe('flat collection pagination', () => {
       expect(secondPage.children.$total).toBe(2)
     }, {
       graph,
-      setup: async (database: DatabaseContext) => {
+      setup: async (database: SpecializedProofContext) => {
         await database.create('User', { id: ownerUser, label: 'Owner', name: 'Owner' })
         await database.create('Parent', { id: parent, label: 'Parent', name: 'Parent', owner: ownerUser })
         await database.create('Child', [

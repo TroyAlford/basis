@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { compileEntityQuery, queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
 
@@ -72,7 +72,7 @@ const graph = new Graph({
 
 describe('reference reachability', () => {
   test('bounds materialized reference scans by selected identities', async () => {
-    await withDatabase('collection-reference-reachability', owner, async database => {
+    await withSpecializedProof('collection-reference-reachability', owner, async database => {
       const compiled = compileEntityQuery(database.entities, 'Root', {
         fields: [
           'id',
@@ -139,7 +139,7 @@ describe('reference reachability', () => {
       expect(rows[0]?.items.$total).toBe(2)
     }, {
       graph,
-      setup: async (database: DatabaseContext) => {
+      setup: async (database: SpecializedProofContext) => {
         await database.create('Member', [
           { id: owner, label: 'Owner', name: 'Owner' },
           { id: firstItemOwner, label: 'First owner', name: 'First owner' },

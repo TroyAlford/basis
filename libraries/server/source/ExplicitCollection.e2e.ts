@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 
@@ -106,7 +106,7 @@ const printingTwo = '00000000-0000-4000-8000-000000000122'
  * Seed the explicit-collection fixture.
  * @param database - Isolated PostgreSQL database.
  */
-async function seed(database: DatabaseContext): Promise<void> {
+async function seed(database: SpecializedProofContext): Promise<void> {
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
@@ -170,7 +170,7 @@ interface DeckRow<T> {
 
 describe('Explicit collections', () => {
   test('projects relationship records with composite identity', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<DeckRow<RecordItem>>(database.sql, definitions, 'Deck', {
         fields: ['id', 'entries'],
@@ -223,7 +223,7 @@ describe('Explicit collections', () => {
   })
 
   test('projects only records satisfying the authored via predicate', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<DeckRow<RecordItem>>(database.sql, definitions, 'Deck', {
         fields: ['id', 'largeEntries'],
@@ -250,7 +250,7 @@ describe('Explicit collections', () => {
   })
 
   test('deduplicates Entity projections by identity after filtering', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{
         readonly cards?: Envelope<{ id: string, title: string }>,
@@ -268,7 +268,7 @@ describe('Explicit collections', () => {
   })
 
   test('counts distinct Entity identities rather than authored edges', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{ readonly 'cards.$total': number, readonly 'id': string }>(
         database.sql,
@@ -285,7 +285,7 @@ describe('Explicit collections', () => {
   })
 
   test('applies target and edge predicates to the same qualifying edge', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const matching = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -304,7 +304,7 @@ describe('Explicit collections', () => {
   })
 
   test('filters records and reports matched counts before paging', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<DeckRow<RecordItem>>(database.sql, definitions, 'Deck', {
         fields: ['id', 'entries[quantity > 4]'],
@@ -319,7 +319,7 @@ describe('Explicit collections', () => {
   })
 
   test('supports record emptiness and membership predicates', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const empty = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -338,7 +338,7 @@ describe('Explicit collections', () => {
   })
 
   test('agrees between root count predicates and projected envelopes', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const total = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -364,7 +364,7 @@ describe('Explicit collections', () => {
   })
 
   test('counts record identities and ignores member filters for totals', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{
         readonly 'entries.$total': number,
@@ -397,7 +397,7 @@ describe('Explicit collections', () => {
   })
 
   test('agrees between record and Entity collection membership predicates', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const records = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -414,7 +414,7 @@ describe('Explicit collections', () => {
   })
 
   test('filters Entity projections through qualifying edges', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const query = async (filter: string) => {
         const rows = await queryEntity<{
@@ -453,7 +453,7 @@ describe('Explicit collections', () => {
   })
 
   test('applies authored ordering and paging with query-time overrides', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const records = await queryEntity<{
         readonly id: string,
@@ -502,7 +502,7 @@ describe('Explicit collections', () => {
   })
 
   test('composes authored and query values in one member query', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{
         readonly id: string,
@@ -518,7 +518,7 @@ describe('Explicit collections', () => {
   })
 
   test('binds an authored via predicate once for $contains', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const rows = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],
@@ -530,7 +530,7 @@ describe('Explicit collections', () => {
   })
 
   test('keeps adversarial values bound through authored and query predicates', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const query = async (fields: readonly string[]) => {
         const rows = await queryEntity<{
@@ -585,7 +585,7 @@ describe('Explicit collections', () => {
   })
 
   test('keeps one authored meaning across projection and collection operators', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const envelope = await queryEntity<{
         readonly id: string,
@@ -645,7 +645,7 @@ describe('Explicit collections', () => {
   })
 
   test('runs multiline collection predicates against PostgreSQL', async () => {
-    await withDatabase('explicit-collections', null, async database => {
+    await withSpecializedProof('explicit-collections', null, async database => {
       await seed(database)
       const single = await queryEntity<{ id: string }>(database.sql, definitions, 'Deck', {
         fields: ['id'],

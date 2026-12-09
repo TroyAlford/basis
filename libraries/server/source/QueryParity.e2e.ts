@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
@@ -289,7 +289,7 @@ const toyTwo = '00000000-0000-4000-8000-000000000032'
  * Seed the parity fixture.
  * @param database - Isolated PostgreSQL database.
  */
-async function seed(database: DatabaseContext): Promise<void> {
+async function seed(database: SpecializedProofContext): Promise<void> {
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
@@ -390,7 +390,7 @@ async function seed(database: DatabaseContext): Promise<void> {
  * Seed the polymorphic eligibility fixture.
  * @param database - Isolated PostgreSQL database.
  */
-async function seedEligibility(database: DatabaseContext): Promise<void> {
+async function seedEligibility(database: SpecializedProofContext): Promise<void> {
   await database.sql`
     INSERT INTO "Entity" ("id", "name", "entity")
     VALUES
@@ -524,7 +524,7 @@ async function seedEligibility(database: DatabaseContext): Promise<void> {
  * @returns Matching row identities.
  */
 async function executeAsActor(
-  database: DatabaseContext,
+  database: SpecializedProofContext,
   actor: string | null,
   entity: string,
   where: Filter | Readonly<Record<string, unknown>> | string,
@@ -548,7 +548,7 @@ async function executeAsActor(
  * @returns Both result arrays.
  */
 async function execute(
-  database: DatabaseContext,
+  database: SpecializedProofContext,
   queryCase: ParityCase,
 ): Promise<{ source: { id: string }[], structured: { id: string }[] }> {
   const options = queryCase.options ?? {}
@@ -996,7 +996,7 @@ const cases: readonly ParityCase[] = [
 
 describe('Query parity gate', () => {
   test('matches source and structured filters against real PostgreSQL', async () => {
-    await withDatabase('query-parity', null, async database => {
+    await withSpecializedProof('query-parity', null, async database => {
       await seed(database)
       for (const queryCase of cases) {
         const result = await execute(database, queryCase)
@@ -1092,7 +1092,7 @@ describe('Query parity gate', () => {
   })
 
   test('keeps a filtered reference alias in scope for projection and flat collections', async () => {
-    await withDatabase('reference-alias-scope', null, async database => {
+    await withSpecializedProof('reference-alias-scope', null, async database => {
       await seed(database)
       interface Row {
         readonly id: string,
@@ -1211,7 +1211,7 @@ describe('Query parity gate', () => {
         },
       ],
     })
-    await withDatabase('restricted-reference-alias-scope', actor, async database => {
+    await withSpecializedProof('restricted-reference-alias-scope', actor, async database => {
       interface Row {
         readonly id: string,
         readonly manager: { readonly entity: string, readonly id: string, readonly name: string },
@@ -1376,7 +1376,7 @@ describe('Query parity gate', () => {
         [`${prefix}${field}`, `${prefix}-${index}-${field}`]
       )))
     )
-    await withDatabase('large-aggregate', null, async database => {
+    await withSpecializedProof('large-aggregate', null, async database => {
       await database.create('Root', { id: rootId, label: 'Large Root', name: 'Large Root', revision: 7 })
       await database.create('Branch', branchIds.map((id, index) => ({
         id,
@@ -1447,7 +1447,7 @@ describe('Query parity gate', () => {
   })
 
   test('enforces descendant field and collection eligibility against PostgreSQL', async () => {
-    await withDatabase('polymorphic-eligibility', null, async database => {
+    await withSpecializedProof('polymorphic-eligibility', null, async database => {
       await seedEligibility(database)
       const ids = async (entity: string, where: string): Promise<string[]> => (
         (await queryEntity<{ id: string }>(database.sql, eligibilityDefinitions, entity, {
@@ -1735,7 +1735,7 @@ describe('Query parity gate', () => {
   })
 
   test('preserves relationship member eligibility in filtered counts', async () => {
-    await withDatabase('filtered-membership-eligibility', null, async database => {
+    await withSpecializedProof('filtered-membership-eligibility', null, async database => {
       await seed(database)
       const client = '00000000-0000-4000-8000-000000000501'
       const campaign = '00000000-0000-4000-8000-000000000502'
@@ -1844,7 +1844,7 @@ describe('Query parity gate', () => {
       }],
     }))
 
-    await withDatabase('count-parent-scope', null, async database => {
+    await withSpecializedProof('count-parent-scope', null, async database => {
       const root = '00000000-0000-4000-8000-000000000401'
       const report = '00000000-0000-4000-8000-000000000402'
       await database.sql`
@@ -1886,7 +1886,7 @@ describe('Query parity gate', () => {
   })
 
   test('preserves eligibility results when sibling declarations are reversed', async () => {
-    await withDatabase('polymorphic-eligibility-reversed', null, async database => {
+    await withSpecializedProof('polymorphic-eligibility-reversed', null, async database => {
       await seedEligibility(database)
       const ids = async (where: string): Promise<string[]> => (
         (await queryEntity<{ id: string }>(database.sql, eligibilityDefinitionsReversed, 'A', {

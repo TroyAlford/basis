@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { e2e } from '../../testing'
-import { withDatabase } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { EntityDefinitions } from './EntityDefinitions'
 import { MutationError } from './Mutation'
 
@@ -219,7 +219,7 @@ describe('Graph mutations', () => {
         },
       ],
     }))
-    await withDatabase('mutation-wide-record', null, async database => {
+    await withSpecializedProof('mutation-wide-record', null, async database => {
 
       const created = await database.create('WideThing', { name: 'Wide' })
       const createdRecord = created as unknown as { readonly field69: unknown, readonly id: string }
@@ -490,7 +490,7 @@ describe('Graph mutations', () => {
   })
 
   test('shares one native transaction between SQL and mutation verbs', async () => {
-    await withDatabase('mutation-transaction', async database => {
+    await withSpecializedProof('mutation-transaction', async database => {
       await database.tx(async sql => installSchema(sql, definitions))
       await database.tx(async sql => {
         await sql.create('User', { email: 'commit@example.com', name: 'Commit' })

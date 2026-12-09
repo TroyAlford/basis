@@ -263,7 +263,7 @@ e2e.serial('recovers from failed owner SQL and restores restricted access', asyn
 }) => {
   const environment = preparedE2E()
   await environment.database.asOwner(async owner => {
-    await owner.create('User', {
+    await owner.create('MemberUser', {
       email: `recovery-${directActor}@example.com`,
       id: directActor,
       label: 'Recovery actor',

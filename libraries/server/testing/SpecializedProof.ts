@@ -22,7 +22,7 @@ export {
 import { FIXTURE_APP_ROLE, FIXTURE_SCHEMA, fixtureGraph, sharedEntities } from '../../../testing/e2e/graph'
 
 /** Schema installation options for a custom-Graph fixture. */
-export interface FixtureSchemaOptions {
+export interface SpecializedSchemaOptions {
   /** Restricted application role whose RLS policies should be installed. */
   readonly appRole?: string,
   /** Canonical Graph whose security policies should be installed. */
@@ -30,7 +30,7 @@ export interface FixtureSchemaOptions {
 }
 
 /** Options for a custom-Graph actor-aware database fixture. */
-export interface DatabaseTestOptions {
+export interface SpecializedProofOptions {
   /** Commit an owner proof instead of rolling it back. Internal proof option. */
   readonly commit?: boolean,
   /** Entity definitions for an owner proof. Internal proof option. */
@@ -42,11 +42,11 @@ export interface DatabaseTestOptions {
   /** Run the proof through the owner role instead of the app role. Internal proof option. */
   readonly owner?: boolean,
   /** Seed or prepare data as the trusted owner before entering the app role. */
-  readonly setup?: (database: DatabaseContext) => Promise<void>,
+  readonly setup?: (database: SpecializedProofContext) => Promise<void>,
 }
 
 /** The one shared-fixture transaction context. */
-export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
+export type SpecializedProofContext = Omit<OwnerDatabase, 'sql'> & {
   /** Run work with explicit owner privileges inside the fixture transaction. */
   asOwner: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
   /** Entity definitions fixed for this fixture scope. */
@@ -58,7 +58,7 @@ export type DatabaseContext = Omit<OwnerDatabase, 'sql'> & {
 }
 
 /** Fixture orchestration around one canonical database capability. */
-interface FixtureContextOptions {
+interface SpecializedContextOptions {
   /** Explicit owner elevation implementation owned by the fixture scope. */
   readonly asOwner?: <T>(work: (database: OwnerDatabase) => Promise<T>) => Promise<T>,
 }
@@ -99,10 +99,10 @@ function databaseOperations(database: PostgresDatabase): DatabaseOperations {
 function fixtureContext(
   database: PostgresDatabase,
   schema: string,
-  options: FixtureContextOptions = {},
-): DatabaseContext {
+  options: SpecializedContextOptions = {},
+): SpecializedProofContext {
   const operations = databaseOperations(database)
-  const context: DatabaseContext = {
+  const context: SpecializedProofContext = {
     get asOwner() {
       return options.asOwner ?? (<T>(work: (owner: OwnerDatabase) => Promise<T>) => (
         work(databaseOperations(database))
@@ -130,7 +130,7 @@ function fixtureContext(
 }
 
 /** A started in-process database fixture. */
-export interface DatabaseFixture {
+export interface SpecializedProofFixture {
   /** The canonical database connected to the shared managed service. */
   readonly database: PostgresDatabase,
   /** Entity definitions attached to the shared database. */
@@ -138,32 +138,32 @@ export interface DatabaseFixture {
   /** Fixture schema installed once by the canonical migrations. */
   readonly fixtureSchema: string,
   /** Resolve or create the schema for one exact entity definition set. */
-  readonly schemaFor: (entities: EntityDefinitions, options?: FixtureSchemaOptions) => Promise<string>,
+  readonly schemaFor: (entities: EntityDefinitions, options?: SpecializedSchemaOptions) => Promise<string>,
 }
 
 /** Cached fixture backed by the canonical prepared E2E service. */
-let sharedFixture: Promise<DatabaseFixture> | null = null
+let specializedFixture: Promise<SpecializedProofFixture> | null = null
 
 /**
  * Acquire the run-wide database fixture over the canonical prepared service.
  * @returns The shared running fixture.
  */
-async function databaseFixture(): Promise<DatabaseFixture> {
-  if (!sharedFixture) sharedFixture = startSharedFixture()
-  return await sharedFixture
+async function specializedProofFixture(): Promise<SpecializedProofFixture> {
+  if (!specializedFixture) specializedFixture = startSpecializedFixture()
+  return await specializedFixture
 }
 
 /**
  * Build the fixture projection over the canonical prepared E2E service.
  * @returns The shared fixture projection.
  */
-async function startSharedFixture(): Promise<DatabaseFixture> {
+async function startSpecializedFixture(): Promise<SpecializedProofFixture> {
   const environment = preparedE2E()
   const database = environment.ownerDatabase
   const schemas = new Map<string, Promise<string>>()
   const schemaFor = (
     entities: EntityDefinitions,
-    options: FixtureSchemaOptions = {},
+    options: SpecializedSchemaOptions = {},
   ): Promise<string> => {
     const schema = assertTestSchema(fixtureSchemaName(entities, options.appRole, options.graph))
     let pending = schemas.get(schema)
@@ -174,7 +174,7 @@ async function startSharedFixture(): Promise<DatabaseFixture> {
     }
     return pending
   }
-  const fixture: DatabaseFixture = {
+  const fixture: SpecializedProofFixture = {
     database,
     entities: sharedEntities,
     fixtureSchema: FIXTURE_SCHEMA,
@@ -193,11 +193,11 @@ async function startSharedFixture(): Promise<DatabaseFixture> {
  * @returns The work result after rollback.
  */
 async function runFixtureTransaction<T>(
-  fixture: DatabaseFixture,
+  fixture: SpecializedProofFixture,
   actor: string | null,
   owner: boolean,
-  options: DatabaseTestOptions,
-  work: (database: DatabaseContext) => Promise<T>,
+  options: SpecializedProofOptions,
+  work: (database: SpecializedProofContext) => Promise<T>,
 ): Promise<T> {
   const fresh = owner && options.fresh === true
   const appRole = FIXTURE_APP_ROLE
@@ -285,16 +285,16 @@ async function runFixtureTransaction<T>(
   })
 }
 
-export function withDatabase<T>(
+export function withSpecializedProof<T>(
   label: string,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options?: DatabaseTestOptions,
+  callback: (database: SpecializedProofContext) => Promise<T>,
+  options?: SpecializedProofOptions,
 ): Promise<T>
-export function withDatabase<T>(
+export function withSpecializedProof<T>(
   label: string,
   actor: string | null,
-  callback: (database: DatabaseContext) => Promise<T>,
-  options?: DatabaseTestOptions,
+  callback: (database: SpecializedProofContext) => Promise<T>,
+  options?: SpecializedProofOptions,
 ): Promise<T>
 /**
  * Run one scoped callback inside the shared fixture transaction.
@@ -304,22 +304,22 @@ export function withDatabase<T>(
  * @param maybeOptions - Options for the actor overload.
  * @returns The callback result after rollback.
  */
-export async function withDatabase<T>(
+export async function withSpecializedProof<T>(
   label: string,
-  actorOrCallback: string | null | ((database: DatabaseContext) => Promise<T>),
-  callbackOrOptions?: ((database: DatabaseContext) => Promise<T>) | DatabaseTestOptions,
-  maybeOptions: DatabaseTestOptions = {},
+  actorOrCallback: string | null | ((database: SpecializedProofContext) => Promise<T>),
+  callbackOrOptions?: ((database: SpecializedProofContext) => Promise<T>) | SpecializedProofOptions,
+  maybeOptions: SpecializedProofOptions = {},
 ): Promise<T> {
   const inline = typeof actorOrCallback === 'function'
   const actor = inline ? null : actorOrCallback
   const callback = inline
     ? actorOrCallback
-    : callbackOrOptions as (database: DatabaseContext) => Promise<T>
+    : callbackOrOptions as (database: SpecializedProofContext) => Promise<T>
   const options = inline
-    ? (callbackOrOptions as DatabaseTestOptions | undefined) ?? {}
+    ? (callbackOrOptions as SpecializedProofOptions | undefined) ?? {}
     : maybeOptions
   const owner = inline || options.owner === true || options.commit === true
-  const fixture = await databaseFixture()
+  const fixture = await specializedProofFixture()
   return await runFixtureTransaction(fixture, actor, owner, options, callback)
 }
 
@@ -335,7 +335,7 @@ async function ensureSchema(
   database: PostgresDatabase,
   schema: string,
   entities: EntityDefinitions,
-  options: FixtureSchemaOptions = {},
+  options: SpecializedSchemaOptions = {},
 ): Promise<string> {
   assertTestSchema(schema)
   const appRole = options.appRole

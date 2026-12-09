@@ -33,11 +33,11 @@ const RULE_ALLOWANCES = {
     'libraries/server/source/Mutation.e2e.ts',
   ],
   '@basis/no-custom-database-fixture': [
-    'libraries/server/testing/DatabaseFixture.ts',
+    'libraries/server/testing/SpecializedProof.ts',
   ],
   '@basis/no-custom-test-lifecycle': [
     'libraries/server/source/Server.test.ts',
-    'libraries/server/testing/DatabaseFixture.ts',
+    'libraries/server/testing/SpecializedProof.ts',
     'libraries/testing/bun.ts',
   ],
   '@basis/no-custom-test-server': [
@@ -67,7 +67,7 @@ const RULE_ALLOWANCES = {
   ],
   '@basis/no-test-database-isolation-framework': [
     'libraries/server/source/Migration.e2e.ts',
-    'libraries/server/testing/DatabaseFixture.ts',
+    'libraries/server/testing/SpecializedProof.ts',
   ],
 }
 

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { fixtureRows } from '../../../testing/e2e/graph'
 import { e2e } from '../../testing'
 import { preparedE2E } from '../../testing/e2eEnvironment'
-import { withDatabase } from '../testing/DatabaseFixture'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import type { DatabaseTransaction } from './Database'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
@@ -174,7 +174,7 @@ describe('Graph validation constraints', () => {
   })
   test('restores Graph write tracking when a savepoint rolls back', async () => {
     let deleteRan = false
-    await expect(withDatabase('validation-savepoint-invalid', null, async database => {
+    await expect(withSpecializedProof('validation-savepoint-invalid', null, async database => {
       await database.tx(async sql => {
         await sql.edit('Document', { id: rows.validDocument }, { flag: false })
         await sql.savepoint(async nested => {
@@ -186,7 +186,7 @@ describe('Graph validation constraints', () => {
     })).rejects.toThrow('documentFlag')
     expect(deleteRan).toBe(true)
 
-    await withDatabase('validation-savepoint-valid', null, async database => {
+    await withSpecializedProof('validation-savepoint-valid', null, async database => {
       const savepoint = database.sql.savepoint as unknown as <T>(
         work: (sql: DatabaseTransaction) => T | Promise<T>,
       ) => Promise<T>
@@ -223,7 +223,7 @@ describe('Graph validation constraints', () => {
   })
 
   test('exposes rollback, savepoint, and test transaction extensions', async () => {
-    await withDatabase('validation-transaction-controls', null, async database => {
+    await withSpecializedProof('validation-transaction-controls', null, async database => {
       const savepoint = database.sql.savepoint as unknown as <T>(
         work: (sql: DatabaseTransaction) => T | Promise<T>,
       ) => Promise<T>
@@ -250,7 +250,7 @@ describe('Graph validation constraints', () => {
   })
 
   test('rolls back the enclosing transaction from explicit savepoint controls', async () => {
-    await withDatabase('validation-savepoint-rollback', null, async database => {
+    await withSpecializedProof('validation-savepoint-rollback', null, async database => {
       const rolledBack = await database.tx(async sql => {
         await sql.create('Owner', { label: 'savepoint rollback', name: 'savepoint rollback' })
         await sql.savepoint(child => child.rollback())

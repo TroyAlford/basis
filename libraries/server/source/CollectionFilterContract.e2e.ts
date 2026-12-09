@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { Action, Graph, Security } from './Graph'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 
@@ -94,7 +94,7 @@ describe('flat collection filter contract', () => {
   })
 
   test('keeps entity and record item/count filters independently bound', async () => {
-    await withDatabase('flat-filter-contract', null, async database => {
+    await withSpecializedProof('flat-filter-contract', null, async database => {
       const definition = database.entities.entity('Printing')
       if (definition === undefined) throw new Error('Printing definition missing')
       const options = {
@@ -159,7 +159,7 @@ describe('flat collection filter contract', () => {
       expect(compiled.sql.replace(/\), "/gu, '),\n"')).toMatchIndented(expected)
     }, {
       graph,
-      setup: async (database: DatabaseContext) => {
+      setup: async (database: SpecializedProofContext) => {
         await database.create('Printing', { id: printing, name: 'Printing' })
         await database.create('Deck', [
           { id: deckA, label: 'A', name: 'A' },

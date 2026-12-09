@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { withDatabase } from '../testing/DatabaseFixture'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 import { DDL } from './Schema'
@@ -31,7 +31,7 @@ function migrationVersion(label: string): string {
 describe('Reviewed schema evolution', () => {
   test('applies a reviewed artifact, records it once, verifies readiness, and rejects drift', async () => {
     const desired = model('Note')
-    await withDatabase('migration-apply', null, async database => {
+    await withSpecializedProof('migration-apply', null, async database => {
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired })
       const attemptVersion = migrationVersion('001-note')
@@ -98,7 +98,7 @@ describe('Reviewed schema evolution', () => {
     const desired = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'NewNote' }],
     }))
-    await withDatabase('migration-rename', null, async database => {
+    await withSpecializedProof('migration-rename', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const first = DDL.review(DDL.plan({ actual: empty, desired: previous }), {
         schema: database.schema,
@@ -132,7 +132,7 @@ describe('Reviewed schema evolution', () => {
   test('applies an additive transition from a reviewed previous artifact', async () => {
     const previous = model('Note')
     const desired = model('Note', 'Tag')
-    await withDatabase('migration-additive', null, async database => {
+    await withSpecializedProof('migration-additive', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const first = DDL.review(DDL.plan({ actual: empty, desired: previous }), {
         schema: database.schema,
@@ -156,7 +156,7 @@ describe('Reviewed schema evolution', () => {
   })
 
   test('applies and verifies a Graph security schema', async () => {
-    await withDatabase('migration-graph', null, async database => {
+    await withSpecializedProof('migration-graph', null, async database => {
       const appRole = `basis_graph_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const graph = new Graph({
@@ -188,7 +188,7 @@ describe('Reviewed schema evolution', () => {
 
   test('refreshes substrate identity denials through a reviewed upgrade', async () => {
     const appRole = `basis_identity_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    await withDatabase('migration-identity-upgrade', null, async database => {
+    await withSpecializedProof('migration-identity-upgrade', null, async database => {
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const firstGraph = new Graph({
         entities: [{ fields: [{ field: 'email', type: 'String' }], name: 'User' }],
@@ -313,7 +313,7 @@ describe('Reviewed schema evolution', () => {
         { extends: 'Profile', fields: [], name: 'Employee' },
       ],
     }))
-    await withDatabase('migration-mti', null, async database => {
+    await withSpecializedProof('migration-mti', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const artifact = DDL.review(DDL.plan({ actual: empty, desired }), {
         schema: database.schema,
@@ -331,7 +331,7 @@ describe('Reviewed schema evolution', () => {
     const desired = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'amount', type: 'Number' }], name: 'Note' }],
     }))
-    await withDatabase('migration-data', null, async database => {
+    await withSpecializedProof('migration-data', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const first = DDL.review(DDL.plan({ actual: empty, desired: previous }), {
         schema: database.schema,
@@ -369,7 +369,7 @@ describe('Reviewed schema evolution', () => {
 
   test('rolls back an interrupted migration before writing the ledger', async () => {
     const desired = model('Note')
-    await withDatabase('migration-interrupted', null, async database => {
+    await withSpecializedProof('migration-interrupted', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual: empty, desired })
       const failing = plan.operations.find(operation => (
@@ -408,7 +408,7 @@ describe('Reviewed schema evolution', () => {
 
   test('rejects application when the live source drifted from the approved plan', async () => {
     const desired = model('Note')
-    await withDatabase('migration-drift', null, async database => {
+    await withSpecializedProof('migration-drift', null, async database => {
       const empty = await DDL.introspect(database.sql)
       const artifact = DDL.review(DDL.plan({ actual: empty, desired }), {
         schema: database.schema,

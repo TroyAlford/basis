@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import type { DatabaseTestOptions } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofOptions } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { compileEntityQuery } from './Database'
 import { Action, Graph, Security } from './Graph'
 
@@ -33,7 +33,7 @@ const ids = {
   d: randomUUID(),
 }
 
-const options: DatabaseTestOptions = {
+const options: SpecializedProofOptions = {
   graph,
   setup: async database => {
     await database.create('BranchB', {
@@ -59,7 +59,7 @@ const options: DatabaseTestOptions = {
 }
 
 test('projects abstract leaf-only fields, NULLs, and inherited owners', async () => {
-  await withDatabase('polymorphic-cte-types', null, async database => {
+  await withSpecializedProof('polymorphic-cte-types', null, async database => {
     const rows = await database.query<{
       id: string,
       middleField: string,

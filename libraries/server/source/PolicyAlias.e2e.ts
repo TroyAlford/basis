@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { withDatabase } from '../testing/DatabaseFixture'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 
 const publicEntity = {
@@ -74,7 +74,7 @@ test('installs nested member-read and administrator-write policies', async () =>
   const first = graph.physicalSchema('basis_app', true)
   const second = graph.physicalSchema('basis_app', true)
   expect(second).toEqual(first)
-  await withDatabase('policy-alias-nested', null, async database => {
+  await withSpecializedProof('policy-alias-nested', null, async database => {
     const policies = await database.sql<{ name: string }[]>`
       SELECT policyname AS name
       FROM pg_policies
@@ -101,7 +101,7 @@ test('keeps member SELECT and administrator writes separate on a composite relat
   const panel2 = randomUUID()
   const face = randomUUID()
   const face2 = randomUUID()
-  const seed = async (database: Parameters<Parameters<typeof withDatabase>[2]>[0]): Promise<void> => {
+  const seed = async (database: Parameters<Parameters<typeof withSpecializedProof>[2]>[0]): Promise<void> => {
     await database.sql`
       INSERT INTO "Entity" ("id", "name", "entity")
       VALUES
@@ -148,7 +148,7 @@ test('keeps member SELECT and administrator writes separate on a composite relat
     `
   }
 
-  await withDatabase('policy-alias-admin-and-member', admin, async database => {
+  await withSpecializedProof('policy-alias-admin-and-member', admin, async database => {
     await database.sql`
       INSERT INTO "PanelFace" ("panel.id", "face.id", "position")
       VALUES (${panel}, ${face}, 0), (${panel2}, ${face2}, 0)

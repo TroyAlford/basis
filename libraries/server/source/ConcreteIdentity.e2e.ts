@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import type { DatabaseTestOptions } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofOptions } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { Action, Graph, Security } from './Graph'
 
 const owner = randomUUID()
@@ -30,7 +30,7 @@ const graph = new Graph({
   ],
 })
 
-const options: DatabaseTestOptions = {
+const options: SpecializedProofOptions = {
   graph,
   setup: async database => {
     await database.create('User', { id: owner, name: 'Owner' })
@@ -47,7 +47,7 @@ const options: DatabaseTestOptions = {
 }
 
 test('preserves an optional concrete reference when its target is inaccessible', async () => {
-  await withDatabase('concrete-identity-optional', outsider, async database => {
+  await withSpecializedProof('concrete-identity-optional', outsider, async database => {
     expect(await database.query('Document', {
       fields: ['id', 'workspace.name', 'backup.name'],
       where: { id: document },
@@ -60,7 +60,7 @@ test('preserves an optional concrete reference when its target is inaccessible',
 })
 
 test('resolves the inherited name and optional target for an authorized reader', async () => {
-  await withDatabase('concrete-identity-owner', owner, async database => {
+  await withSpecializedProof('concrete-identity-owner', owner, async database => {
     expect(await database.query('Document', {
       fields: ['id', 'workspace.name', 'backup.name'],
       where: { id: document },

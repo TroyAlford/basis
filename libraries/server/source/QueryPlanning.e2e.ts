@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { compileEntityQuery, queryEntity } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Operator } from './Operator'
@@ -93,7 +93,7 @@ function planNodeCount(plan: Readonly<Record<string, unknown>>): number {
  * @returns Plan timings and top-level row count.
  */
 async function measure(
-  database: DatabaseContext,
+  database: SpecializedProofContext,
   name: string,
   sql: string,
   values: readonly unknown[] = [],
@@ -164,7 +164,7 @@ function correlatedCountSql(threshold: number, parentId?: string): string {
  * @returns Parent identities in insertion order.
  */
 async function seedFixture(
-  database: DatabaseContext,
+  database: SpecializedProofContext,
   parentCount: number,
   childrenFor: (index: number) => number,
 ): Promise<readonly string[]> {
@@ -207,7 +207,7 @@ async function seedFixture(
 
 describe('Query planning', () => {
   test.serial('measures correlated and CTE count strategies on representative parents and children', async () => {
-    await withDatabase('query-planning', null, async database => {
+    await withSpecializedProof('query-planning', null, async database => {
 
       const people = await seedFixture(database, 24, index => (index % 5) + 1)
       const allMetrics: MeasuredPlan[] = []
@@ -323,7 +323,7 @@ describe('Query planning', () => {
   })
 
   test.serial('measures count strategies at a larger parent/child scale', async () => {
-    await withDatabase('query-planning-scale', null, async database => {
+    await withSpecializedProof('query-planning-scale', null, async database => {
 
       await seedFixture(database, 120, index => (index % 8) + 1)
       const threshold = 4
@@ -385,7 +385,7 @@ describe('Query planning', () => {
         },
       ],
     }))
-    await withDatabase('query-planning-variants', null, async database => {
+    await withSpecializedProof('query-planning-variants', null, async database => {
 
       const alpha = '00000000-0000-4000-8000-000000000001'
       const beta = '00000000-0000-4000-8000-000000000002'

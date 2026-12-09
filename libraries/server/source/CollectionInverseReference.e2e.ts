@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { queryEntity } from './Database'
 import { Action, Graph, Security } from './Graph'
 
@@ -68,7 +68,7 @@ interface Collection {
 
 describe('inverse reference identity', () => {
   test('uses the resolved inverse target identity for nested collections', async () => {
-    await withDatabase('inverse-reference-identity', owner, async database => {
+    await withSpecializedProof('inverse-reference-identity', owner, async database => {
       const rows = await queryEntity<{
         readonly id: string,
         readonly profile?: { readonly id: string, readonly items: Collection },
@@ -92,7 +92,7 @@ describe('inverse reference identity', () => {
       expect(offset[0]?.profile?.items.$total).toBe(2)
     }, {
       graph,
-      setup: async (database: DatabaseContext) => {
+      setup: async (database: SpecializedProofContext) => {
         await database.create('User', [
           { id: owner, label: 'Owner', name: 'Owner' },
           { id: other, label: 'Other', name: 'Other' },

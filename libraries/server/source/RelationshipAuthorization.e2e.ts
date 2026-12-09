@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { Action, Graph, Security } from './Graph'
 
 const publicActions = {
@@ -90,7 +90,7 @@ interface ProjectRow {
  * @returns A promise that settles after the seed.
  */
 async function seedProject(
-  owner: DatabaseContext,
+  owner: SpecializedProofContext,
   projectId: string,
   ownerId: string,
   userIds: readonly string[],
@@ -112,7 +112,7 @@ test('authorized relationship creation succeeds through the owner predicate', as
   const member = randomUUID()
   const nativeMember = randomUUID()
   const projectId = randomUUID()
-  await withDatabase('relationship-owner-create', owner, async database => {
+  await withSpecializedProof('relationship-owner-create', owner, async database => {
     expect(await database.create('Membership', {
       project: projectId,
       role: 'viewer',
@@ -147,7 +147,7 @@ test('a proposed membership cannot satisfy its own admin authorization predicate
   const owner = randomUUID()
   const actor = randomUUID()
   const projectId = randomUUID()
-  await withDatabase('relationship-self-authorization', actor, async database => {
+  await withSpecializedProof('relationship-self-authorization', actor, async database => {
     await expect(database.tx(async sql => {
       await sql.create('Membership', { project: projectId, role: 'admin', user: actor })
     })).rejects.toThrow(/authoriz|row-level security/u)
@@ -173,7 +173,7 @@ test('an unauthorized relationship creation leaves no persisted change', async (
   const stranger = randomUUID()
   const projectId = randomUUID()
   const otherProjectId = randomUUID()
-  await withDatabase('relationship-stranger-create', stranger, async database => {
+  await withSpecializedProof('relationship-stranger-create', stranger, async database => {
     expect(await database.query('Project', {
       fields: ['id'],
       where: { id: projectId },
@@ -221,7 +221,7 @@ test('an existing delegated admin can create another membership', async () => {
   const admin = randomUUID()
   const member = randomUUID()
   const projectId = randomUUID()
-  await withDatabase('relationship-admin-create', admin, async database => {
+  await withSpecializedProof('relationship-admin-create', admin, async database => {
     expect(await database.create('Membership', {
       project: projectId,
       role: 'viewer',

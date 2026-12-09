@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import type { DatabaseContext } from '../testing/DatabaseFixture'
-import { withDatabase } from '../testing/DatabaseFixture'
+import type { SpecializedProofContext } from '../testing/SpecializedProof'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { Action, ADMIN_ROLE_ID, Graph, Security } from './Graph'
 import { MutationError } from './Mutation'
 import { Operator } from './Operator'
@@ -151,7 +151,7 @@ const graph = new Graph({
   },
 })
 
-type DatabaseSql = DatabaseContext['sql']
+type DatabaseSql = SpecializedProofContext['sql']
 
 /**
  * Resolve authored role names to stable ids.
@@ -215,7 +215,7 @@ async function enroll(
  * @param database - The active fixture context.
  * @returns The database and the role-assignment capability used by the proof.
  */
-function fixtureServer(database: DatabaseContext) {
+function fixtureServer(database: SpecializedProofContext) {
   return {
     auth: {
       assignRole: async (user: string, role: string): Promise<void> => {
@@ -234,7 +234,7 @@ describe('Graph mutation authorization', () => {
   test('selects READ-visible candidates and counts only writes passing READ plus the specific action', async () => {
     const administrator = randomUUID()
     const worker = randomUUID()
-    await withDatabase('mutation-authorization-selection', administrator, async database => {
+    await withSpecializedProof('mutation-authorization-selection', administrator, async database => {
       const server = fixtureServer(database)
       const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
         await database.sql`
@@ -387,7 +387,7 @@ describe('Graph mutation authorization', () => {
   test('requires READ before writes, checks new rows, and honors inherited membership security', async () => {
     const administrator = randomUUID()
     const worker = randomUUID()
-    await withDatabase('mutation-authorization-read-gate', administrator, async database => {
+    await withSpecializedProof('mutation-authorization-read-gate', administrator, async database => {
       const server = fixtureServer(database)
       const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
         await database.sql`
@@ -584,7 +584,7 @@ describe('Graph mutation authorization', () => {
         },
       ],
     })
-    await withDatabase('mutation-final-state', administrator, async database => {
+    await withSpecializedProof('mutation-final-state', administrator, async database => {
       const asActor = async <T>(actor: string | null, work: () => T | Promise<T>): Promise<T> => {
         await database.sql`
           SELECT SET_CONFIG('actor.id', ${actor ?? ''}, TRUE)

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { withDatabase } from '../testing/DatabaseFixture'
 import { installSchema } from '../testing/Schema'
+import { withSpecializedProof } from '../testing/SpecializedProof'
 import { EntityDefinitions } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
 import type { AuthoredEntity, AuthoredSecurity } from './GraphAuthoring'
@@ -75,7 +75,7 @@ describe('DDL schema planning', () => {
 
   test('reports no operations for an unchanged live model', async () => {
     const model = definitions()
-    await withDatabase('schema-plan-unchanged', null, async database => {
+    await withSpecializedProof('schema-plan-unchanged', null, async database => {
       await installSchema(database.sql, model)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired: model, includeAuthorization: false })
@@ -92,7 +92,7 @@ describe('DDL schema planning', () => {
         { fields: [{ field: 'label', type: 'String' }], name: 'Tag' },
       ],
     }))
-    await withDatabase('schema-plan-additive', null, async database => {
+    await withSpecializedProof('schema-plan-additive', null, async database => {
       await installSchema(database.sql, previous)
       const before = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual: before, desired, includeAuthorization: false, previous })
@@ -105,7 +105,7 @@ describe('DDL schema planning', () => {
   test('reports ambiguous table rename candidates instead of guessing', async () => {
     const previous = definitions('OldNote')
     const desired = definitions('NewNote')
-    await withDatabase('schema-plan-ambiguous', null, async database => {
+    await withSpecializedProof('schema-plan-ambiguous', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
@@ -131,7 +131,7 @@ describe('DDL schema planning', () => {
         },
       },
     }))
-    await withDatabase('schema-enum-check', null, async database => {
+    await withSpecializedProof('schema-enum-check', null, async database => {
       await installSchema(database.sql, model)
       const id = randomUUID()
       await database.sql.unsafe(
@@ -174,7 +174,7 @@ describe('DDL schema planning', () => {
     }))
     const first = model(['owner', 'editor'])
     const added = model(['owner', 'editor', 'viewer'])
-    await withDatabase('schema-enum-value-add', null, async database => {
+    await withSpecializedProof('schema-enum-value-add', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -224,7 +224,7 @@ describe('DDL schema planning', () => {
     }))
     const first = model(['owner', 'editor'])
     const removed = model(['owner'])
-    await withDatabase('schema-enum-value-remove', null, async database => {
+    await withSpecializedProof('schema-enum-value-remove', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -276,7 +276,7 @@ describe('DDL schema planning', () => {
       }],
       enums: { AccessLevel: { editor: 'Editor access.', owner: 'Owner access.' } },
     }))
-    await withDatabase('schema-enum-tamper', null, async database => {
+    await withSpecializedProof('schema-enum-tamper', null, async database => {
       await installSchema(database.sql, model)
       await database.sql
         .unsafe('ALTER TABLE "EnumRecord" DROP CONSTRAINT "EnumRecord_access_enum_check"')
@@ -325,7 +325,7 @@ describe('DDL schema planning', () => {
     const first = model('Can manage resources.')
     const second = model('Can administer resources.')
     expect(first.ddl).toEqual(second.ddl)
-    await withDatabase('schema-enum-description', null, async database => {
+    await withSpecializedProof('schema-enum-description', null, async database => {
       await installSchema(database.sql, first)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -353,7 +353,7 @@ describe('DDL schema planning', () => {
         name: 'ArrayDefaults',
       }],
     }))
-    await withDatabase('schema-empty-array-defaults', null, async database => {
+    await withSpecializedProof('schema-empty-array-defaults', null, async database => {
       await installSchema(database.sql, model)
       const id = randomUUID()
       await database.sql.unsafe(
@@ -393,7 +393,7 @@ describe('DDL schema planning', () => {
     const first = model('a')
     const second = model('b')
     const removed = model()
-    await withDatabase('schema-default-evolution', null, async database => {
+    await withSpecializedProof('schema-default-evolution', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       const stable = DDL.plan({
@@ -470,7 +470,7 @@ describe('DDL schema planning', () => {
     }))
     const first = model('a', 'admin')
     const changed = model('a::text', 'admin::text')
-    await withDatabase('schema-default-literals', null, async database => {
+    await withSpecializedProof('schema-default-literals', null, async database => {
       await installSchema(database.sql, first)
       const installed = await DDL.introspect(database.sql)
       expect(DDL.plan({
@@ -527,7 +527,7 @@ describe('DDL schema planning', () => {
     const plain = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
     }))
-    await withDatabase('schema-unique-evolution', null, async database => {
+    await withSpecializedProof('schema-unique-evolution', null, async database => {
       await installSchema(database.sql, unique)
       const actual = await DDL.introspect(database.sql)
       const remove = DDL.plan({
@@ -596,7 +596,7 @@ describe('DDL schema planning', () => {
         },
       ],
     }))
-    await withDatabase('schema-unique', null, async database => {
+    await withSpecializedProof('schema-unique', null, async database => {
       await installSchema(database.sql, model)
       const userId = randomUUID()
       const otherUserId = randomUUID()
@@ -682,7 +682,7 @@ describe('DDL schema planning', () => {
         name: 'Membership',
       }],
     }))
-    await withDatabase('schema-plan-relationship', null, async database => {
+    await withSpecializedProof('schema-plan-relationship', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
@@ -701,7 +701,7 @@ describe('DDL schema planning', () => {
         { extends: 'Profile', fields: [], name: 'Employee' },
       ],
     }))
-    await withDatabase('schema-plan-mti', null, async database => {
+    await withSpecializedProof('schema-plan-mti', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
@@ -718,7 +718,7 @@ describe('DDL schema planning', () => {
     const desired = EntityDefinitions.load(JSON.stringify({
       entities: [{ fields: [{ field: 'amount', type: 'Number' }], name: 'Note' }],
     }))
-    await withDatabase('schema-plan-column-change', null, async database => {
+    await withSpecializedProof('schema-plan-column-change', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
@@ -737,7 +737,7 @@ describe('DDL schema planning', () => {
         { fields: [{ field: 'title', type: 'String' }], name: 'Tag', security: publicRead },
       ],
     })
-    await withDatabase('schema-plan-new-auth-table', null, async database => {
+    await withSpecializedProof('schema-plan-new-auth-table', null, async database => {
       await installSchema(database.sql, previous.definitions)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, appRole: 'basis_app', desired, previous, superuser: true })
@@ -752,7 +752,7 @@ describe('DDL schema planning', () => {
 
   test('treats a missing previously deployed table as drift, not an addition', async () => {
     const model = definitions()
-    await withDatabase('schema-plan-missing-deployed', null, async database => {
+    await withSpecializedProof('schema-plan-missing-deployed', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         DROP TABLE "Note"
@@ -773,7 +773,7 @@ describe('DDL schema planning', () => {
       ],
     }))
     const desired = definitions('Note')
-    await withDatabase('schema-plan-remove', null, async database => {
+    await withSpecializedProof('schema-plan-remove', null, async database => {
       await installSchema(database.sql, previous)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({ actual, desired, includeAuthorization: false, previous })
@@ -787,7 +787,7 @@ describe('DDL schema planning', () => {
 
   test('reports live catalog drift as a blocker', async () => {
     const model = definitions()
-    await withDatabase('schema-plan-drift', null, async database => {
+    await withSpecializedProof('schema-plan-drift', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         CREATE TABLE "Unexpected" (
@@ -805,7 +805,7 @@ describe('DDL schema planning', () => {
     const model = new Graph({
       entities: [noteEntity()],
     })
-    await withDatabase('schema-plan-rls', null, async database => {
+    await withSpecializedProof('schema-plan-rls', null, async database => {
       await installSchema(database.sql, model.definitions)
       const actual = await DDL.introspect(database.sql)
       const plan = DDL.plan({
@@ -1060,7 +1060,7 @@ describe('DDL schema planning', () => {
   })
 
   test.serial('plans real catalog policy and role changes', async () => {
-    await withDatabase('schema-plan-catalog-policy', null, async database => {
+    await withSpecializedProof('schema-plan-catalog-policy', null, async database => {
       const appRole = `basis_plan_app_${randomUUID().replaceAll('-', '').slice(0, 12)}`
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const previous = new Graph({
@@ -1141,7 +1141,7 @@ describe('DDL schema planning', () => {
   })
 
   test.serial('executes the ordered policy/helper replacement sequence in PostgreSQL', async () => {
-    await withDatabase('schema-plan-catalog-helper', null, async database => {
+    await withSpecializedProof('schema-plan-catalog-helper', null, async database => {
       const appRole = `basis_plan_helper_${randomUUID().replaceAll('-', '').slice(0, 12)}`
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       const previous = new Graph({
@@ -1261,7 +1261,7 @@ describe('DDL schema planning', () => {
 
   test.serial('revokes public schema CREATE through the reviewed graph plan', async () => {
     const appRole = `basis_public_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    await withDatabase('schema-public-create', null, async database => {
+    await withSpecializedProof('schema-public-create', null, async database => {
       await database.sql.unsafe(`CREATE ROLE "${appRole}" NOLOGIN`).simple()
       await database.sql.unsafe('GRANT CREATE ON SCHEMA public TO PUBLIC').simple()
       const model = new Graph({
@@ -1282,7 +1282,7 @@ describe('DDL schema planning', () => {
 
   test('detects a nondefault operator class on a canonical default B-tree', async () => {
     const model = definitions()
-    await withDatabase('schema-index-opclass', null, async database => {
+    await withSpecializedProof('schema-index-opclass', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         DROP INDEX "Entity_name_id_idx"
@@ -1298,7 +1298,7 @@ describe('DDL schema planning', () => {
 
   test('detects a same-name index with the wrong access method', async () => {
     const model = definitions()
-    await withDatabase('schema-index-method', null, async database => {
+    await withSpecializedProof('schema-index-method', null, async database => {
       await installSchema(database.sql, model)
       await database.sql`
         DROP INDEX "Entity_name_trgm_idx"
