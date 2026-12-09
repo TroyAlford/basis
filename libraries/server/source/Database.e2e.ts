@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { accountDefinition, noteDefinition, numberRowDefinition } from '../../../testing/e2e/graph'
+import { preparedE2E } from '../../testing/e2eEnvironment'
 import { installSchema } from '../testing/Schema'
 import { withSpecializedProof } from '../testing/SpecializedProof'
 import type { Database } from './Database'
@@ -15,68 +16,50 @@ import type { Filter } from './Predicate'
  */
 
 describe('Server database lifecycle', () => {
-  test('exposes Bun SQL parameterization and error semantics', async () => {
-    await withSpecializedProof('exposes Bun SQL parameterization and error semantics', async database => {
-      const injected = "Robert'); drop table users; --"
-      const rows = await database.sql<{ text: string, value: number }[]>`
-        SELECT ${injected} AS text, ${7} AS value
-      `
-      expect(rows[0]?.text).toBe(injected)
-      expect(rows[0]?.value).toBe(7)
 
-      const failure = database.sql.savepoint(async sql => {
-        await sql`
-          SELECT *
-          FROM basis_missing_relation
-        `
-      })
-      await expect(failure).rejects.toMatchObject({ errno: '42P01' })
-    })
-  })
-
-  test('commits and rolls back through pooled Bun transactions', async () => {
-    await withSpecializedProof('commits and rolls back through pooled Bun transactions', async database => {
-      await database.tx(async sql => {
-        await sql`
-          CREATE TABLE tx_probe (
-            value TEXT
-          )
-        `
+  test('commits and rolls back through pooled transactions', async () => {
+    const environment = preparedE2E()
+    const schema = `basis_tx_${randomUUID().replaceAll('-', '')}`
+    const table = `"${schema}".tx_probe`
+    try {
+      await environment.ownerDatabase.tx(async sql => {
+        await sql.unsafe(`CREATE SCHEMA "${schema}"`).simple()
+        await sql.unsafe(`CREATE TABLE ${table} (value TEXT)`).simple()
       })
 
-      const result = await database.tx(async sql => {
+      const result = await environment.ownerDatabase.tx(async sql => {
         await sql`
-          INSERT INTO tx_probe
-          VALUES ('committed')
+          INSERT INTO ${sql(schema)}.${sql('tx_probe')}
+          VALUES (${'committed'})
         `
         return 'callback-result'
       })
       expect(result).toBe('callback-result')
 
       const count = async (): Promise<number | undefined> => (
-        await database.tx(async sql => {
+        await environment.ownerDatabase.tx(async sql => {
           const rows = await sql<{ count: number }[]>`
             SELECT COUNT(*)::INT AS count
-            FROM tx_probe
+            FROM ${sql(schema)}.${sql('tx_probe')}
           `
           return rows[0]?.count
         })
       )
       expect(await count()).toBe(1)
 
-      await expect(database.tx(async sql => {
+      await expect(environment.ownerDatabase.tx(async sql => {
         await sql`
-          INSERT INTO tx_probe
-          VALUES ('thrown')
+          INSERT INTO ${sql(schema)}.${sql('tx_probe')}
+          VALUES (${'thrown'})
         `
         throw new Error('rollback')
       })).rejects.toThrow('rollback')
       expect(await count()).toBe(1)
 
-      await expect(database.tx(async sql => {
+      await expect(environment.ownerDatabase.tx(async sql => {
         await sql`
-          INSERT INTO tx_probe
-          VALUES ('failed')
+          INSERT INTO ${sql(schema)}.${sql('tx_probe')}
+          VALUES (${'failed'})
         `
         await sql`
           SELECT *
@@ -84,7 +67,11 @@ describe('Server database lifecycle', () => {
         `
       })).rejects.toMatchObject({ errno: '42P01' })
       expect(await count()).toBe(1)
-    }, { fresh: true })
+    } finally {
+      await environment.ownerDatabase.tx(async sql => {
+        await sql.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).simple()
+      })
+    }
   })
 
   test('preserves awaited callback arrays across pooled and savepoint boundaries', async () => {

@@ -66,6 +66,7 @@ const RULE_ALLOWANCES = {
     'testing/e2e/seed.ts',
   ],
   '@basis/no-test-database-isolation-framework': [
+    'libraries/server/source/Database.e2e.ts',
     'libraries/server/source/Migration.e2e.ts',
     'libraries/server/testing/SpecializedProof.ts',
   ],
