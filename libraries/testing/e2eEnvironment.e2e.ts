@@ -1,4 +1,4 @@
-import { expect } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { fixtureRows } from '../../testing/e2e/graph'
 import { withExecutionTransaction } from '../server/source/Database'
@@ -403,4 +403,66 @@ e2e.serial('reconciles the application role search path', async () => {
   if (restoreFailure !== null) throw restoreFailure
   expect(publicPath).toBe('public, basis, pg_temp')
   expect(customPath).toBe(`${artifact.schema}, public, basis, pg_temp`)
+})
+e2e.serial('exposes the migration-exclusive chain-applied Label', async ({ database }) => {
+  expect(await database.query<{ code: string, sortOrder: number }>('Label', {
+    fields: ['code', 'sortOrder'],
+    where: { code: 'chain-applied' },
+  })).toEqual([{ code: 'chain-applied', sortOrder: 0 }])
+})
+
+test('commits and rolls back through independent owner transactions', async () => {
+  const environment = preparedE2E()
+  const schema = environment.graph.schema
+  const probe = `tx_probe_${randomUUID().replaceAll('-', '')}`
+  const table = `"${schema}"."${probe}"`
+  try {
+    await environment.ownerDatabase.tx(async sql => {
+      await sql.unsafe(`CREATE TABLE ${table} (value TEXT)`).simple()
+    })
+
+    expect(await environment.ownerDatabase.tx(async sql => {
+      await sql`
+        INSERT INTO ${sql(schema)}.${sql(probe)}
+        VALUES (${'committed'})
+      `
+      return 'callback-result'
+    })).toBe('callback-result')
+
+    expect(await environment.ownerDatabase.tx(async sql => (
+      await sql<{ value: string }[]>`
+        SELECT value
+        FROM ${sql(schema)}.${sql(probe)}
+      `
+    ))).toEqual([{ value: 'committed' }])
+
+    await expect(environment.ownerDatabase.tx(async sql => {
+      await sql`
+        INSERT INTO ${sql(schema)}.${sql(probe)}
+        VALUES (${'thrown'})
+      `
+      throw new Error('rollback')
+    })).rejects.toThrow('rollback')
+    await expect(environment.ownerDatabase.tx(async sql => {
+      await sql`
+        INSERT INTO ${sql(schema)}.${sql(probe)}
+        VALUES (${'failed'})
+      `
+      await sql`
+        SELECT *
+        FROM basis_missing_tx_relation
+      `
+    })).rejects.toMatchObject({ errno: '42P01' })
+
+    expect(await environment.ownerDatabase.tx(async sql => (
+      await sql<{ value: string }[]>`
+        SELECT value
+        FROM ${sql(schema)}.${sql(probe)}
+      `
+    ))).toEqual([{ value: 'committed' }])
+  } finally {
+    await environment.ownerDatabase.tx(async sql => {
+      await sql.unsafe(`DROP TABLE IF EXISTS ${table}`).simple()
+    })
+  }
 })

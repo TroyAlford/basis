@@ -164,12 +164,11 @@ The matcher normalizes only insignificant whitespace outside quoted text; quotin
 
 The old per-lane fixture, specialized proof wrapper, and historical database feature suites are deleted. They are not retained under renamed files or compatibility wrappers.
 
-The shared `e2eEnvironment.e2e.ts` owns the infrastructure proof for one prepared service, reviewed migration replay, deterministic seed load, direct/HTTP/browser execution association, actor isolation, rollback, failure recovery, server/browser lifecycle, and application-role search path.
+The shared `e2eEnvironment.e2e.ts` owns the infrastructure proof for one prepared service, reviewed migration replay, deterministic seed load, the migration-exclusive `chain-applied` Label, direct/HTTP/browser execution association, actor isolation, rollback, failure recovery, server/browser lifecycle, application-role search path, and independent committed-transaction visibility through the prepared owner pool.
 
-Feature coverage is being rebuilt deliberately against the canonical reference application:
+Feature coverage against the canonical reference application is organized as `Query.e2e.ts`, `Collection.e2e.ts`, `Mutation.e2e.ts`, `Authorization.e2e.ts`, `Validation.e2e.ts`, and `Audit.e2e.ts`.
 
-- implemented: `Query.e2e.ts`, `Collection.e2e.ts`, `Mutation.e2e.ts`, `Authorization.e2e.ts`, `Validation.e2e.ts`, and `Audit.e2e.ts`;
-- remaining: the cross-cutting migration-exclusive Label assertion and final repository gates.
+Deferred contracts remain explicit: variable generated-model/DDL proofs, identity enrollment, revoked-identity API behavior, and hard deletion of federated seeded Users. They are not represented by another fixture or by test-local provisioning.
 
 Tests must reuse the shared `e2e()` registration and seeded rows. Do not resurrect obsolete command wrappers, alternate fixture registries, per-test schemas, or per-lane application roots to reproduce removed implementation detail. Third-party Docker/PostgreSQL mechanics are not Basis test contracts.
 

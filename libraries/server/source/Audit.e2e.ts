@@ -4,11 +4,11 @@ import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
 import { preparedE2E } from '../../testing/e2eEnvironment'
+import { runAsRequestActor } from './ActorContext'
 
-const { tickets, users, workspaces } = fixtureRows
+const { labels, tickets, users, workspaces } = fixtureRows
 
 const auditLifecycleLabel = '00000000-0000-4000-8000-000000006001'
-const auditHardLabel = '00000000-0000-4000-8000-000000006002'
 
 interface AuditRow {
   readonly createdAt: string,
@@ -110,6 +110,50 @@ e2e('maintains one root audit pair through an inherited polymorphic edit', async
   expect(after.lastUpdatedAt).not.toBe(before.lastUpdatedAt)
 }, { actor: users.alice })
 
+e2e('leaves unchanged bulk members and no-op upserts untouched', async ({ database }) => {
+  const beforeApi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
+  const beforeUi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui))
+
+  expect(await database.edit('Ticket', {
+    field: 'title',
+    operator: Operator.Comparison.In,
+    value: ['API', 'UI'],
+  }, { title: 'API' })).toMatchObject({ edited: 2 })
+
+  expect(await database.query<{ id: string, title: string }>('Ticket', {
+    fields: ['id', 'title'],
+    orderBy: 'rank',
+    where: {
+      field: 'id',
+      operator: Operator.Comparison.In,
+      value: [tickets.api, tickets.ui],
+    },
+  })).toEqual([
+    { id: tickets.api, title: 'API' },
+    { id: tickets.ui, title: 'API' },
+  ])
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api)))
+    .toEqual(beforeApi)
+
+  const afterBulkUi = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui))
+  expect(afterBulkUi).toEqual({
+    createdAt: beforeUi.createdAt,
+    createdBy: null,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.ada,
+  })
+
+  expect(await database.upsert('Ticket', { id: tickets.ui }, {
+    title: 'API',
+  })).toMatchObject({
+    created: 0,
+    edited: 1,
+    record: { id: tickets.ui, title: 'API' },
+  })
+  expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.ui)))
+    .toEqual(afterBulkUi)
+}, { actor: users.ada })
+
 e2e('maintains relationship edge audit without touching the surrounding entity', async ({ database }) => {
   const beforeWorkspace = await preparedE2E().database.asOwner(
     owner => entityAudit(owner, workspaces.atlas),
@@ -135,17 +179,18 @@ e2e('maintains relationship edge audit without touching the surrounding entity',
     lastUpdatedBy: users.alice,
   })
 
-  expect(await database.edit(
+  const identity = {
+    filters: [
+      { field: 'workspace', operator: Operator.Comparison.Equal, value: workspaces.atlas },
+      { field: 'user', operator: Operator.Comparison.Equal, value: users.eve },
+    ],
+    operator: Operator.Logical.And,
+  }
+  expect(await runAsRequestActor({ id: users.ada }, () => database.edit(
     'WorkspaceMembership',
-    {
-      filters: [
-        { field: 'workspace', operator: Operator.Comparison.Equal, value: workspaces.atlas },
-        { field: 'user', operator: Operator.Comparison.Equal, value: users.eve },
-      ],
-      operator: Operator.Logical.And,
-    },
+    identity,
     { role: 'Editor' },
-  )).toMatchObject({ edited: 1 })
+  ))).toMatchObject({ edited: 1 })
 
   const edited = await preparedE2E().database.asOwner(
     owner => membershipAudit(owner, workspaces.atlas, users.eve),
@@ -154,11 +199,19 @@ e2e('maintains relationship edge audit without touching the surrounding entity',
     createdAt: created?.createdAt,
     createdBy: users.alice,
     lastUpdatedAt: expect.any(String),
-    lastUpdatedBy: users.alice,
+    lastUpdatedBy: users.ada,
   })
-  expect(await preparedE2E().database.asOwner(
-    owner => entityAudit(owner, workspaces.atlas),
-  )).toEqual(beforeWorkspace)
+  expect(await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, workspaces.atlas),
+    role: await owner.sql<{ role: string }[]>`
+      SELECT "role"
+      FROM "WorkspaceMembership"
+      WHERE "workspace.id" = ${workspaces.atlas} AND "user.id" = ${users.eve}
+    `,
+  }))).toEqual({
+    audit: beforeWorkspace,
+    role: [{ role: 'Editor' }],
+  })
 }, { actor: users.alice })
 
 e2e('leaves audit metadata unchanged after denied and failed mutations', async ({ database }) => {
@@ -180,14 +233,16 @@ e2e('leaves audit metadata unchanged after denied and failed mutations', async (
 e2e('rolls audit metadata back with the discarded row change', async ({ database }) => {
   const before = await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api))
   const rollback = new Error('discarded audit')
-  await database.tx(async sql => {
+  await expect(database.tx(async sql => {
     await sql.edit('Ticket', { id: tickets.api }, { title: 'Discarded audit' })
     throw rollback
-  }).catch(error => {
-    if (error !== rollback) throw error
-  })
+  })).rejects.toBe(rollback)
   expect(await preparedE2E().database.asOwner(owner => entityAudit(owner, tickets.api)))
     .toEqual(before)
+  expect(await database.query('Ticket', {
+    fields: ['title'],
+    where: { id: tickets.api },
+  })).toEqual([{ title: 'API' }])
 }, { actor: users.alice })
 
 e2e('soft-deletes a User through the base target and revokes identity resolution', async ({ database }) => {
@@ -199,6 +254,50 @@ e2e('soft-deletes a User through the base target and revokes identity resolution
   const labelAudit = await preparedE2E().database.asOwner(
     owner => entityAudit(owner, auditLifecycleLabel),
   )
+  expect(labelAudit).toEqual({
+    createdAt: expect.any(String),
+    createdBy: users.disposable,
+    lastUpdatedAt: expect.any(String),
+    lastUpdatedBy: users.disposable,
+  })
+
+  expect(await preparedE2E().database.asOwner(owner => owner.sql<{ id: string | null }[]>`
+    SELECT basis.resolve_identity(${preparedE2E().graph.schema}, ${users.disposable}) AS "id"
+  `)).toEqual([{ id: users.disposable }])
+
+  await expect(database.delete('User', {
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value: users.disposable,
+  })).rejects.toThrow(/explicit owner-scoped transaction/u)
+  await expect(preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete(
+    'User',
+    { field: 'id', operator: Operator.Comparison.Equal, value: users.eve },
+  )))).rejects.toThrow(/Only the User or an administrator/u)
+  await expect(preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete(
+    'User',
+    { field: 'id', operator: Operator.Comparison.Equal, value: users.disposable },
+    { hard: true },
+  )))).rejects.toThrow(/Administrator required to hard-delete a User/u)
+  const deniedState = await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, users.disposable),
+    deleted: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.disposable}
+    `,
+    eve: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.eve}
+    `,
+    resolved: await owner.sql<{ id: string | null }[]>`
+      SELECT basis.resolve_identity(${preparedE2E().graph.schema}, ${users.disposable}) AS "id"
+    `,
+  }))
+  expect(deniedState.deleted).toEqual([{ deletedAt: null }])
+  expect(deniedState.eve).toEqual([{ deletedAt: null }])
+  expect(deniedState.resolved).toEqual([{ id: users.disposable }])
 
   expect(await preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete('User', {
     field: 'id',
@@ -224,6 +323,24 @@ e2e('soft-deletes a User through the base target and revokes identity resolution
   )
   expect(deletedAudit.createdBy).toBeNull()
   expect(deletedAudit.lastUpdatedBy).toBe(users.disposable)
+
+  expect(await preparedE2E().database.asOwner(async owner => await owner.tx(async tx => await tx.delete('User', {
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value: users.disposable,
+  })))).toEqual({ deleted: 1 })
+  const repeated = await preparedE2E().database.asOwner(async owner => ({
+    audit: await entityAudit(owner, users.disposable),
+    deleted: await owner.sql<{ deletedAt: string | null }[]>`
+      SELECT "deletedAt"::TEXT AS "deletedAt"
+      FROM "User"
+      WHERE "id" = ${users.disposable}
+    `,
+  }))
+  expect(repeated).toEqual({
+    audit: deletedAudit,
+    deleted: ownerState.deleted,
+  })
   expect(await preparedE2E().database.asOwner(
     owner => entityAudit(owner, auditLifecycleLabel),
   )).toEqual(labelAudit)
@@ -249,16 +366,11 @@ e2e('rejects deletion of the seeded Blocked user without an audit change', async
   expect(state.audit).toEqual(before)
 }, { actor: users.ada })
 
-e2e('hard-deletes a non-User entity without leaving an audit row', async ({ database }) => {
-  expect(await database.create('Label', {
-    code: 'audit-hard',
-    id: auditHardLabel,
-    name: 'Audit hard',
-  })).toMatchObject({ id: auditHardLabel })
-  expect(await database.delete('Label', { id: auditHardLabel })).toEqual({ deleted: 1 })
+e2e('hard-deletes a seeded unused non-User entity without an audit row', async ({ database }) => {
+  expect(await database.delete('Label', { id: labels.unused })).toEqual({ deleted: 1 })
   expect(await preparedE2E().database.asOwner(async owner => owner.sql<{ count: number }[]>`
     SELECT COUNT(*)::INT AS "count"
     FROM "Entity"
-    WHERE "id" = ${auditHardLabel}
+    WHERE "id" = ${labels.unused}
   `)).toEqual([{ count: 0 }])
 }, { actor: users.ada })

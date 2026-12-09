@@ -240,7 +240,7 @@ e2e('separates work item read, create, update, and delete thresholds', async ({ 
   })
 }, { actor: users.alice })
 
-e2e('requires the create grant in addition to workspace membership', async ({ database }) => {
+e2e('requires the create grant for unattached ownership', async ({ database }) => {
   await expect(database.create('Ticket', {
     id: claireTicket,
     name: 'Claire ticket',

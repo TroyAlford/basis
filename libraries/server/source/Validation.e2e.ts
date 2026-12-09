@@ -21,6 +21,69 @@ const duplicateSlugProject = '00000000-0000-4000-8000-000000005002'
 const scopedSlugProject = '00000000-0000-4000-8000-000000005003'
 const uniqueSlugProject = '00000000-0000-4000-8000-000000005004'
 
+const projectAttachmentFields = [
+  'id',
+  'attachmentEntries{$orderBy:position,$limit:null}',
+  'attachmentEntries.attachment',
+  'attachmentEntries.label',
+  'attachmentEntries.position',
+  'attachmentEntries.quantity',
+  'attachmentEntries.role',
+  'attachmentEntries.note',
+] as const
+
+interface AttachmentEntry {
+  readonly attachment: string,
+  readonly label: string,
+  readonly note: string | null,
+  readonly position: number,
+  readonly quantity: number,
+  readonly role: string,
+}
+
+const atlasRoadmapEdges: AttachmentEntry[] = [
+  {
+    attachment: attachments.diagram,
+    label: labels.backend,
+    note: "O'Brien",
+    position: 1,
+    quantity: 2,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.diagram,
+    label: labels.urgent,
+    note: '$1',
+    position: 2,
+    quantity: 5,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.interface,
+    label: labels.frontend,
+    note: '\'; DROP TABLE "Label"; --',
+    position: 3,
+    quantity: 1,
+    role: 'Locked',
+  },
+  {
+    attachment: attachments.manual,
+    label: labels.documentation,
+    note: null,
+    position: 4,
+    quantity: 6,
+    role: 'Editable',
+  },
+  {
+    attachment: attachments.privateDesign,
+    label: labels.archived,
+    note: 'ordinary text',
+    position: 5,
+    quantity: 3,
+    role: 'Editable',
+  },
+]
+
 e2e('validates required fields, lengths, bounds, and enums on create', async ({ database }) => {
   const base = {
     id: validationTicket,
@@ -119,10 +182,16 @@ e2e('validates closed work items and document revision invariants at final state
     where: { id: tickets.api },
   })).toEqual([{ active: true, status: 'Open' }])
 
-  expect(await database.edit('Ticket', { id: tickets.api }, {
-    active: false,
-    status: 'Closed',
-  })).toMatchObject({ edited: 1, record: { active: false, status: 'Closed' } })
+  await database.tx(async sql => {
+    expect(await sql.edit('Ticket', { id: tickets.api }, { status: 'Closed' }))
+      .toMatchObject({ edited: 1, record: { status: 'Closed' } })
+    expect(await sql.edit('Ticket', { id: tickets.api }, { active: false }))
+      .toMatchObject({ edited: 1, record: { active: false } })
+  })
+  expect(await database.query('Ticket', {
+    fields: ['active', 'status'],
+    where: { id: tickets.api },
+  })).toEqual([{ active: false, status: 'Closed' }])
 
   await expect(database.tx(async sql => {
     await sql.edit('Specification', { id: documents.architecture }, {
@@ -134,11 +203,18 @@ e2e('validates closed work items and document revision invariants at final state
     where: { id: documents.architecture },
   })).toEqual([{ approved: false, status: 'Open' }])
 
-  expect(await database.edit('Specification', { id: documents.architecture }, {
-    active: false,
-    approved: true,
-    status: 'Closed',
-  })).toMatchObject({ edited: 1, record: { active: false, approved: true, status: 'Closed' } })
+  await database.tx(async sql => {
+    expect(await sql.edit('Specification', { id: documents.architecture }, { status: 'Closed' }))
+      .toMatchObject({ edited: 1, record: { status: 'Closed' } })
+    expect(await sql.edit('Specification', { id: documents.architecture }, { active: false }))
+      .toMatchObject({ edited: 1, record: { active: false } })
+    expect(await sql.edit('Specification', { id: documents.architecture }, { approved: true }))
+      .toMatchObject({ edited: 1, record: { approved: true } })
+  })
+  expect(await database.query('Specification', {
+    fields: ['active', 'approved', 'status'],
+    where: { id: documents.architecture },
+  })).toEqual([{ active: false, approved: true, status: 'Closed' }])
 
   await expect(database.tx(async sql => {
     await sql.edit('Specification', { id: documents.architecture }, {
@@ -151,6 +227,21 @@ e2e('validates closed work items and document revision invariants at final state
   })).toEqual([{
     currentRevision: { entity: 'Revision', id: revisions.architecture2, name: 'Architecture rev 2', version: '2' },
   }])
+
+  const sentinel = new Error('rollback nested delete')
+  await expect(database.tx(async sql => {
+    await sql.edit('Ticket', { id: tickets.backlog }, { status: 'Closed' })
+    await sql.savepoint(async nested => {
+      expect(await nested.delete('Ticket', { id: tickets.backlog })).toEqual({ deleted: 1 })
+      throw sentinel
+    }).catch(error => {
+      if (error !== sentinel) throw error
+    })
+  })).rejects.toThrow(/closedWorkItemInactive/u)
+  expect(await database.query('Ticket', {
+    fields: ['active', 'status', 'title'],
+    where: { id: tickets.backlog },
+  })).toEqual([{ active: true, status: 'Open', title: 'Backlog' }])
 
   expect(await database.edit('Specification', { id: documents.architecture }, {
     currentRevision: revisions.architecture1,
@@ -245,16 +336,17 @@ e2e('validates upserts and relationship mutations while preserving persisted sta
     quantity: 1,
     role: 'Editable',
   })).rejects.toMatchObject({ code: 'constraint' })
-  expect(await database.query('Project', {
-    fields: ['id', 'attachmentEntries{$limit:null}', 'attachmentEntries.attachment'],
+  expect(await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+    id: string,
+  }>('Project', {
+    fields: projectAttachmentFields,
     where: { id: projects.atlasRoadmap },
   })).toEqual([{
     attachmentEntries: {
       $matched: 5,
       $total: 5,
-      items: expect.arrayContaining([
-        expect.objectContaining({ attachment: attachments.diagram }),
-      ]),
+      items: atlasRoadmapEdges,
     },
     id: projects.atlasRoadmap,
   }])
@@ -274,4 +366,28 @@ e2e('validates upserts and relationship mutations while preserving persisted sta
     quantity: 1,
     role: 'Editable',
   })
+  expect(await database.query<{
+    attachmentEntries: { $matched: number, $total: number, items: AttachmentEntry[] },
+    id: string,
+  }>('Project', {
+    fields: projectAttachmentFields,
+    where: { id: projects.atlasRoadmap },
+  })).toEqual([{
+    attachmentEntries: {
+      $matched: 6,
+      $total: 6,
+      items: [
+        ...atlasRoadmapEdges,
+        {
+          attachment: attachments.unattachedFile,
+          label: labels.unused,
+          note: null,
+          position: 6,
+          quantity: 1,
+          role: 'Editable',
+        },
+      ],
+    },
+    id: projects.atlasRoadmap,
+  }])
 }, { actor: users.alice })

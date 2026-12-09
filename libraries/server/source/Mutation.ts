@@ -118,7 +118,8 @@ function recordTransition(
   sql: object,
   transitions: readonly IdentityTransition[],
 ): void {
-  for (const { after, before } of transitions) {
+  for (const { after, before, changed } of transitions) {
+    if (!changed) continue
     if (identityKey(before) !== identityKey(after)) recordSubject(sql, before, 'deleted')
     recordSubject(sql, after)
   }
