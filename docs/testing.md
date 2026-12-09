@@ -121,9 +121,15 @@ const rows = await database.sql.unsafe(compiled.sql, compiled.values)
 
 ## Database-only internal proofs
 
-Application journeys use `e2e()` and destructure `database` from the shared registered context. The generic E2E preload applies the application's reviewed migration chain and starts its application. Basis's own fixture root adds `testing/e2e/seed.ts` after that generic preload to insert the deterministic reference dataset once. Neither the reference Graph, migrations, nor seed is part of the generic consumer preload.
+Application journeys use `e2e()` and destructure `database` from the shared registered context. The generic E2E preload applies the application's reviewed migration chain and starts its application. Basis's own fixture root provides `testing/e2e/release.ts`, which generates the disposable application's reviewed artifacts at runtime through `DDL.introspect`/`plan`/`review`, and `testing/e2e/seed.ts`, which inserts the deterministic reference dataset once. Neither the reference Graph, release definition, generated artifacts, nor seed is part of the generic consumer preload.
 
-The Basis E2E fixture has exactly one application Graph (`testing/e2e/graph.ts`), one reviewed migration chain (`testing/e2e/migrations`), and one seed (`testing/e2e/seed.ts`). There is no cached per-definition schema, on-demand query-plan dataset, alternate fixture, or per-test schema installation. A feature test must not construct a Graph, install a schema, seed prerequisites, assign roles, or start another server or database.
+The Basis E2E fixture has exactly one application Graph (`testing/e2e/graph.ts`), one authored release definition (`testing/e2e/release.ts`), and one seed (`testing/e2e/seed.ts`). Generated `0001`/`0002` artifacts and their manifest are serialized into the run-scoped temporary directory, then loaded and applied through the normal application-model/readiness path. They are not committed. There is no cached per-definition schema, on-demand query-plan dataset, alternate fixture, or per-test schema installation. A feature test must not construct a Graph, install a schema, seed prerequisites, assign roles, or start another server or database.
+
+### Generated fixture artifacts
+
+Commit the authored intent: the canonical Graph, the minimal release-version difference and explicit data-migration SQL, deterministic seed source, and authored golden SQL expectations. Do not commit generated migration JSON, manifests, or expected physical-schema snapshots for a disposable test application. Those are derived at runtime, serialized into the run-scoped temporary directory, and consumed through the normal release loading and readiness path.
+
+Production application migration history is different: its independent historical identity is part of the contract, so it remains committed. A deliberately small historical compatibility artifact may also be committed when a specific compatibility test requires it.
 
 ## Database isolation
 

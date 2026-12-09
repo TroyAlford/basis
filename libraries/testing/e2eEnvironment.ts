@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { loadApplicationModel } from '../server/source/ApplicationModel'
+import { loadApplicationGraph, loadApplicationModel } from '../server/source/ApplicationModel'
 import type { Database } from '../server/source/Database'
 import { createDatabase, PostgresDatabase } from '../server/source/Database'
 import type { Graph } from '../server/source/Graph'
@@ -64,22 +64,29 @@ async function prepare(): Promise<E2EEnvironment> {
   assertNotDisposed()
 
   const root = process.cwd()
-  const model = await loadApplicationModel(root)
+  const graph = await loadApplicationGraph(root)
   assertNotDisposed()
 
   const service = new ManagedPostgresService({ installation })
   current.service = service
   const database = createDatabase({
     authorization: true,
-    entities: model.graph.definitions,
-    schema: model.graph.schema,
+    entities: graph.definitions,
+    schema: graph.schema,
     service,
   })
   current.database = database
   await database.connect()
-  const ownerDatabase = new PostgresDatabase(await service.ownerUrl(), model.graph.definitions)
+  const ownerDatabase = new PostgresDatabase(await service.ownerUrl(), graph.definitions)
   current.ownerDatabase = ownerDatabase
   await ownerDatabase.connect()
+  assertNotDisposed()
+
+  const model = await loadApplicationModel(root, {
+    generatedMigrations: tempDirectory('e2e-migrations'),
+    graph,
+    owner: ownerDatabase,
+  })
   assertNotDisposed()
 
   await database.asOwner(async owner => {
@@ -117,7 +124,7 @@ async function prepare(): Promise<E2EEnvironment> {
   environment = {
     artifact: model.artifact,
     database,
-    graph: model.graph,
+    graph,
     ownerDatabase,
     server,
     service,
