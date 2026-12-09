@@ -1188,7 +1188,16 @@ async function applyTarget(
   if (matches.length === 0) return { changed: [], transitions: [] }
   const changed = new Map<string, RecordIdentity>()
   const audited = new Set<string>()
-  let transitions: readonly IdentityTransition[] = []
+  const logical = new Map<string, IdentityTransition>()
+  if (target.kind === 'entity') {
+    for (const match of matches) {
+      logical.set(identityKey(match), {
+        after: match,
+        before: match,
+        changed: false,
+      })
+    }
+  }
   const apply = async (
     table: string,
     writtenTarget: string,
@@ -1204,23 +1213,36 @@ async function applyTarget(
       target: writtenTarget,
     }, identities, columns)
     for (const transition of written) {
-      if (!transition.changed) continue
       const key = identityKey(transition.after)
-      changed.set(key, transition.after)
-      if (rootAudit) audited.add(key)
+      if (transition.changed) {
+        changed.set(key, transition.after)
+        if (rootAudit) audited.add(key)
+      }
+      if (target.kind === 'entity') {
+        const current = logical.get(key)
+        if (current !== undefined) {
+          logical.set(key, {
+            after: transition.after,
+            before: current.before,
+            changed: current.changed || transition.changed,
+          })
+        }
+      }
     }
     return written
   }
   if (target.kind === 'relationship') {
     const columns = fieldWrites(target.definition, changes)
     if (columns.length > 0) columns.push(...auditWrites())
-    transitions = await apply(
-      target.relationship.name,
-      target.relationship.name,
-      matches,
-      columns,
-    )
-    return { changed: [...changed.values()], transitions }
+    return {
+      changed: [...changed.values()],
+      transitions: await apply(
+        target.relationship.name,
+        target.relationship.name,
+        matches,
+        columns,
+      ),
+    }
   }
   const byOwner = new Map<string, Map<string, unknown>>()
   for (const [name, value] of changes) {
@@ -1233,11 +1255,11 @@ async function applyTarget(
     const columns = fieldWrites(target.definition, ownerChanges)
     if (owner === 'Entity' && columns.length > 0) columns.push(...auditWrites())
     for (const [leaf, identities] of groupByIdentity(matches)) {
-      transitions = await apply(owner, leaf, identities, columns, owner === 'Entity')
+      await apply(owner, leaf, identities, columns, owner === 'Entity')
     }
   }
   if (intrinsic.length > 0) {
-    transitions = await apply(
+    await apply(
       target.table ?? target.name,
       target.name,
       matches,
@@ -1259,7 +1281,14 @@ async function applyTarget(
       )
     }
   }
-  return { changed: [...changed.values()], transitions }
+  const logicalTransitions = matches.map(match => {
+    const transition = logical.get(identityKey(match))
+    if (transition === undefined) {
+      throw new MutationError('infrastructure', 'Edit transition was not materialized')
+    }
+    return transition
+  })
+  return { changed: [...changed.values()], transitions: logicalTransitions }
 }
 
 /**

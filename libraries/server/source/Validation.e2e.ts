@@ -1,3 +1,4 @@
+import { Operator } from 'basis/server'
 import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
@@ -203,6 +204,25 @@ e2e('validates closed work items and document revision invariants at final state
     where: { id: documents.architecture },
   })).toEqual([{ approved: false, status: 'Open' }])
 
+  await expect(database.tx(async sql => {
+    await sql.edit('Specification', { id: documents.architecture }, {
+      active: false,
+      approved: false,
+      status: 'Closed',
+    })
+  })).rejects.toThrow(/closedDocumentApproved/u)
+  await expect(database.tx(async sql => {
+    await sql.upsert('Specification', { id: documents.architecture }, {
+      active: false,
+      approved: false,
+      status: 'Closed',
+    })
+  })).rejects.toThrow(/closedDocumentApproved/u)
+  expect(await database.query('Specification', {
+    fields: ['active', 'approved', 'status'],
+    where: { id: documents.architecture },
+  })).toEqual([{ active: true, approved: false, status: 'Open' }])
+
   await database.tx(async sql => {
     expect(await sql.edit('Specification', { id: documents.architecture }, { status: 'Closed' }))
       .toMatchObject({ edited: 1, record: { status: 'Closed' } })
@@ -253,6 +273,44 @@ e2e('validates closed work items and document revision invariants at final state
     currentRevision: { entity: 'Revision', id: revisions.architecture1, name: 'Architecture rev 1', version: '1' },
   }])
 }, { actor: users.alice })
+
+e2e('composes mixed concrete-leaf edits and rejects partial invalid survivors', async ({ database }) => {
+  expect(await database.edit('WorkItem', {
+    field: 'id',
+    operator: Operator.Comparison.In,
+    value: [tickets.api, documents.architecture],
+  }, { description: 'Mixed leaf edit' })).toMatchObject({ edited: 2 })
+  expect(await database.query('Ticket', {
+    fields: ['description', 'status', 'active'],
+    where: { id: tickets.api },
+  })).toEqual([{ active: true, description: 'Mixed leaf edit', status: 'Open' }])
+  expect(await database.query('Specification', {
+    fields: ['description', 'status', 'active'],
+    where: { id: documents.architecture },
+  })).toEqual([{ active: true, description: 'Mixed leaf edit', status: 'Open' }])
+
+  await expect(database.tx(async sql => {
+    await sql.edit('WorkItem', {
+      field: 'id',
+      operator: Operator.Comparison.In,
+      value: [tickets.api, documents.architecture],
+    }, { active: false, status: 'Closed' })
+  })).rejects.toThrow(/closedDocumentApproved/u)
+
+  expect(await database.query('Ticket', {
+    fields: ['description', 'status', 'active'],
+    where: { id: tickets.api },
+  })).toEqual([{ active: true, description: 'Mixed leaf edit', status: 'Open' }])
+  expect(await database.query('Specification', {
+    fields: ['description', 'status', 'active', 'approved'],
+    where: { id: documents.architecture },
+  })).toEqual([{
+    active: true,
+    approved: false,
+    description: 'Mixed leaf edit',
+    status: 'Open',
+  }])
+}, { actor: users.ada })
 
 e2e('validates review targets and owned annotations', async ({ database }) => {
   await expect(database.tx(async sql => {
