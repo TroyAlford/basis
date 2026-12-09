@@ -645,6 +645,26 @@ export const fixtureGraph = new Graph({
       },
       {
         fields: [
+          {
+            field: 'printings',
+            target: 'FilterPrinting',
+            type: 'Collection',
+            via: 'FilterDeckPrinting[deck = @].printing',
+          },
+        ],
+        name: 'FilterDeck',
+        security: publicActions,
+      },
+      {
+        fields: [
+          { field: 'title', type: 'String' },
+          { field: 'enabled', type: 'Boolean' },
+        ],
+        name: 'FilterPrinting',
+        security: publicActions,
+      },
+      {
+        fields: [
           { field: 'id', format: 'UUID' },
           { field: 'code', type: 'String', unique: true },
         ],
@@ -762,6 +782,15 @@ export const fixtureGraph = new Graph({
         ],
         fields: [],
         name: 'TraversalFollow',
+        security: publicActions,
+      },
+      {
+        between: [
+          { field: 'deck', target: 'FilterDeck' },
+          { field: 'printing', target: 'FilterPrinting' },
+        ],
+        fields: [{ field: 'quantity', type: 'Number' }],
+        name: 'FilterDeckPrinting',
         security: publicActions,
       },
       {
