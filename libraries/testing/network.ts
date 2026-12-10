@@ -119,9 +119,9 @@ export function assetVersionRedirect(
 
   const otherParameters = (query: URLSearchParams): string => [...query.entries()]
     .filter(([key]) => key !== 'v')
-    .map(([key, value]) => `${key}\u0000${value}`)
+    .map(([key, value]) => new URLSearchParams([[key, value]]).toString())
     .sort()
-    .join('\u0001')
+    .join('&')
   if (otherParameters(target.searchParams) !== otherParameters(current.searchParams)) return null
   return target
 }

@@ -101,6 +101,25 @@ describe('asset version redirects', () => {
     )).toBeNull()
   })
 
+  test('does not admit ambiguous encoded query parameter boundaries', () => {
+    expect(assetVersionRedirect(
+      307,
+      '/assets/vendor/vendor.js?v=new&a%00b=c',
+      `${request}?v=old&a=b%00c`,
+      origin,
+    )).toBeNull()
+  })
+
+  test('accepts unchanged percent-encoded query values across a version update', () => {
+    const encoded = '/assets/vendor/vendor.js?v=new&message=a%20b%26c'
+    expect(assetVersionRedirect(
+      307,
+      encoded,
+      `${request}?v=old&message=a%20b%26c`,
+      origin,
+    )?.href).toBe(`${origin}${encoded}`)
+  })
+
   test('does not follow credential or fragment changes', () => {
     expect(assetVersionRedirect(
       307,
