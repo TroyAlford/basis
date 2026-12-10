@@ -43,6 +43,8 @@ The timeout rules share one lane table: the unit lane uses a `5_000`ms ceiling, 
 
 The infrastructure rules resolve imports and simple aliases. Named imports, aliased named imports, namespace imports, destructuring (including `require` and `await import`), and statically known member expressions are all covered. A local helper named `spawn` is not flagged; a `spawn` imported from `node:child_process` is. The timeout rules apply the same resolution to `test`, `it`, `e2e`, and `waitFor` imported from `basis/testing`, so an alias or namespace import cannot hide an override.
 
+Timeout options are inspected in source order. A later property or object-literal spread overrides an earlier timeout, and a statically known computed `['timeout']` key is treated as a timeout. An opaque spread or dynamic computed key cannot establish timeout absence, so it is rejected as a hidden override rather than trusted.
+
 A bounded runner is not a server fixture. `runAsync` from `basis/utilities` is allowed by `no-direct-process-spawn`, but using it to launch an application server still triggers `no-custom-test-server`. A manual launcher written with `Bun.spawn` triggers both rules, and the server-fixture diagnostic names `e2e()`. Constructing a Basis `Server` in an application test lane triggers the same rule, and constructing a managed database names `e2e()` instead.
 
 ## Scope

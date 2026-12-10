@@ -137,6 +137,10 @@ describe('noLongTestTimeout', () => {
     expectsNoReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, { retry: 2 })')
   })
 
+  test('allows explicit undefined test options', () => {
+    expectsNoReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, undefined)')
+  })
+
   test('allows an unrelated timeout option', () => {
     expectsNoReport('await page.waitForFunction(() => true, undefined, { timeout: 30_000 })')
   })
@@ -204,5 +208,55 @@ describe('noLongTestTimeout', () => {
       'import { test } from \'basis/testing\'\ntest(\'slow\', () => {}, { timeout: 30_000 })',
       'exceeds the 5000ms limit',
     )
+  })
+
+  test('reports a timeout hidden in an object spread', () => {
+    expectsReport([
+      'import { test } from \'basis/testing\'',
+      'test(\'slow\', () => {}, { ...{ timeout: 150_000 } })',
+    ].join('\n'), 'exceeds the 5000ms limit')
+  })
+
+  test('reports a statically computed timeout key', () => {
+    expectsReport([
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'slow\', () => {}, { [\'timeout\']: 30_001 })',
+    ].join('\n'), 'exceeds the 30000ms limit', 'fixture.e2e.ts')
+  })
+
+  test('reports a later spread override', () => {
+    expectsReport([
+      'import { test } from \'basis/testing\'',
+      'test(\'slow\', () => {}, { timeout: 1_000, ...{ timeout: 150_000 } })',
+    ].join('\n'), 'exceeds the 5000ms limit')
+  })
+
+  test('reports an opaque spread as a hidden timeout', () => {
+    expectsReport([
+      'import { test } from \'basis/testing\'',
+      'const options = { timeout: 150_000 }',
+      'test(\'slow\', () => {}, { ...options })',
+    ].join('\n'), 'numeric literals')
+  })
+
+  test('allows a later explicit timeout to override an earlier spread', () => {
+    expectsNoReport([
+      'import { test } from \'basis/testing\'',
+      'test(\'slow\', () => {}, { ...{ timeout: 150_000 }, timeout: 1_000 })',
+    ].join('\n'))
+  })
+
+  test('allows ordinary options carried through an object spread', () => {
+    expectsNoReport([
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'slow\', () => {}, { ...{ actor: \'ada\' } })',
+    ].join('\n'), 'fixture.e2e.ts')
+  })
+
+  test('uses the canonical lane classifier for unsupported suffixes', () => {
+    expectsReport([
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'slow\', () => {}, { timeout: 30_000 })',
+    ].join('\n'), 'exceeds the 5000ms limit', 'fixture.e2e.mts')
   })
 })

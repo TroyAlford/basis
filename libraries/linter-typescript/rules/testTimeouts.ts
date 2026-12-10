@@ -11,11 +11,13 @@
 
 import type { Rule } from 'eslint'
 import type * as ESTree from 'estree'
+// The timeout rules must reuse the canonical test-lane classifier.
+// eslint-disable-next-line @basis/no-direct-testing-internals
+import type { TestLane } from '../../testing/caller'
+// eslint-disable-next-line @basis/no-direct-testing-internals
+import { testLane } from '../../testing/caller'
 import type { ResolvedReference } from './imports'
-import { exportPath, fromGlobal, fromSource, resolveReference, unwrapExpression } from './imports'
-
-/** The test lane a source file belongs to. */
-export type TestLane = 'e2e' | 'screenshots' | 'unit'
+import { exportPath, fromGlobal, fromSource, literalString, resolveReference, unwrapExpression } from './imports'
 
 /**
  * The largest test timeout a call site may declare, per lane, in milliseconds.
@@ -33,9 +35,6 @@ export const TEST_TIMEOUT_BUDGETS: Readonly<Record<TestLane, number>> = {
 
 /** The unit-lane test timeout budget, kept as the canonical default export. */
 export const TIMEOUT_LIMIT = TEST_TIMEOUT_BUDGETS.unit
-
-/** The test-file suffix that identifies each lane. */
-const TEST_FILE = /\.(test|screenshot|e2e)\.[cm]?[jt]sx?$/i
 
 /** The test APIs that accept a timeout argument. */
 export type TimeoutApi = 'expect' | 'hook' | 'setDefaultTimeout' | 'test' | 'waitFor'
@@ -74,23 +73,13 @@ const TEST_GLOBALS: readonly string[] = [
 ]
 
 /**
- * Resolve the lane owned by a test file.
- * @param filename - The file ESLint is reporting against.
- * @returns The lane; unknown or non-test paths use the fast unit budget.
- */
-export const testLaneFor = (filename: string): TestLane => {
-  const suffix = TEST_FILE.exec(filename)?.[1]?.toLowerCase()
-  if (suffix === 'screenshot') return 'screenshots'
-  if (suffix === 'e2e') return 'e2e'
-  return 'unit'
-}
-
-/**
  * Read the centrally owned timeout budget for one file's lane.
  * @param filename - The file ESLint is reporting against.
  * @returns The lane budget in milliseconds.
  */
-export const timeoutBudget = (filename: string): number => TEST_TIMEOUT_BUDGETS[testLaneFor(filename)]
+export const timeoutBudget = (filename: string): number => (
+  TEST_TIMEOUT_BUDGETS[testLane(filename) ?? 'unit']
+)
 
 // The root path for a module import or a test global.
 const referencePath = (reference: ResolvedReference): string[] => (
@@ -180,13 +169,65 @@ const propertyName = (key: ESTree.Property['key']): string | null => {
   return null
 }
 
-// Find the `timeout` entry in a test options object.
-const timeoutProperty = (object: ESTree.ObjectExpression): ESTree.Property | null => {
+// Read a property name, including a computed string literal key.
+const staticPropertyName = (property: ESTree.Property): string | null => (
+  property.computed ? literalString(property.key) : propertyName(property.key)
+)
+
+/** The last timeout an options object can apply, or a hidden override. */
+interface ObjectTimeout {
+  /** The property, spread, or value that carries the timeout. */
+  node: ESTree.Node,
+  /** The numeric value, or `null` when it cannot be established statically. */
+  value: number | null,
+}
+
+/*
+ * Resolve the last effective timeout in an options object.
+ *
+ * Properties are applied in source order, so a later spread or property can
+ * override an earlier timeout. Object-literal spreads are inspected in place;
+ * an opaque spread or computed key is reported as hidden because timeout
+ * absence cannot be established without general dataflow inference.
+ */
+const objectTimeout = (
+  object: ESTree.ObjectExpression,
+  seen: Set<ESTree.ObjectExpression>,
+): ObjectTimeout | null => {
+  if (seen.has(object)) return null
+  seen.add(object)
+
+  let current: ObjectTimeout | null = null
   for (const property of object.properties) {
-    if (property.type !== 'Property' || property.computed) continue
-    if (propertyName(property.key) === 'timeout') return property
+    if (property.type === 'SpreadElement') {
+      const spread = unwrapExpression(property.argument) as ESTree.Node | null
+      if (spread?.type === 'ObjectExpression') {
+        const nested = objectTimeout(spread, seen)
+        if (nested !== null) current = nested
+        continue
+      }
+      current = { node: property, value: null }
+      continue
+    }
+    if (property.type !== 'Property') continue
+    const name = staticPropertyName(property)
+    if (name === 'timeout') {
+      current = {
+        node: property.value as ESTree.Node,
+        value: numericValue(property.value as ESTree.Node),
+      }
+      continue
+    }
+    if (property.computed && name === null) {
+      const key = unwrapExpression(property.key) as ESTree.Node | null
+      // A non-string literal key cannot evaluate to the "timeout" property.
+      if (key?.type === 'Literal') continue
+      current = { node: property, value: null }
+    }
   }
-  return null
+
+  seen.delete(object)
+  return current
 }
 
 // Record a timeout argument, treating a dynamic expression as a hidden value.
@@ -198,55 +239,28 @@ const timeout = (node: ESTree.Node | undefined, api: TimeoutApi): TestTimeout | 
 const optionTimeout = (node: ESTree.Node | undefined, api: TimeoutApi): TestTimeout | null => {
   if (node === undefined) return null
   const expression = unwrapExpression(node) as ESTree.Node | null
+  if (expression?.type === 'Identifier' && expression.name === 'undefined') return null
   if (expression?.type === 'ObjectExpression') {
-    const property = timeoutProperty(expression)
-    return property === null ? null : timeout(property.value as ESTree.Node, api)
+    const entry = objectTimeout(expression, new Set())
+    return entry === null ? null : { api, node: entry.node, value: entry.value }
   }
   return timeout(node, api)
-}
-
-// Resolve an options object through a local constant initializer.
-const objectConstant = (
-  context: Rule.RuleContext,
-  node: ESTree.Node,
-  seen: Set<unknown>,
-): ESTree.ObjectExpression | null => {
-  const expression = unwrapExpression(node) as ESTree.Node | null
-  if (expression === null) return null
-  if (expression.type === 'ObjectExpression') return expression
-  if (expression.type !== 'Identifier') return null
-  if (expression.name === 'undefined') return null
-  const variable = context.sourceCode.getScope(expression).set.get(expression.name)
-  if (variable === undefined || seen.has(variable)) return null
-  seen.add(variable)
-  for (const definition of variable.defs) {
-    if (definition.type !== 'Variable') continue
-    const initializer = (definition.node as ESTree.VariableDeclarator).init
-    if (initializer === null || initializer === undefined) continue
-    const object = objectConstant(context, initializer, seen)
-    if (object !== null) return object
-  }
-  return null
 }
 
 /*
  * `waitFor` owns its condition-wait budget. Any explicit timeout option is a
  * consumer override, even when the value is shorter than Basis's budget. An
- * unresolvable options object is still an override candidate because it can
- * carry a hidden timeout.
+ * opaque options object is still an override candidate because it can carry a
+ * hidden timeout.
  */
-const waitForTimeout = (
-  context: Rule.RuleContext,
-  node: ESTree.Node | undefined,
-): TestTimeout | null => {
+const waitForTimeout = (node: ESTree.Node | undefined): TestTimeout | null => {
   if (node === undefined) return null
   const expression = unwrapExpression(node) as ESTree.Node | null
   if (expression === null) return null
   if (expression.type === 'Identifier' && expression.name === 'undefined') return null
-  const object = objectConstant(context, expression, new Set())
-  if (object !== null) {
-    const property = timeoutProperty(object)
-    return property === null ? null : { api: 'waitFor', node: property.value as ESTree.Node, value: null }
+  if (expression.type === 'ObjectExpression') {
+    const entry = objectTimeout(expression, new Set())
+    return entry === null ? null : { api: 'waitFor', node: entry.node, value: entry.value }
   }
   return { api: 'waitFor', node: expression, value: null }
 }
@@ -297,7 +311,7 @@ export const testTimeouts = (
       .filter((entry): entry is TestTimeout => entry !== null)
   }
   if (api === 'waitFor') {
-    const entry = waitForTimeout(context, node.arguments[1])
+    const entry = waitForTimeout(node.arguments[1])
     return entry === null ? [] : [entry]
   }
   if (api !== 'test') return []

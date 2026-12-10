@@ -8,9 +8,9 @@ interface Options {
 /**
  * Basis's condition-wait budget, in milliseconds.
  *
- * Consumers do not own this budget. `waitFor` never waits longer than this
- * value, even if a runtime caller supplies a larger option; compliance reports
- * every explicit override so the budget stays visible in source.
+ * Consumers do not own this budget. `waitFor` always uses this value and
+ * ignores any legacy timeout option; compliance reports every explicit
+ * override so the budget stays visible in source.
  */
 export const WAIT_FOR_TIMEOUT = 2_000
 
@@ -64,15 +64,6 @@ const callSite = (): CallSite => {
 export const waitFor = <T>(callback: Callback<T>, options: Options = {}): Promise<T> => (
   new Promise<T>((resolve, reject) => {
     const { interval = WAIT_FOR_INTERVAL, maxAttempts } = options
-    /*
-     * The option is intentionally absent from the public type. A JavaScript
-     * caller can still supply one, so the runtime clamps it rather than ever
-     * waiting longer than the Basis budget.
-     */
-    const requestedTimeout = (options as { timeout?: number }).timeout
-    const timeout = requestedTimeout === undefined
-      ? WAIT_FOR_TIMEOUT
-      : Math.min(requestedTimeout, WAIT_FOR_TIMEOUT)
     const declaring = callSite()
 
     let attempts = 0
@@ -106,13 +97,13 @@ export const waitFor = <T>(callback: Callback<T>, options: Options = {}): Promis
       complete()
     }
 
-    const rejectWith = (error: Error): void => {
+    const rejectWith = (error: unknown): void => {
       settle(() => reject(error))
     }
 
     expiry = setTimeout(() => {
       rejectWith(failure('waitFor: timeout reached'))
-    }, Math.max(0, timeout))
+    }, WAIT_FOR_TIMEOUT)
 
     const attempt = async (): Promise<void> => {
       if (settled) return
@@ -127,7 +118,7 @@ export const waitFor = <T>(callback: Callback<T>, options: Options = {}): Promis
       try {
         result = await callback()
       } catch (error) {
-        rejectWith(error instanceof Error ? error : new Error(String(error)))
+        rejectWith(error)
         return
       }
 

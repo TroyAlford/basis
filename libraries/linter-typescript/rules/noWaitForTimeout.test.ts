@@ -65,6 +65,41 @@ describe('noWaitForTimeout', () => {
     ].join('\n'))
   })
 
+  test('reports a timeout hidden in an object spread', () => {
+    expectsReport([
+      'import { waitFor as eventually } from \'basis/testing\'',
+      'await eventually(() => value, { ...{ timeout: 10_000 } })',
+    ].join('\n'))
+  })
+
+  test('reports a statically computed timeout key', () => {
+    expectsReport([
+      'import * as testing from \'basis/testing\'',
+      'await testing.waitFor(() => value, { [\'timeout\']: 1_000 })',
+    ].join('\n'))
+  })
+
+  test('reports a later spread override', () => {
+    expectsReport([
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { timeout: 50, ...{ timeout: 10_000 } })',
+    ].join('\n'))
+  })
+
+  test('reports an opaque spread as a hidden override', () => {
+    expectsReport([
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { ...options })',
+    ].join('\n'))
+  })
+
+  test('reports a dynamic computed key that could be timeout', () => {
+    expectsReport([
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { [key]: 1 })',
+    ].join('\n'))
+  })
+
   test('allows waitFor without options', () => {
     expectsNoReport('import { waitFor } from \'basis/testing\'\nawait waitFor(() => value)')
   })
@@ -73,6 +108,20 @@ describe('noWaitForTimeout', () => {
     expectsNoReport([
       'import { waitFor } from \'basis/testing\'',
       'await waitFor(() => value, { interval: 10, maxAttempts: 3 })',
+    ].join('\n'))
+  })
+
+  test('allows ordinary options carried through an object spread', () => {
+    expectsNoReport([
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { ...{ interval: 10, maxAttempts: 3 } })',
+    ].join('\n'))
+  })
+
+  test('allows a computed non-string key that cannot be timeout', () => {
+    expectsNoReport([
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { [0]: 1 })',
     ].join('\n'))
   })
 

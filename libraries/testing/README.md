@@ -62,7 +62,7 @@ import { render } from 'basis/testing'
 const { find, instance, node } = await render(<Button>Save</Button>)
 ```
 
-`render`, `Simulate`, and `waitFor` are available from `basis/testing`. `waitFor` owns its condition-wait budget: pass only the callback, an optional `interval`, and an optional `maxAttempts`. A timeout or attempt exhaustion stops polling and names the consumer call site that declared the condition; do not pass a `timeout` override.
+`render`, `Simulate`, and `waitFor` are available from `basis/testing`. `waitFor` owns its condition-wait budget: pass only the callback, an optional `interval`, and an optional `maxAttempts`. A timeout or attempt exhaustion stops polling and names the consumer call site that declared the condition; do not pass a `timeout` override, which is ignored.
 
 ## Formatted indented text
 

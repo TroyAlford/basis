@@ -16,6 +16,31 @@ const flush = async (milliseconds: number): Promise<void> => {
   for (let tick = 0; tick < 6; tick += 1) await Promise.resolve()
 }
 
+/** A promise the test settles explicitly. */
+interface Deferred<T> {
+  promise: Promise<T>,
+  reject: (reason: unknown) => void,
+  resolve: (value: T) => void,
+}
+
+/**
+ * Create a promise whose settlement the test controls.
+ * @returns The promise and its settlement functions.
+ */
+const deferred = <T>(): Deferred<T> => {
+  let resolve: ((value: T) => void) | null = null
+  let reject: ((reason: unknown) => void) | null = null
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return {
+    promise,
+    reject: reason => { reject?.(reason) },
+    resolve: value => { resolve?.(value) },
+  }
+}
+
 describe('waitFor lifecycle', () => {
   beforeEach(() => {
     jest.useFakeTimers()
@@ -95,21 +120,50 @@ describe('waitFor lifecycle', () => {
     expect(calls).toBe(2)
   })
 
-  test('does not invoke the callback after the timeout wins a pending attempt', async () => {
+  test('times out while a callback is pending and ignores its later resolution', async () => {
+    const pending = deferred<boolean>()
     let calls = 0
-    const promise = waitFor(async () => {
+    const promise = waitFor(() => {
       calls += 1
-      await Promise.resolve()
-      return false
+      return pending.promise
     }, { interval: 1_000 })
 
-    await flush(1_000)
-    await flush(1_000)
+    expect(calls).toBe(1)
+    await flush(WAIT_FOR_TIMEOUT)
     await expect(promise).rejects.toThrow('waitFor: timeout reached')
 
     const callsAtTimeout = calls
+    pending.resolve(true)
     await flush(10_000)
     expect(calls).toBe(callsAtTimeout)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  test('times out while a callback is pending and absorbs its later rejection', async () => {
+    const pending = deferred<boolean>()
+    let calls = 0
+    const promise = waitFor(() => {
+      calls += 1
+      return pending.promise
+    }, { interval: 1_000 })
+
+    await flush(WAIT_FOR_TIMEOUT)
+    await expect(promise).rejects.toThrow('waitFor: timeout reached')
+
+    pending.reject(new Error('late condition failure'))
+    await flush(10_000)
+    expect(calls).toBe(1)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  test('preserves a non-Error callback rejection reason', async () => {
+    const failure = { reason: 'condition failed' }
+    const promise = waitFor(() => {
+      throw failure
+    }, { interval: 1_000 })
+
+    const caught = await promise.catch((reason: unknown) => reason)
+    expect(caught).toBe(failure)
     expect(jest.getTimerCount()).toBe(0)
   })
 
@@ -125,7 +179,29 @@ describe('waitFor lifecycle', () => {
     expect((error as Error).stack).toContain('waitFor.test.ts')
   })
 
-  test('never waits longer than the Basis budget', async () => {
+  test('ignores a shorter legacy timeout option', async () => {
+    let calls = 0
+    let state = 'pending'
+    const promise = waitFor(() => {
+      calls += 1
+      return false
+    }, { interval: 1_000, timeout: 1 } as never)
+    void promise.then(
+      () => { state = 'resolved' },
+      () => { state = 'rejected' },
+    )
+
+    await flush(1_000)
+    expect(calls).toBe(2)
+    expect(state).toBe('pending')
+    expect(jest.getTimerCount()).toBeGreaterThan(0)
+
+    await flush(1_000)
+    await expect(promise).rejects.toThrow('waitFor: timeout reached')
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  test('ignores a larger legacy timeout option', async () => {
     let calls = 0
     const promise = waitFor(() => {
       calls += 1

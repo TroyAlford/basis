@@ -71,6 +71,10 @@ describe('noTestTimeout', () => {
     expectsNoReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, { retry: 2 })')
   })
 
+  test('allows explicit undefined test options', () => {
+    expectsNoReport('import { test } from \'bun:test\'\ntest(\'slow\', () => {}, undefined)')
+  })
+
   test('allows an unrelated timeout option', () => {
     expectsNoReport('await page.waitForFunction(() => true, undefined, { timeout: 30_000 })')
   })
@@ -98,6 +102,13 @@ describe('noTestTimeout', () => {
     expectsReport([
       'import * as testing from \'basis/testing\'',
       'testing.e2e(\'slow\', () => {}, { timeout: 1_000 })',
+    ].join('\n'))
+  })
+
+  test('reports a timeout hidden in an object spread', () => {
+    expectsReport([
+      'import { test } from \'basis/testing\'',
+      'test(\'slow\', () => {}, { ...{ timeout: 1_000 } })',
     ].join('\n'))
   })
 

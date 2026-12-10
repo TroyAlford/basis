@@ -213,6 +213,30 @@ describe('createComplianceConfig', () => {
     expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noWaitForTimeout'])
   })
 
+  test('rejects a timeout hidden in an aliased e2e options spread', () => {
+    const code = [
+      'import { e2e as journey } from \'basis/testing\'',
+      'journey(\'slow\', () => {}, { ...{ timeout: 150_000 } })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('rejects a computed waitFor timeout key', () => {
+    const code = [
+      'import * as testing from \'basis/testing\'',
+      'await testing.waitFor(() => value, { [\'timeout\']: 1_000 })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noWaitForTimeout'])
+  })
+
+  test('allows ordinary e2e options carried through a spread', () => {
+    const code = [
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'slow\', () => {}, { ...{ actor: \'ada\' } })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
+  })
+
   test('reports both process and server rules for a manual server launcher', () => {
     const code = 'Bun.spawn([\'bun\', \'./server.ts\'])'
     expect(messagesFor(code, 'test/server.test.ts')).toEqual([
