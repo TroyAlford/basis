@@ -16,6 +16,10 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual-regression contracts via `matchScreenshot`; no application mount             | No                  | `bun basis test screenshots` |
 | `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `bun basis test e2e`         |
 
+Each lane has one centrally owned timeout budget: `5_000`ms for the fast unit lane and `30_000`ms for the screenshot and E2E lanes. The budget is a ceiling, not a per-lane default: a test must remain within the ceiling and cannot enlarge it from a test file. The unit lane keeps Bun's parallel execution and its tight budget. `basis compliance` enforces the same budgets, including for `test`, `it`, and `e2e` imported from `basis/testing` through named, aliased, or namespace imports.
+
+`waitFor` owns its condition-wait budget. Do not pass a `timeout` option; Basis bounds the wait and reports the declaring consumer call site when the condition cannot be established. A timeout names the condition's call site rather than Basis's timer, so a slow or failing condition is diagnosable without extending the wait.
+
 The `.e2e` suffix contains the database, application, and transactional journey tests. The canonical CLI selects every file, runs the E2E lane from the Basis fixture root, and prepares the shared environment before Bun executes the tests. `bun basis test` without a subcommand runs all three lanes sequentially.
 
 ```sh

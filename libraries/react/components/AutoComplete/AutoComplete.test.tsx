@@ -25,7 +25,7 @@ describe('AutoComplete', () => {
       await Simulate.change(input, 'test')
 
       // Wait for debounce and search
-      await waitFor(() => onSearch.mock.calls.length > 0, { timeout: 500 })
+      await waitFor(() => onSearch.mock.calls.length > 0)
 
       expect(onSearch).toHaveBeenCalledWith('test')
     })
@@ -47,7 +47,7 @@ describe('AutoComplete', () => {
       await Simulate.change(input, 'test')
 
       // Wait for search to be called
-      await waitFor(() => onSearch.mock.calls.length > 0, { timeout: 500 })
+      await waitFor(() => onSearch.mock.calls.length > 0)
 
       // Component should handle the error without crashing
       expect(onSearch).toHaveBeenCalledWith('test')
@@ -74,7 +74,7 @@ describe('AutoComplete', () => {
       await Simulate.change(input, 'tes')
       await Simulate.change(input, 'test')
 
-      await waitFor(() => onSearch.mock.calls.length > 0, { timeout: 500 })
+      await waitFor(() => onSearch.mock.calls.length > 0)
 
       // Should only call onSearch once after debounce with final value
       expect(onSearch).toHaveBeenCalledTimes(1)
@@ -107,7 +107,7 @@ describe('AutoComplete', () => {
       // Type enough characters
       await Simulate.change(input, 'test')
 
-      await waitFor(() => onSearch.mock.calls.length > 0, { timeout: 500 })
+      await waitFor(() => onSearch.mock.calls.length > 0)
 
       // Now should call onSearch
       expect(onSearch).toHaveBeenCalledTimes(1)
@@ -132,7 +132,6 @@ describe('AutoComplete', () => {
 
       const content = await waitFor(
         () => node.querySelector(`[data-state="${AutoComplete.Status.Error}"]`),
-        { timeout: 1_000 },
       )
 
       expect(content).not.toBeNull()
@@ -154,7 +153,6 @@ describe('AutoComplete', () => {
 
       const content = await waitFor(
         () => node.querySelector(`[data-state="${AutoComplete.Status.NotFound}"]`),
-        { timeout: 1_000 },
       )
 
       expect(content).not.toBeNull()
@@ -190,7 +188,6 @@ describe('AutoComplete', () => {
       await Simulate.change(input, 'a')
       await waitFor(
         () => view.node.querySelectorAll('[role="option"]').length === results.length,
-        { timeout: 1_000 },
       )
       input.focus()
 

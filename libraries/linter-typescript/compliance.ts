@@ -81,6 +81,7 @@ export const createComplianceConfig = (): Linter.Config[] => ([
       '@basis/no-long-test-timeout': 'error',
       '@basis/no-test-database-isolation-framework': 'error',
       '@basis/no-test-timeout': 'warn',
+      '@basis/no-wait-for-timeout': 'error',
     },
   },
 ]) as unknown as Linter.Config[]

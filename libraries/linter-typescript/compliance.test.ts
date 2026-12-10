@@ -189,6 +189,30 @@ describe('createComplianceConfig', () => {
     expect(messagesFor(code, 'src/example.test.ts')).toEqual([])
   })
 
+  test('recognizes Basis test timeouts through the public testing surface', () => {
+    const code = [
+      'import { test as basisTest } from \'basis/testing\'',
+      'basisTest(\'slow\', () => {}, 30_000)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('uses the browser lane budget for a Basis e2e timeout', () => {
+    const code = [
+      'import * as testing from \'basis/testing\'',
+      'testing.e2e(\'slow\', () => {}, { timeout: 30_000 })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
+  })
+
+  test('prohibits a waitFor timeout override', () => {
+    const code = [
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { timeout: 1_000 })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noWaitForTimeout'])
+  })
+
   test('reports both process and server rules for a manual server launcher', () => {
     const code = 'Bun.spawn([\'bun\', \'./server.ts\'])'
     expect(messagesFor(code, 'test/server.test.ts')).toEqual([

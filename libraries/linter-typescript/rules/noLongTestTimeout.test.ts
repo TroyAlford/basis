@@ -1,17 +1,17 @@
 import { describe, expect, test } from 'bun:test'
 import { lintRule } from './complianceTestUtils'
 
-const lint = (code: string) => lintRule('noLongTestTimeout', code, 'fixture.test.ts')
+const lint = (code: string, filename = 'fixture.test.ts') => lintRule('noLongTestTimeout', code, filename)
 
-const expectsReport = (code: string, message: string): void => {
-  const messages = lint(code)
+const expectsReport = (code: string, message: string, filename?: string): void => {
+  const messages = lint(code, filename)
   expect(messages).toHaveLength(1)
   expect(messages[0]?.messageId).toBe('noLongTestTimeout')
   expect(messages[0]?.message).toContain(message)
 }
 
-const expectsNoReport = (code: string): void => {
-  expect(lint(code)).toHaveLength(0)
+const expectsNoReport = (code: string, filename?: string): void => {
+  expect(lint(code, filename)).toHaveLength(0)
 }
 
 describe('noLongTestTimeout', () => {
@@ -147,5 +147,62 @@ describe('noLongTestTimeout', () => {
 
   test('allows a different test module', () => {
     expectsNoReport('import { test } from \'node:test\'\ntest(\'slow\', () => {}, 30_000)')
+  })
+
+  test('reports a Basis test timeout over the unit budget', () => {
+    expectsReport(
+      'import { test } from \'basis/testing\'\ntest(\'slow\', () => {}, 30_000)',
+      'exceeds the 5000ms limit',
+    )
+  })
+
+  test('reports a Basis it timeout over the unit budget', () => {
+    expectsReport(
+      'import { it } from \'basis/testing\'\nit(\'slow\', () => {}, 30_000)',
+      'exceeds the 5000ms limit',
+    )
+  })
+
+  test('reports an aliased Basis test timeout', () => {
+    expectsReport([
+      'import { test as basisTest } from \'basis/testing\'',
+      'basisTest(\'slow\', () => {}, 30_000)',
+    ].join('\n'), 'exceeds the 5000ms limit')
+  })
+
+  test('reports a namespaced Basis test timeout', () => {
+    expectsReport([
+      'import * as testing from \'basis/testing\'',
+      'testing.test(\'slow\', () => {}, 30_000)',
+    ].join('\n'), 'exceeds the 5000ms limit')
+  })
+
+  test('reports a Basis e2e timeout over the browser-lane budget', () => {
+    expectsReport(
+      'import { e2e } from \'basis/testing\'\ne2e(\'slow\', () => {}, { timeout: 30_001 })',
+      'exceeds the 30000ms limit',
+      'fixture.e2e.ts',
+    )
+  })
+
+  test('allows a Basis e2e timeout within the browser-lane budget', () => {
+    expectsNoReport(
+      'import { e2e } from \'basis/testing\'\ne2e(\'slow\', () => {}, { timeout: 30_000 })',
+      'fixture.e2e.ts',
+    )
+  })
+
+  test('allows a Basis screenshot timeout within the browser-lane budget', () => {
+    expectsNoReport(
+      'import { test } from \'basis/testing\'\ntest(\'slow\', () => {}, { timeout: 30_000 })',
+      'fixture.screenshot.ts',
+    )
+  })
+
+  test('does not apply the browser-lane budget to a unit file', () => {
+    expectsReport(
+      'import { test } from \'basis/testing\'\ntest(\'slow\', () => {}, { timeout: 30_000 })',
+      'exceeds the 5000ms limit',
+    )
   })
 })

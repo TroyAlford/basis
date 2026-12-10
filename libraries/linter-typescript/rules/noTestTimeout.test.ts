@@ -78,4 +78,33 @@ describe('noTestTimeout', () => {
   test('allows a local helper named test', () => {
     expectsNoReport('const test = () => {}\ntest(\'slow\', () => {}, 30_000)')
   })
+
+  test('reports a Basis test timeout', () => {
+    expectsReport('import { test } from \'basis/testing\'\ntest(\'slow\', () => {}, 1_000)')
+  })
+
+  test('reports a Basis it timeout', () => {
+    expectsReport('import { it } from \'basis/testing\'\nit(\'slow\', () => {}, 1_000)')
+  })
+
+  test('reports an aliased Basis test timeout', () => {
+    expectsReport([
+      'import { test as basisTest } from \'basis/testing\'',
+      'basisTest(\'slow\', () => {}, 1_000)',
+    ].join('\n'))
+  })
+
+  test('reports a namespaced Basis e2e timeout', () => {
+    expectsReport([
+      'import * as testing from \'basis/testing\'',
+      'testing.e2e(\'slow\', () => {}, { timeout: 1_000 })',
+    ].join('\n'))
+  })
+
+  test('does not duplicate the dedicated waitFor rule', () => {
+    expectsNoReport([
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { timeout: 1_000 })',
+    ].join('\n'))
+  })
 })
