@@ -57,6 +57,75 @@ export const isRequestAllowed = (url: string, options: NetworkOptions = {}): boo
   }
 }
 
+/** HTTP statuses that carry a redirect. `304 Not Modified` is not one. */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
+
+/** Maximum same-origin asset-version redirects one request may traverse. */
+const MAX_ASSET_REDIRECTS = 5
+
+/** The fail-closed response for a redirect this transaction cannot replay. */
+const UNSUPPORTED_REDIRECT = 'Basis: unsupported redirect in transactional E2E visits'
+
+/**
+ * Whether an HTTP status is an actual redirect.
+ * @param status - The response status.
+ * @returns True for a redirect status, false for responses such as `304`.
+ */
+const isRedirectStatus = (status: number): boolean => REDIRECT_STATUSES.has(status)
+
+/**
+ * Resolve the next same-origin asset-version redirect.
+ *
+ * Basis serves an unversioned or stale asset with a `307` to the same asset
+ * path carrying a new `v` query. Only that exact producer contract is replayable
+ * inside a transactional visit; other redirect statuses, application redirects,
+ * cross-origin targets, path/query/credential/fragment changes, and responses
+ * without a changed nonempty version remain unsupported.
+ * @param status - The response status.
+ * @param location - The response `Location` header, when present.
+ * @param requestUrl - The URL that produced the response.
+ * @param origin - The application origin allowed to receive the association.
+ * @returns The validated target, or null when the redirect is unsupported.
+ */
+export function assetVersionRedirect(
+  status: number,
+  location: string | null,
+  requestUrl: string,
+  origin: string,
+): URL | null {
+  if (status !== 307) return null
+  if (!location) return null
+
+  let current: URL
+  let target: URL
+  try {
+    current = new URL(requestUrl)
+    target = new URL(location, current)
+  } catch {
+    return null
+  }
+
+  if (current.origin !== origin || target.origin !== origin) return null
+  if (!target.pathname.startsWith('/assets/')) return null
+  if (target.pathname !== current.pathname) return null
+  if (target.username !== current.username || target.password !== current.password) return null
+  if (target.hash !== current.hash) return null
+
+  const versions = target.searchParams.getAll('v')
+  if (versions.length !== 1) return null
+  const version = versions[0]
+  if (version === undefined || version.length === 0) return null
+  if (version === current.searchParams.get('v')) return null
+
+  const otherParameters = (query: URLSearchParams): string => [...query.entries()]
+    .filter(([key]) => key !== 'v')
+    .map(([key, value]) => new URLSearchParams([[key, value]]).toString())
+    .sort()
+    .join('&')
+  if (otherParameters(target.searchParams) !== otherParameters(current.searchParams)) return null
+  return target
+}
+
 /**
  * Make a page deterministic.
  *
@@ -79,20 +148,39 @@ export async function installNetwork(
     const request = route.request()
     const requestUrl = request.url()
     if (execution && origin !== undefined && new URL(requestUrl).origin === origin) {
-      const response = await route.fetch({
-        headers: {
-          ...request.headers(),
-          [EXECUTION_HEADER]: execution.token,
-        },
-        maxRedirects: 0,
-      })
-      if (response.status() >= 300 && response.status() < 400) {
-        await route.fulfill({
-          body: 'Basis: redirects are not supported in transactional E2E visits',
-          contentType: 'text/plain',
-          status: 501,
+      const headers = {
+        ...request.headers(),
+        [EXECUTION_HEADER]: execution.token,
+      }
+      let currentUrl = new URL(requestUrl).href
+      const visited = new Set([currentUrl])
+      let response = await route.fetch({ headers, maxRedirects: 0 })
+      while (isRedirectStatus(response.status())) {
+        const target = assetVersionRedirect(
+          response.status(),
+          response.headers().location ?? null,
+          currentUrl,
+          origin,
+        )
+        if (
+          target === null
+          || visited.has(target.href)
+          || visited.size > MAX_ASSET_REDIRECTS
+        ) {
+          await route.fulfill({
+            body: UNSUPPORTED_REDIRECT,
+            contentType: 'text/plain',
+            status: 501,
+          })
+          return
+        }
+        visited.add(target.href)
+        currentUrl = target.href
+        response = await route.fetch({
+          headers,
+          maxRedirects: 0,
+          url: currentUrl,
         })
-        return
       }
       await route.fulfill({ response })
       return

@@ -2,6 +2,7 @@ import { parse } from '@babel/parser'
 import traverse from '@babel/traverse'
 import type { BunPlugin, Loader } from 'bun'
 import * as path from 'node:path'
+import { servingMode } from './servingMode'
 
 /**
  * Bun's dev server only emits React Fast Refresh registrations for function
@@ -113,10 +114,11 @@ export const pluginRefresh = (): BunPlugin => ({
     if (build.config.target !== 'browser') return
     /*
      * React Fast Refresh is development-only. Bun's HTML bundler exposes no
-     * development flag on the build config, so key on NODE_ENV: a production
-     * bundle must never include the refresh runtime — it throws on import.
+     * development flag on the build config, so follow the active Server's
+     * serving mode: a production bundle must never include the refresh
+     * runtime — it throws on import.
      */
-    if (process.env.NODE_ENV === 'production') return
+    if (servingMode() === 'production') return
 
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (args.path.includes('node_modules') || /\.d\.[jt]s$/.test(args.path)) return undefined

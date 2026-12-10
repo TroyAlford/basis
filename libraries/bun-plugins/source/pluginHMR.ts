@@ -3,6 +3,7 @@ import traverse from '@babel/traverse'
 import type { BunPlugin, JavaScriptLoader } from 'bun'
 import { realpathSync } from 'node:fs'
 import * as path from 'node:path'
+import { servingMode } from './servingMode'
 
 /**
  * Production HMR plugin for Basis applications.
@@ -276,7 +277,7 @@ export const pluginHMR = ({ force = false }: PluginHMROptions = {}): BunPlugin =
   name: 'basis-production-hmr',
   setup(build) {
     if (build.config.target !== 'browser') return
-    if (!force && process.env.NODE_ENV !== 'production') return
+    if (!force && servingMode() !== 'production') return
 
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (isInstalledDependency(args.path) || /\.d\.[jt]s$/.test(args.path)) return undefined

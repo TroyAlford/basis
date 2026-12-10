@@ -1,2 +1,5 @@
+[serve.static]
+plugins = ["../../libraries/bun-plugins/serve.ts"]
+
 [test]
 preload = ["../../libraries/testing/bun", "./seed.ts"]

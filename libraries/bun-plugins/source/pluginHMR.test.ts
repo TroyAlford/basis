@@ -4,6 +4,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isInstalledDependency, pluginHMR, transformProductionModule } from './pluginHMR'
+import { setServingMode } from './servingMode'
 
 describe('transformProductionModule', () => {
   test('registers a named class export and accepts the module', () => {
@@ -234,5 +235,21 @@ describe('pluginHMR', () => {
 
   test('does not register for the server target', () => {
     expect(registersLoader('production', 'bun')).toBe(false)
+  })
+
+  test('follows the active Server serving mode over ambient NODE_ENV', () => {
+    setServingMode('production')
+    try {
+      expect(registersLoader('test')).toBe(true)
+    } finally {
+      setServingMode(null)
+    }
+
+    setServingMode('development')
+    try {
+      expect(registersLoader('production')).toBe(false)
+    } finally {
+      setServingMode(null)
+    }
   })
 })
