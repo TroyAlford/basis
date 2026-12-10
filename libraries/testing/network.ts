@@ -76,10 +76,11 @@ const isRedirectStatus = (status: number): boolean => REDIRECT_STATUSES.has(stat
 /**
  * Resolve the next same-origin asset-version redirect.
  *
- * Basis serves an unversioned asset with a `307` to the same asset path carrying
- * its current `v` query. Only that exact move is replayable inside a
- * transactional visit; application redirects, cross-origin targets, path
- * changes, and responses without a version remain unsupported.
+ * Basis serves an unversioned or stale asset with a `307` to the same asset
+ * path carrying a new `v` query. Only that exact producer contract is replayable
+ * inside a transactional visit; other redirect statuses, application redirects,
+ * cross-origin targets, path/query/credential/fragment changes, and responses
+ * without a changed nonempty version remain unsupported.
  * @param status - The response status.
  * @param location - The response `Location` header, when present.
  * @param requestUrl - The URL that produced the response.
@@ -92,7 +93,7 @@ export function assetVersionRedirect(
   requestUrl: string,
   origin: string,
 ): URL | null {
-  if (!isRedirectStatus(status)) return null
+  if (status !== 307) return null
   if (!location) return null
 
   let current: URL
@@ -107,7 +108,21 @@ export function assetVersionRedirect(
   if (current.origin !== origin || target.origin !== origin) return null
   if (!target.pathname.startsWith('/assets/')) return null
   if (target.pathname !== current.pathname) return null
-  if (!target.searchParams.has('v')) return null
+  if (target.username !== current.username || target.password !== current.password) return null
+  if (target.hash !== current.hash) return null
+
+  const versions = target.searchParams.getAll('v')
+  if (versions.length !== 1) return null
+  const version = versions[0]
+  if (version === undefined || version.length === 0) return null
+  if (version === current.searchParams.get('v')) return null
+
+  const otherParameters = (query: URLSearchParams): string => [...query.entries()]
+    .filter(([key]) => key !== 'v')
+    .map(([key, value]) => `${key}\u0000${value}`)
+    .sort()
+    .join('\u0001')
+  if (otherParameters(target.searchParams) !== otherParameters(current.searchParams)) return null
   return target
 }
 

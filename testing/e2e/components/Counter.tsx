@@ -14,6 +14,12 @@ export class Counter extends Component<object, HTMLDivElement, State> {
     return { count: 0 }
   }
 
+  componentDidMount(): void {
+    super.componentDidMount()
+    const globals = globalThis as { __basisHydrated?: boolean }
+    globals.__basisHydrated = true
+  }
+
   increment(): void {
     this.setState({ count: this.state.count + 1 })
   }

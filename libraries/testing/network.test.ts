@@ -40,12 +40,28 @@ describe('asset version redirects', () => {
   })
 
   test('accepts an absolute same-origin location', () => {
-    expect(assetVersionRedirect(308, `${request}?v=abc`, request, origin)?.href)
+    expect(assetVersionRedirect(307, `${request}?v=abc`, request, origin)?.href)
       .toBe(`${request}?v=abc`)
+  })
+
+  test('accepts stale-version correction with unchanged non-version parameters', () => {
+    const stale = `${request}?v=old&alpha=1&beta=2`
+    expect(assetVersionRedirect(
+      307,
+      '/assets/vendor/vendor.js?beta=2&v=new&alpha=1',
+      stale,
+      origin,
+    )?.href).toBe(`${request}?beta=2&v=new&alpha=1`)
   })
 
   test('does not treat a not-modified response as a redirect', () => {
     expect(assetVersionRedirect(304, null, request, origin)).toBeNull()
+  })
+
+  test('accepts only the asset producer status', () => {
+    for (const status of [301, 302, 303, 308]) {
+      expect(assetVersionRedirect(status, '/assets/vendor/vendor.js?v=abc', request, origin)).toBeNull()
+    }
   })
 
   test('does not follow application redirects', () => {
@@ -58,6 +74,41 @@ describe('asset version redirects', () => {
 
   test('does not follow redirects without a version', () => {
     expect(assetVersionRedirect(307, '/assets/vendor/vendor.js', request, origin)).toBeNull()
+  })
+
+  test('does not follow an empty or unchanged version', () => {
+    expect(assetVersionRedirect(307, '/assets/vendor/vendor.js?v=', request, origin)).toBeNull()
+    expect(assetVersionRedirect(
+      307,
+      '/assets/vendor/vendor.js?v=old',
+      `${request}?v=old`,
+      origin,
+    )).toBeNull()
+  })
+
+  test('does not follow changes to non-version query parameters', () => {
+    expect(assetVersionRedirect(
+      307,
+      '/assets/vendor/vendor.js?v=new&size=2',
+      `${request}?v=old&size=1`,
+      origin,
+    )).toBeNull()
+    expect(assetVersionRedirect(
+      307,
+      '/assets/vendor/vendor.js?v=new&size=1',
+      `${request}?v=old`,
+      origin,
+    )).toBeNull()
+  })
+
+  test('does not follow credential or fragment changes', () => {
+    expect(assetVersionRedirect(
+      307,
+      'http://user:secret@127.0.0.1:3000/assets/vendor/vendor.js?v=abc',
+      request,
+      origin,
+    )).toBeNull()
+    expect(assetVersionRedirect(307, '/assets/vendor/vendor.js?v=abc#section', request, origin)).toBeNull()
   })
 
   test('does not follow a cross-origin redirect', () => {
@@ -153,6 +204,55 @@ describe('transactional asset redirect traversal', () => {
     })
 
     expect(fetches).toBe(2)
+    expect(fulfilled.status).toBe(501)
+    expect(fulfilled.body).toContain('unsupported redirect')
+  })
+
+  test('allows five asset redirects before returning the real response', async () => {
+    const handler = await routeHandler(execution)
+    const fetched: RouteFetchOptions[] = []
+    let fulfilled: { response: ApiResponse } | undefined
+    await handler({
+      fetch: async options => {
+        fetched.push(options)
+        const location = `/assets/vendor/vendor.js?v=v${fetched.length}`
+        return fetched.length <= 5
+          ? { headers: () => ({ location }), status: () => 307 }
+          : { headers: () => ({}), status: () => 200 }
+      },
+      fulfill: async result => { fulfilled = result as { response: ApiResponse } },
+      request: () => ({ headers: () => ({}), url: () => url }),
+    })
+
+    expect(fetched).toHaveLength(6)
+    expect(fetched.every(options => (
+      options.maxRedirects === 0
+      && options.headers[EXECUTION_HEADER] === execution.token
+    ))).toBe(true)
+    expect(fulfilled?.response.status()).toBe(200)
+  })
+
+  test('rejects a sixth redirect without fetching a seventh time', async () => {
+    const handler = await routeHandler(execution)
+    const fetched: RouteFetchOptions[] = []
+    let fulfilled: { body?: string, status?: number } = {}
+    await handler({
+      fetch: async options => {
+        fetched.push(options)
+        return {
+          headers: () => ({ location: `/assets/vendor/vendor.js?v=v${fetched.length}` }),
+          status: () => 307,
+        }
+      },
+      fulfill: async result => { fulfilled = result as { body?: string, status?: number } },
+      request: () => ({ headers: () => ({}), url: () => url }),
+    })
+
+    expect(fetched).toHaveLength(6)
+    expect(fetched.every(options => (
+      options.maxRedirects === 0
+      && options.headers[EXECUTION_HEADER] === execution.token
+    ))).toBe(true)
     expect(fulfilled.status).toBe(501)
     expect(fulfilled.body).toContain('unsupported redirect')
   })

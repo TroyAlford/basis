@@ -377,8 +377,14 @@ e2e.serial('hydrates through versioned assets inside the browser transaction', a
     expect(await page.evaluate(() => typeof (
       globalThis as { __basisVendor?: unknown }
     ).__basisVendor)).toBe('object')
+    await page.waitForFunction(() => (
+      globalThis as { __basisHydrated?: boolean }
+    ).__basisHydrated === true)
 
     await page.click('[data-testid="counter"]')
+    await page.waitForFunction(() => (
+      document.querySelector('[data-testid="counter"]')?.textContent === 'Clicked 1'
+    ))
     expect(await page.textContent('[data-testid="counter"]')).toBe('Clicked 1')
 
     await page.waitForFunction(() => {
