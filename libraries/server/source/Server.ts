@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { setServingMode } from '../../bun-plugins/source/servingMode'
 import { setVendorSpecifiers } from '../../bun-plugins/source/vendorRuntime'
 import type { Identity } from '../../oauth'
 import type { HeadCollector } from '../../react/components/Head/Head'
@@ -803,7 +804,7 @@ export class Server<
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error))
       this.#logger.error(`client vendor discovery failed: ${failure.message}`)
-      if (process.env.NODE_ENV === 'production') {
+      if (nodeEnv === 'production') {
         throw new Error(`client vendor discovery failed: ${failure.message}`, { cause: error })
       }
       this.#vendorBuild = await buildVendorBundle({
@@ -1047,6 +1048,14 @@ export class Server<
     }
 
     const servingHmr = hmr ?? process.env.NODE_ENV !== 'production'
+    /*
+     * Live HMR and the React runtime are related but not identical: an explicit
+     * preview can enable Bun HMR while still serving production React, and a
+     * caller can disable HMR outside `NODE_ENV=production` without inheriting
+     * the development React transform.
+     */
+    const productionRuntime = !servingHmr || process.env.NODE_ENV === 'production'
+    setServingMode(productionRuntime ? 'production' : 'development')
     this.#vendorBuild = null
     this.#vendorRoot = null
     this.#vendorScripts = this.#mainPath ? ['/assets/vendor/vendor.js'] : []
@@ -1071,7 +1080,7 @@ export class Server<
       }))
     }
     const vendorReady = entrypoints.length > 0
-      ? this.#prepareVendor(entrypoints, servingHmr ? 'development' : 'production')
+      ? this.#prepareVendor(entrypoints, productionRuntime ? 'production' : 'development')
       : Promise.resolve(new Set<string>())
     setVendorSpecifiers(vendorReady)
 
@@ -1174,6 +1183,7 @@ export class Server<
 
     this.#server?.stop()
     this.#server = null
+    setServingMode(null)
     setVendorSpecifiers(null)
     this.#vendorBuild = null
     this.#vendorRoot = null

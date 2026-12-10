@@ -1,6 +1,7 @@
 import type { PluginBuilder } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { classNames, pluginRefresh, transformModule } from './pluginRefresh'
+import { setServingMode } from './servingMode'
 
 describe('classNames', () => {
   test('finds top-level class declarations, exported or not', () => {
@@ -88,5 +89,21 @@ describe('pluginRefresh', () => {
 
   test('registers the loader in a development build', () => {
     expect(registersLoader(undefined)).toBe(true)
+  })
+
+  test('follows the active Server serving mode over ambient NODE_ENV', () => {
+    setServingMode('production')
+    try {
+      expect(registersLoader('test')).toBe(false)
+    } finally {
+      setServingMode(null)
+    }
+
+    setServingMode('development')
+    try {
+      expect(registersLoader('production')).toBe(true)
+    } finally {
+      setServingMode(null)
+    }
   })
 })

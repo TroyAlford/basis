@@ -1,5 +1,8 @@
 import * as React from 'react'
 import { STAGE_PATHS, StageContent } from '../components/StageContent'
+import { Counter } from './components/Counter'
+
+import './components/Application.styles.ts'
 
 /** Context supplied by the E2E fixture server. */
 export interface ApplicationContext {
@@ -34,6 +37,19 @@ export const Application = ({
     React.Fragment,
     null,
     React.createElement('header', null, React.createElement('h1', null, 'Application')),
-    React.createElement('main', null, content),
+    React.createElement(
+      'main',
+      null,
+      content,
+      React.createElement('img', {
+        'alt': 'asset',
+        'data-testid': 'asset-image',
+        'height': 16,
+        'src': '/assets/e2e-image.svg',
+        'width': 16,
+      }),
+      React.createElement('span', { 'data-testid': 'asset-font' }, 'Versioned font'),
+      React.createElement(Counter),
+    ),
   )
 }

@@ -1,4 +1,3 @@
-import { Mermaid } from 'basis/docs/mermaid'
 import { AnchorPoint, Await, Pin, Theme, Tooltip, TypedTable } from 'basis/react'
 import * as React from 'react'
 import { OverlayStage } from './OverlayStage'
@@ -55,7 +54,6 @@ const STAGES: Record<string, React.ReactNode> = {
   'await': (
     <Await fallback={<span>Loading…</span>}>{Promise.resolve(<span>Loaded content</span>)}</Await>
   ),
-  'mermaid': <Mermaid>{'flowchart LR\n  A[Start] --> B[End]'}</Mermaid>,
   'overlay': <OverlayStage />,
   'table': tableStage(Column.Text({ field: 'name', pin: Pin.Left, title: 'Name' })),
   'table-tooltip': tableStage(Column.Text({

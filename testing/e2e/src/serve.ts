@@ -1,5 +1,6 @@
 import type { Identity } from 'basis/oauth'
 import { HttpVerb, Server } from 'basis/server'
+import { EXECUTION_HEADER } from '../../../libraries/server/source/ExecutionAssociation'
 import { fixtureGraph } from '../graph'
 
 interface E2EBarrier {
@@ -53,6 +54,25 @@ server.api([HttpVerb.Get], 'e2e/redirect', (_params, { request }) => (
 
 server.api([HttpVerb.Get], 'e2e/redirect-cross', () => (
   Response.redirect(new URL(`http://localhost:${server.port}/api/e2e/labels`), 302)
+))
+
+const capturedHeaders: (string | null)[] = []
+
+server.api([HttpVerb.Get], 'e2e/redirect-capture', () => (
+  Response.redirect(new URL(`http://localhost:${server.port}/api/e2e/capture-header`), 302)
+))
+
+server.api([HttpVerb.Get], 'e2e/redirect-loop', (_params, { request }) => (
+  Response.redirect(new URL('/api/e2e/redirect-loop', request.url), 302)
+))
+
+server.api([HttpVerb.Get], 'e2e/capture-header', (_params, { request }) => {
+  capturedHeaders.push(request.headers.get(EXECUTION_HEADER))
+  return Response.json({ captured: capturedHeaders })
+})
+
+server.api([HttpVerb.Get], 'e2e/captured', () => (
+  Response.json({ captured: capturedHeaders })
 ))
 
 server.api<{ code: string }>([HttpVerb.Get], 'e2e/stub-mutation/:code', async (params, { db }) => {

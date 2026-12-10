@@ -320,7 +320,7 @@ e2e.serial('preserves stubs and confines execution redirects to the application 
 
   await browser.visit('/api/e2e/redirect', async page => {
     expect(page.url()).toBe(`${environment.url}/api/e2e/redirect`)
-    expect(await page.textContent('body')).toContain('redirects are not supported')
+    expect(await page.textContent('body')).toContain('unsupported redirect')
   })
 
   const redirected = await server.request('/api/e2e/redirect')
@@ -330,7 +330,7 @@ e2e.serial('preserves stubs and confines execution redirects to the application 
 
   await browser.visit('/api/e2e/redirect-cross', async page => {
     expect(page.url()).toBe(`${environment.url}/api/e2e/redirect-cross`)
-    expect(await page.textContent('body')).toContain('redirects are not supported')
+    expect(await page.textContent('body')).toContain('unsupported redirect')
   })
 
   const crossRedirect = await server.request('/api/e2e/redirect-cross')
@@ -338,6 +338,72 @@ e2e.serial('preserves stubs and confines execution redirects to the application 
   expect(crossRedirect.headers.get('location')).toContain('http://localhost:')
   await expect(server.request('http://localhost:1/api/e2e/labels')).rejects
     .toThrow('shared application origin')
+
+  await browser.visit('/api/e2e/redirect-capture', async page => {
+    expect(page.url()).toBe(`${environment.url}/api/e2e/redirect-capture`)
+    expect(await page.textContent('body')).toContain('unsupported redirect')
+  })
+  expect(await (await server.request('/api/e2e/captured')).json()).toEqual({ captured: [] })
+
+  await browser.visit('/api/e2e/redirect-loop', async page => {
+    expect(page.url()).toBe(`${environment.url}/api/e2e/redirect-loop`)
+    expect(await page.textContent('body')).toContain('unsupported redirect')
+  })
+}, { actor: directActor })
+
+e2e.serial('hydrates through versioned assets inside the browser transaction', async ({
+  browser,
+  database,
+  server,
+}) => {
+  const environment = preparedE2E()
+
+  for (const path of ['/assets/vendor/vendor.js', '/assets/e2e-image.svg', '/assets/e2e-font.woff2']) {
+    const redirect = await server.request(path)
+    expect(redirect.status).toBe(307)
+    const target = new URL(redirect.headers.get('location') ?? '', environment.url)
+    expect(target.origin).toBe(environment.url)
+    expect(target.pathname).toBe(path)
+    expect(target.searchParams.has('v')).toBe(true)
+    const versioned = await server.request(`${target.pathname}${target.search}`)
+    expect(versioned.status).toBe(200)
+    if (path.endsWith('vendor.js')) {
+      expect(await versioned.text()).toContain('__basisVendor')
+    }
+  }
+
+  const code = `asset-browser-${randomUUID()}`
+  await browser.visit('/', async page => {
+    expect(await page.evaluate(() => typeof (
+      globalThis as { __basisVendor?: unknown }
+    ).__basisVendor)).toBe('object')
+
+    await page.click('[data-testid="counter"]')
+    expect(await page.textContent('[data-testid="counter"]')).toBe('Clicked 1')
+
+    await page.waitForFunction(() => {
+      const image = document.querySelector('[data-testid="asset-image"]') as HTMLImageElement | null
+      return image?.complete === true && image.naturalWidth > 0
+    })
+    expect(await page.evaluate(async () => {
+      await document.fonts.load('16px "Basis E2E"')
+      return [...document.fonts].some(face => (
+        face.family.includes('Basis E2E') && face.status === 'loaded'
+      ))
+    })).toBe(true)
+
+    const status = await page.evaluate(async written => await fetch('/api/e2e/labels', {
+      body: JSON.stringify({ code: written }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    }).then(result => result.status), code)
+    expect(status).toBe(200)
+  })
+
+  expect(await database.query<{ code: string }>('Label', {
+    fields: ['code'],
+    where: { code },
+  })).toEqual([{ code }])
 }, { actor: directActor })
 
 e2e.serial('reconciles the application role search path', async () => {
