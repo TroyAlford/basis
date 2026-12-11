@@ -24,6 +24,7 @@ import { noLongTestTimeout } from './noLongTestTimeout'
 import { noTestDatabaseIsolationFramework } from './noTestDatabaseIsolationFramework'
 import { noTestSleep } from './noTestSleep'
 import { noTestTimeout } from './noTestTimeout'
+import { noWaitForTimeout } from './noWaitForTimeout'
 import { sortInterface } from './sortInterface'
 import { sortJsxProps } from './sortJsxProps'
 import { sortKeys } from './sortKeys'
@@ -61,6 +62,7 @@ export default {
     'no-test-database-isolation-framework': noTestDatabaseIsolationFramework,
     'no-test-sleep': noTestSleep,
     'no-test-timeout': noTestTimeout,
+    'no-wait-for-timeout': noWaitForTimeout,
     'sort-interface': sortInterface,
     'sort-jsx-props': sortJsxProps,
     'sort-keys': sortKeys,

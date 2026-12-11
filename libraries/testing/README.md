@@ -23,6 +23,8 @@ A test file's suffix selects its lane. Bun's default discovery runs only `.test`
 | `*.screenshot.tsx` / `*.screenshot.ts`                  | Component-level visual contracts via `matchScreenshot`; no application mount                        | No                  | `bun basis test screenshots` |
 | `*.e2e.ts` / `*.e2e.tsx`                                | Feature-level journeys in a real browser; may capture screenshots                                   | No                  | `bun basis test e2e`         |
 
+Each lane has one centrally owned timeout budget: `5_000`ms for the fast unit lane and `30_000`ms for the screenshot and E2E lanes. The budget is a ceiling and cannot be enlarged from a test file; the unit lane stays parallel. `basis compliance` enforces the budgets for Bun's test APIs and for `test`, `it`, and `e2e` imported from `basis/testing`, including aliased and namespace imports.
+
 The canonical commands are:
 
 ```sh
@@ -60,7 +62,7 @@ import { render } from 'basis/testing'
 const { find, instance, node } = await render(<Button>Save</Button>)
 ```
 
-`render`, `Simulate`, and `waitFor` are available from `basis/testing`.
+`render`, `Simulate`, and `waitFor` are available from `basis/testing`. `waitFor` owns its condition-wait budget: pass only the callback, an optional `interval`, and an optional `maxAttempts`. A timeout or attempt exhaustion stops polling and names the consumer call site that declared the condition; do not pass a `timeout` override, which is ignored.
 
 ## Formatted indented text
 

@@ -409,7 +409,7 @@ describe('OverlayProvider', () => {
       Notification.create({ content: 'Temporary', timeout: 100 })
 
       await waitFor(() => node.querySelector('aside.notification.component'))
-      await waitFor(() => !node.querySelector('aside.notification.component'), { timeout: 1_000 })
+      await waitFor(() => !node.querySelector('aside.notification.component'))
 
       unmount()
     })

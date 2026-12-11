@@ -573,7 +573,7 @@ export class Application extends Component {
           const response = await Bun.fetch(`${production.url}/api/health`)
           const body = await response.json() as { error?: string, status?: string }
           return body.status === 'error' ? body : null
-        }, { timeout: 10_000 })
+        })
         expect(health.error).toContain('Bundle failed')
       } finally {
         await production.stop()

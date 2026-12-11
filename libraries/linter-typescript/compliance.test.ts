@@ -189,6 +189,54 @@ describe('createComplianceConfig', () => {
     expect(messagesFor(code, 'src/example.test.ts')).toEqual([])
   })
 
+  test('recognizes Basis test timeouts through the public testing surface', () => {
+    const code = [
+      'import { test as basisTest } from \'basis/testing\'',
+      'basisTest(\'slow\', () => {}, 30_000)',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('uses the browser lane budget for a Basis e2e timeout', () => {
+    const code = [
+      'import * as testing from \'basis/testing\'',
+      'testing.e2e(\'slow\', () => {}, { timeout: 30_000 })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
+  })
+
+  test('prohibits a waitFor timeout override', () => {
+    const code = [
+      'import { waitFor } from \'basis/testing\'',
+      'await waitFor(() => value, { timeout: 1_000 })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noWaitForTimeout'])
+  })
+
+  test('rejects a timeout hidden in an aliased e2e options spread', () => {
+    const code = [
+      'import { e2e as journey } from \'basis/testing\'',
+      'journey(\'slow\', () => {}, { ...{ timeout: 150_000 } })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual(['noLongTestTimeout'])
+  })
+
+  test('rejects a computed waitFor timeout key', () => {
+    const code = [
+      'import * as testing from \'basis/testing\'',
+      'await testing.waitFor(() => value, { [\'timeout\']: 1_000 })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.test.ts')).toEqual(['noWaitForTimeout'])
+  })
+
+  test('allows ordinary e2e options carried through a spread', () => {
+    const code = [
+      'import { e2e } from \'basis/testing\'',
+      'e2e(\'slow\', () => {}, { ...{ actor: \'ada\' } })',
+    ].join('\n')
+    expect(messagesFor(code, 'src/example.e2e.ts')).toEqual([])
+  })
+
   test('reports both process and server rules for a manual server launcher', () => {
     const code = 'Bun.spawn([\'bun\', \'./server.ts\'])'
     expect(messagesFor(code, 'test/server.test.ts')).toEqual([
