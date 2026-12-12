@@ -1732,6 +1732,9 @@ export class Server<
     })
     const result = await release.apply()
     this.#schemaExpectation = model.artifact
+    for (const warning of result.warnings) {
+      this.#logger.warn(`database release cleanup (${warning.resource}): ${warning.message}`)
+    }
     this.#logger.info(result.changed
       ? `database release applied: ${result.applied.join(', ')}`
       : 'database release is current')

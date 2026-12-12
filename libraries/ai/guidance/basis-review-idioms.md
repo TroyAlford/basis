@@ -12,7 +12,7 @@ Inspect `Schema.test.ts` and `Schema.e2e.ts` for complete plan operations and dr
 
 ## Migration behavior
 
-`Migration.e2e.ts` is the migration proof.
+`ServerDatabase.e2e.ts` is the startup release lifecycle proof. Use `Release.test.ts` and `Schema.test.ts` for planner, verification, and readiness internals, and reuse those existing DDL fixtures rather than testing migration mechanics through the server.
 
 ## Authorization and identity
 
