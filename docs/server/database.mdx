@@ -28,7 +28,9 @@ Managed state and credentials live inside the installation under `.basis/databas
 
 The application root's `graph.ts` is the canonical authored model: `export default new Graph({ entities, relationships, roles, grants })`. Importing it constructs and validates the complete in-memory graph once. JSON remains an alternate input syntax accepted by `Graph`; it is not a second model authority. Constructing the Graph never creates tables, initializes a schema, or runs migrations. A Graph's `schema` getter reports the physical schema it installs into.
 
-A Graph-backed production server requires an approved migration artifact through `server.migration(artifact)`, and that artifact must describe the exact configured Graph. Startup performs only `DDL.readiness`; it never installs or migrates automatically. Development servers without an artifact remain available for explicit local provisioning and tests.
+A Graph-backed server owns the complete managed database lifecycle through ordinary `Server.start()`. It resolves the authored `graph.ts` and the reviewed `migrations/` release from the application root, reconciles the managed PostgreSQL service, plans and applies pending reviewed migrations through `DatabaseRelease` (including backup, candidate verification, promotion, and recovery), verifies the resulting schema, migration ledger, and restricted-role connection, and only then connects the application pool and runs startup contributions. An empty managed database initializes automatically; an outdated database applies pending migrations; a current database performs no migration, backup, or candidate creation. Unreviewed Graph changes, incompatible migration history, unexpected drift, and migration failures fail readiness closed.
+
+`server.migration(artifact)` remains available to assert a specific prepared artifact for embedded/test startup, but it is not required by, and never replaces, the ordinary app-root release resolution. `basis db release` remains an optional administrative operation over the same `DatabaseRelease` coordinator; it is not a prerequisite for application startup.
 
 The document root accepts `entities` and an optional `relationships` array. This is the complete relationship vocabulary:
 
@@ -301,7 +303,7 @@ const artifact = DDL.review(plan, {
 const result = await DDL.apply(adminSql, artifact)
 ```
 
-`adminSql` is the trusted owner or migration connection, never the restricted request pool. `DDL.apply` records the reviewed artifact in `basis.schema_migration`, verifies the resulting catalog, and rejects duplicate or drifted application. There is no separate fresh-install compiler or startup migration path. See [Schema Inspection & Planning](./schema.mdx) for planning, review, readiness, and non-transactional operations.
+`adminSql` is the trusted owner or migration connection, never the restricted request pool. `DDL.apply` records the reviewed artifact in `basis.schema_migration`, verifies the resulting catalog, and rejects duplicate or drifted application. Ordinary server startup invokes this same apply path through `DatabaseRelease` for every pending reviewed migration; it does not introduce a second migration engine. See [Schema Inspection & Planning](./schema.mdx) for planning, review, readiness, and non-transactional operations.
 
 The compiled plan enables `pg_trgm`, creates the universal `"Entity"` identity root, creates one ordinary PostgreSQL table per entity, and creates one table per named relationship. Local scalar fields use their logical field name; a singular reference field uses its derived dotted `field + '.id'` column; a scalar array uses its logical field name with the matching native PostgreSQL array type. Every ordinary entity table gets generated `id text primary key` storage. `String` maps to `text`; `Number` to `double precision`; `Date` to `date`; `Timestamp` to `timestamptz`; `Boolean` to `boolean`; `JSON` maps to `jsonb`; array types append `[]`. A `Many` reciprocal navigation adds the normal forward-FK index; a `One` reciprocal navigation adds a unique index on the same stored FK column. Relationship tables have no surrogate root identity; their two endpoint columns form the composite primary key. Format checks apply to the effective ordinary `id` format.
 
@@ -746,7 +748,7 @@ bunx basis db upgrade postgres:17-alpine
 bunx basis db rollback .basis/backups/<archive>.dump --image postgres:17-alpine
 ```
 
-Pass the same approved migration artifact that the deployment supplies to `server.migration()`. The artifact records the schema version, expected physical structure, RLS policies, grants, and ownership that the backup must preserve. Programmatic callers can use the library directly:
+Pass the same approved migration artifact that ordinary startup applies from the app-root `migrations/` release. The artifact records the schema version, expected physical structure, RLS policies, grants, and ownership that the backup must preserve. Programmatic callers can use the library directly:
 
 ```ts
 import { ManagedPostgresOperations } from 'basis/server'
@@ -778,9 +780,9 @@ Use ordinary host facilities for scheduling and retention, such as a cron entry 
 
 A checked-in `migrations/` directory contains a `manifest.json` with the application release `version` and an ordered list of reviewed `MigrationArtifact` JSON files. Each file's version identity is its filename without `.json`; its checksum and complete expected physical/security schema are validated when loaded. The final artifact must reach the exact configured Graph.
 
-The application root's `graph.ts` is the authored Graph. A deterministic generated `graph.json` is committed beside it for CI; regenerate it with `bun run graph:generate` and verify freshness with `bun run graph:check`. State and backups resolve under the process working directory's `.basis/` directory; do not pass a separate installation root.
+The application root's `graph.ts` is the authored Graph. A deterministic generated `graph.json` is committed beside it for CI; regenerate it with `bun run graph:generate` and verify freshness with `bun run graph:check`. State and backups resolve under the process working directory's `.basis/` directory. Embedded `Server.start()` passes the selected managed image and installation identity through to the coordinator; ordinary application code should not construct a different installation root.
 
-`DatabaseRelease` is the host-run release coordinator. The caller first takes the application offline, then applies the release. The CLI wraps the coordinator for the application in the current directory:
+`DatabaseRelease` is the canonical release coordinator. Ordinary `Server.start()` runs it before the application pool connects, using the app-root Graph and `migrations/` directory, so a clean installation, an upgraded installation, and a current installation all follow the same normal startup path. The application does not need to invoke a release command, select an artifact, or register an initialization callback. The CLI remains available for optional administrative plan/release work in the current directory:
 
 ```bash
 bunx basis db plan
@@ -799,6 +801,8 @@ const result = await new DatabaseRelease({
 ```
 
 The coordinator takes a per-release backup, clones the old volume to disposable candidate storage, applies only unapplied artifacts to that candidate, records every ledger entry there, checks the complete Graph/ledger/canonical User/Role contract, and only then promotes the candidate through the existing managed-service cutover. A durable cutover journal records the source image and recovery volume before detachment; service startup reconciles an interrupted cutover before provisioning anything new. A failure before acceptance removes the candidate and restarts the old database unchanged. A host lock rejects concurrent or stale-process releases. `plan()` returns applied and pending migrations for CI or operator inspection.
+
+During ordinary `Server.start()`, the release completes before the application-serving pool connects and before lifecycle startup contributions run. A fresh database therefore starts from an empty managed service, an upgrade preserves existing data through the candidate/cutover path, and a current database creates no backup or candidate storage. A release failure rejects readiness and prevents application startup. An already prepared E2E database and artifact bypass this provisioning path.
 
 A same-version invocation returns `changed: false` without creating another backup. Failed releases throw a `ReleaseError` with a stable `code`, `retryable` classification, release version, target hash, phase, and durable evidence; `failure()` exposes the persisted record and `clearFailure()` lets an external controller acknowledge it. Reviewed SQL, schema, and ledger mismatches are classified as deterministic and non-retryable; PostgreSQL transport, timeout, and service failures remain retryable, and an unclassified cause is not permanently quarantined by default. A recorded recovery point is reused for retries of the same transition. Post-commit cleanup obligations are returned as structured `warnings`; they do not turn a committed release into a false failure. The release coordinator does not schedule itself; host facilities invoke it.
 

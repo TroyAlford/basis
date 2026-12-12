@@ -18,7 +18,7 @@ Application Graph grants authorize actions; they do not define intrinsic User id
 
 ## Schema ownership
 
-Schema changes use the existing DDL surface in `libraries/server/source/Schema.ts`: `DDL.introspect`, `DDL.plan`, `DDL.review`, `DDL.apply`, and `DDL.readiness`. `Migration.e2e.ts` is the migration proof, while `Schema.e2e.ts` shows installation and planning.
+Schema changes use the existing DDL surface in `libraries/server/source/Schema.ts`: `DDL.introspect`, `DDL.plan`, `DDL.review`, `DDL.apply`, and `DDL.readiness`. Ordinary Graph-backed `Server.start()` resolves `ApplicationModel` and invokes `DatabaseRelease` before `Database.connect`; the coordinator owns planning, locking, backup, candidate verification, promotion, and recovery. `ServerDatabase.e2e.ts` is the startup lifecycle proof, while `Release.test.ts` and `Schema.test.ts` cover planning, verification, and readiness internals.
 
 Do not introduce a parallel database installation, bootstrap, or migration mechanism.
 

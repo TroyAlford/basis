@@ -26,6 +26,7 @@ import type { RouteRegistrar } from '../types/RouteRegistrar'
 import type { Socket, SocketHandlers } from '../types/Socket'
 import type { SseHandler } from '../types/SseChannel'
 import { runAsRequestActor } from './ActorContext'
+import { loadApplicationModel } from './ApplicationModel'
 import { Authorization } from './Authorization'
 import type { ControllerClass } from './Controller'
 import type { ComposedRoute } from './ControllerRoutes'
@@ -41,6 +42,7 @@ import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIc
 import type { Graph } from './Graph'
 import type { OAuthIdentity, OAuthOptions } from './OAuth'
 import { OAuth } from './OAuth'
+import { DatabaseRelease } from './Release'
 import type { MigrationArtifact } from './Schema'
 import { DDL, physicalHash } from './Schema'
 import type { SocketData } from './Sockets'
@@ -1115,7 +1117,7 @@ export class Server<
         graph: this.#graph,
       })
     }
-    const databaseReady = this.#databaseReady()
+    const databaseReady = this.#databaseReady(prepared !== undefined)
 
     const shell = writeDevShell({ directory, entrypoints, title: this.#title })
     const routes = {
@@ -1679,38 +1681,80 @@ export class Server<
   }
 
   /**
-   * Connect the database and validate any configured schema expectation.
+   * Release, connect, and verify the database before application readiness.
+   * @param prepared - Whether the caller supplied an already prepared database.
    * @returns A promise that resolves when the database path is ready.
    */
-  #databaseReady(): Promise<void> {
+  #databaseReady(prepared: boolean): Promise<void> {
     if (this.#database instanceof NullDatabase) {
       if (this.#schemaExpectation) {
         return Promise.reject(new Error('Schema readiness requires a database'))
       }
       return Promise.resolve()
     }
-    return this.#database.connect().then(async () => {
+    return (async () => {
+      if (!prepared && this.#graph) await this.#releaseDatabase()
+      await this.#database.connect()
       if (!this.#schemaExpectation) {
         if (this.#graph) {
-          throw new Error(
-            'Graph-backed production requires an approved migration artifact; ' +
-            'install or migrate explicitly with DDL.plan -> DDL.review -> DDL.apply',
-          )
+          throw new Error('Graph-backed startup did not resolve a reviewed database release')
         }
         return
       }
-      const artifact = this.#schemaExpectation
-      this.#assertArtifactMatchesGraph(artifact)
-      const admin = await openAdmin(this.#database)
-      try {
-        const result = await DDL.readiness(admin.sql, artifact)
-        if (!result.ready) {
-          throw new Error(`Schema readiness failed: ${result.discrepancies.join('; ')}`)
-        }
-      } finally {
-        await admin.close()
-      }
+      this.#assertArtifactMatchesGraph(this.#schemaExpectation)
+      await this.#verifySchemaReadiness(this.#schemaExpectation)
+    })()
+  }
+
+  /**
+   * Resolve the app-root reviewed release and run it through the canonical
+   * release coordinator before the application pool connects.
+   */
+  async #releaseDatabase(): Promise<void> {
+    const graph = this.#graph
+    if (graph === null) return
+    const model = await loadApplicationModel(this.#root, { graph })
+    if (
+      this.#schemaExpectation !== null
+      && this.#schemaExpectation.checksum !== model.artifact.checksum
+    ) {
+      throw new Error(
+        'Server: the configured migration artifact conflicts with the reviewed application release',
+      )
+    }
+    const installation = nonEmpty(Bun.env.BASIS_MANAGED_DATABASE_INSTALL)
+    const image = this.#databaseOptions?.image
+    const release = new DatabaseRelease({
+      graph,
+      migrations: model.migrations,
+      ...(image === undefined ? {} : { image }),
+      ...(installation === null ? {} : { installation }),
     })
+    const result = await release.apply()
+    this.#schemaExpectation = model.artifact
+    for (const warning of result.warnings) {
+      this.#logger.warn(`database release cleanup (${warning.resource}): ${warning.message}`)
+    }
+    this.#logger.info(result.changed
+      ? `database release applied: ${result.applied.join(', ')}`
+      : 'database release is current')
+  }
+
+  /**
+   * Verify the live schema against one reviewed artifact through the trusted
+   * administrative connection.
+   * @param artifact - Approved immutable migration artifact.
+   */
+  async #verifySchemaReadiness(artifact: MigrationArtifact): Promise<void> {
+    const admin = await openAdmin(this.#database)
+    try {
+      const result = await DDL.readiness(admin.sql, artifact)
+      if (!result.ready) {
+        throw new Error(`Schema readiness failed: ${result.discrepancies.join('; ')}`)
+      }
+    } finally {
+      await admin.close()
+    }
   }
 
   /**
