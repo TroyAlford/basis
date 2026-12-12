@@ -12,6 +12,7 @@ import { NullDatabase } from './Database'
 import type { ExecutionAssociation } from './ExecutionAssociation'
 import { EXECUTION_HEADER, registerExecution, removeExecution } from './ExecutionAssociation'
 import { Graph } from './Graph'
+import { DatabaseRelease } from './Release'
 import type { MigrationArtifact } from './Schema'
 import { physicalHash } from './Schema'
 import { Server } from './Server'
@@ -698,6 +699,39 @@ describe('Server graph configuration', () => {
       signals: false,
     }, { artifact: prepared, database })).toThrow('conflicts with the configured migration')
     expect(close).not.toHaveBeenCalled()
+  })
+
+  test('prepared startup bypasses the autonomous release coordinator', async () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const artifact = {
+      appRole: 'basis_app',
+      checksum: 'prepared',
+      superuser: true,
+      targetHash: physicalHash(graph.physicalSchema('basis_app', true)),
+    } as MigrationArtifact
+    const apply = spyOn(DatabaseRelease.prototype, 'apply').mockImplementation(async () => {
+      throw new Error('prepared startup must not run a release')
+    })
+    const server = new Server()
+      .root(fixtureRoot)
+      .graph(graph)
+      .start({
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+        signals: false,
+      }, { artifact, database: new NullDatabase() })
+
+    try {
+      await expect(server.ready()).rejects.toThrow('Schema readiness requires a database')
+      expect(apply).not.toHaveBeenCalled()
+    } finally {
+      apply.mockRestore()
+      await server.shutdown()
+    }
   })
 })
 

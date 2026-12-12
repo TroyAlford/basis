@@ -385,12 +385,19 @@ export class ReleaseError extends Error {
   }
 }
 
-/** Options for one host-run database release. */
+/** Options for one database release. */
 export interface DatabaseReleaseOptions {
   /** Whether historical source hashes may differ from the current catalog. */
   readonly allowSourceDrift?: boolean,
   /** Current application physical model. */
   readonly graph: PhysicalModel,
+  /** Managed PostgreSQL image, when the caller selected one. */
+  readonly image?: string,
+  /**
+   * Installation root for managed database state and container identity.
+   * Defaults to `BASIS_MANAGED_DATABASE_INSTALL`, then the process directory.
+   */
+  readonly installation?: string,
   /** Reviewed migrations directory containing `manifest.json`. */
   readonly migrations: string,
 }
@@ -479,11 +486,15 @@ export class DatabaseRelease {
    * @param options - Physical model and migration directory.
    */
   constructor(options: DatabaseReleaseOptions) {
+    const installation = options.installation ?? Bun.env.BASIS_MANAGED_DATABASE_INSTALL
     this.#allowSourceDrift = options.allowSourceDrift === true
-    this.#database = directories('database')
+    this.#database = directories('database', installation)
     this.#graph = options.graph
     this.#migrations = resolve(options.migrations)
-    this.#service = new ManagedPostgresService()
+    this.#service = new ManagedPostgresService({
+      ...(options.image === undefined ? {} : { image: options.image }),
+      ...(installation === undefined ? {} : { installation }),
+    })
   }
 
   /**
