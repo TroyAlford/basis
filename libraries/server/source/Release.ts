@@ -1,6 +1,8 @@
 import { SQL as BunSQL } from 'bun'
+import { dlopen, FFIType } from 'bun:ffi'
 import { randomUUID } from 'node:crypto'
-import { access, open, readFile, rm, unlink } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
+import { access, open, readFile, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { Directory } from '../../utilities'
 import { checksum, directories } from '../../utilities'
@@ -385,12 +387,132 @@ export class ReleaseError extends Error {
   }
 }
 
-/** Options for one host-run database release. */
+/** Nonblocking exclusive advisory-lock operation shared by Linux and macOS. */
+const LOCK_EXCLUSIVE_NONBLOCKING = 2 | 4
+type Flock = (descriptor: number, operation: number) => number
+let systemFlock: Flock | null = null
+let systemFlockLibrary: ReturnType<typeof dlopen> | null = null
+
+/**
+ * Resolve the host's nonblocking advisory lock primitive.
+ * @returns The `flock` function.
+ * @throws {Error} When the host does not expose a supported Unix advisory lock.
+ */
+function resolveSystemFlock(): Flock {
+  if (systemFlock !== null) return systemFlock
+  const libraries = process.platform === 'darwin'
+    ? ['libSystem.B.dylib']
+    : process.platform === 'linux'
+      ? ['libc.so.6', 'libc.so']
+      : []
+  if (libraries.length === 0) {
+    throw new Error('Managed database installation ownership requires Linux or macOS')
+  }
+  const failures: unknown[] = []
+  for (const library of libraries) {
+    try {
+      systemFlockLibrary = dlopen(library, {
+        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      })
+      systemFlock = systemFlockLibrary.symbols.flock as Flock
+      return systemFlock
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  throw new Error(
+    'Managed database installation ownership requires the host flock advisory lock',
+    { cause: new AggregateError(failures) },
+  )
+}
+
+/**
+ * One exclusive ownership lease for a managed installation.
+ *
+ * The lease uses the existing release lock file, so normal server runtime and
+ * the administrative release path cannot own the same installation at once.
+ */
+export class InstallationLease {
+  /** Normalized installation root. */
+  readonly installation: string
+  readonly #handle: FileHandle
+  #released = false
+
+  /**
+   * Create a held lease.
+   * @param installation - Normalized installation root.
+   * @param handle - Open descriptor holding the advisory lock.
+   */
+  private constructor(installation: string, handle: FileHandle) {
+    this.installation = installation
+    this.#handle = handle
+  }
+
+  /**
+   * Acquire the installation ownership lock.
+   * @param installation - Installation root to own.
+   * @returns The held lease.
+   * @throws {Error} When another live process owns the installation.
+   */
+  static async acquire(installation: string): Promise<InstallationLease> {
+    const normalized = resolve(installation)
+    const file = await directories('database', normalized).file(LOCK)
+    let handle: FileHandle | null = null
+    try {
+      handle = await open(file, 'a+', 0o600)
+      const locked = resolveSystemFlock()(handle.fd, LOCK_EXCLUSIVE_NONBLOCKING)
+      if (locked !== 0) {
+        const content = await readFile(file, 'utf8').catch(() => null)
+        const owner = Number(content?.split('\n')[0])
+        const detail = Number.isInteger(owner) && owner > 0 ? ` by process ${owner}` : ''
+        throw new Error(`Managed database installation is already owned${detail}`)
+      }
+      const token = randomUUID()
+      await handle.truncate(0)
+      await handle.writeFile(`${process.pid}\n${new Date().toISOString()}\n${token}\n`)
+      return new InstallationLease(normalized, handle)
+    } catch (error) {
+      await handle?.close().catch(() => undefined)
+      throw error
+    }
+  }
+
+  /**
+   * Assert that this held lease owns the expected installation.
+   * @param installation - Installation the caller is about to mutate.
+   * @returns This lease.
+   */
+  assertOwnership(installation: string): this {
+    if (this.#released) throw new Error('Managed database installation lease has been released')
+    if (resolve(installation) !== this.installation) {
+      throw new Error('Managed database installation lease belongs to a different installation')
+    }
+    return this
+  }
+
+  /**
+   * Release the ownership lock. Repeated calls are harmless.
+   */
+  async release(): Promise<void> {
+    if (this.#released) return
+    this.#released = true
+    await this.#handle.close().catch(() => undefined)
+  }
+}
+
+/** Options for one database release. */
 export interface DatabaseReleaseOptions {
   /** Whether historical source hashes may differ from the current catalog. */
   readonly allowSourceDrift?: boolean,
   /** Current application physical model. */
   readonly graph: PhysicalModel,
+  /** Managed PostgreSQL image, when the caller selected one. */
+  readonly image?: string,
+  /**
+   * Installation root for managed database state and container identity.
+   * Defaults to `BASIS_MANAGED_DATABASE_INSTALL`, then the process directory.
+   */
+  readonly installation?: string,
   /** Reviewed migrations directory containing `manifest.json`. */
   readonly migrations: string,
 }
@@ -460,10 +582,12 @@ export async function loadRelease(directory: string, graph: PhysicalModel): Prom
 }
 
 /**
- * Host-run versioned release coordinator for one managed installation.
+ * Versioned release coordinator for one managed installation.
  *
- * The caller first takes the application offline. The coordinator backs up the
- * live database, clones it to disposable candidate storage, applies only the
+ * Ordinary server startup holds the installation ownership lease and calls
+ * `applyOwned`; standalone administration calls `apply`, which acquires the same
+ * lease and therefore rejects an active runtime owner. The coordinator backs up
+ * the live database, clones it to disposable candidate storage, applies only the
  * reviewed artifacts to that candidate, verifies the complete Graph/ledger/data
  * contract, and only then promotes the candidate through the managed service.
  */
@@ -479,11 +603,15 @@ export class DatabaseRelease {
    * @param options - Physical model and migration directory.
    */
   constructor(options: DatabaseReleaseOptions) {
+    const installation = options.installation ?? Bun.env.BASIS_MANAGED_DATABASE_INSTALL
     this.#allowSourceDrift = options.allowSourceDrift === true
-    this.#database = directories('database')
+    this.#database = directories('database', installation)
     this.#graph = options.graph
     this.#migrations = resolve(options.migrations)
-    this.#service = new ManagedPostgresService()
+    this.#service = new ManagedPostgresService({
+      ...(options.image === undefined ? {} : { image: options.image }),
+      ...(installation === undefined ? {} : { installation }),
+    })
   }
 
   /**
@@ -505,11 +633,37 @@ export class DatabaseRelease {
   /**
    * Apply the checked-in release through a disposable, verified candidate.
    *
-   * The caller must first take the application offline. The live database is
-   * never mutated before a verified candidate is ready for cutover.
+   * Standalone callers must first take the application offline. The live
+   * database is never mutated before a verified candidate is ready for cutover.
    * @returns The committed release result.
    */
   async apply(): Promise<ReleaseResult> {
+    return await this.#apply(null)
+  }
+
+  /**
+   * Acquire exclusive ownership of this release's managed installation.
+   * @returns The held installation lease.
+   */
+  async acquireOwnership(): Promise<InstallationLease> {
+    return await InstallationLease.acquire(this.#service.installation)
+  }
+
+  /**
+   * Apply the checked-in release under an already-held installation lease.
+   * @param lease - Confirmed ownership of this coordinator's installation.
+   * @returns The committed release result.
+   */
+  async applyOwned(lease: InstallationLease): Promise<ReleaseResult> {
+    return await this.#apply(lease.assertOwnership(this.#service.installation))
+  }
+
+  /**
+   * Apply the checked-in release through a disposable, verified candidate.
+   * @param ownedLease - Already-held installation ownership, or null to acquire it.
+   * @returns The committed release result.
+   */
+  async #apply(ownedLease: InstallationLease | null): Promise<ReleaseResult> {
     let release: LoadedRelease
     try {
       release = await loadRelease(this.#migrations, this.#graph)
@@ -533,7 +687,7 @@ export class DatabaseRelease {
         throw new ReleaseError(recordedFailure)
       }
       phase = 'lock'
-      unlock = await this.#lock()
+      if (ownedLease === null) unlock = await this.#lock()
       const connection = await this.#service.ensure(false)
       sourceSql = new BunSQL(connection.ownerUrl)
       await sourceSql.connect()
@@ -854,42 +1008,7 @@ export class DatabaseRelease {
    * @returns The unlock callback.
    */
   async #lock(): Promise<() => Promise<void>> {
-    const file = await this.#database.file(LOCK)
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const handle = await open(file, 'wx', 0o600)
-        try {
-          await handle.writeFile(`${process.pid}\n${new Date().toISOString()}\n`)
-        } finally {
-          await handle.close()
-        }
-        return async () => { await unlink(file).catch(() => undefined) }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        const owner = Number((await readFile(file, 'utf8')).split('\n')[0])
-        if (Number.isInteger(owner) && owner > 0 && await alive(owner)) {
-          throw new Error(
-            `Database release is already locked by process ${owner}`,
-            { cause: error },
-          )
-        }
-        await unlink(file).catch(() => undefined)
-      }
-    }
-    throw new Error('Database release lock could not be acquired')
-  }
-}
-
-/**
- * Whether a process is still alive on this host.
- * @param pid - Process id.
- * @returns `true` when the process exists.
- */
-async function alive(pid: number): Promise<boolean> {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
+    const lease = await this.acquireOwnership()
+    return async () => { await lease.release() }
   }
 }

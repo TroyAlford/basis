@@ -8,11 +8,11 @@ When modifying an existing subsystem, first find the nearest implementation of t
 
 ## DDL and schema generation
 
-Inspect `Schema.test.ts` and `Schema.e2e.ts` for complete plan operations and drift assertions. Use the `DDL.plan` and `DDL.review` outputs as complete structures rather than fragment checks.
+Inspect `Schema.test.ts` for complete plan operations and drift assertions; `ServerDatabase.e2e.ts` proves the startup release lifecycle. Use the `DDL.plan` and `DDL.review` outputs as complete structures rather than fragment checks.
 
 ## Migration behavior
 
-`Migration.e2e.ts` is the migration proof.
+`ServerDatabase.e2e.ts` is the startup release lifecycle proof. Use `Release.test.ts` and `Schema.test.ts` for planner, verification, and readiness internals, and reuse those existing DDL fixtures rather than testing migration mechanics through the server.
 
 ## Authorization and identity
 
