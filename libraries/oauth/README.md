@@ -6,14 +6,14 @@ The package owns one capability: **`Identity`**, a stateless identity cookie who
 
 ## Public surface
 
-Two exports, and nothing else:
+Two consumer entrypoints, and nothing else:
 
-| Export           | Kind                                            |
-| ---------------- | ----------------------------------------------- |
-| `Identity`       | The identity capability                         |
-| `Identity.Scope` | The two cookie scopes, `Domain` and `Subdomain` |
+| Entrypoint            | Export                       | Kind                       |
+| --------------------- | ---------------------------- | -------------------------- |
+| `basis/oauth`         | `Identity`, `Identity.Scope` | Server identity capability |
+| `basis/oauth/browser` | `signIn`, `embedded`, types  | Browser sign-in mechanism  |
 
-Everything else is internal implementation and is deliberately not re-exported: the crypto scheme, the blob layout, the cookie serializer, the hostname parser, and the resolved client credentials. Consumers must not need to know about crypto, cookie names, serialization, scoping mechanics, or hostname parsing.
+Everything else is internal implementation and is deliberately not re-exported: the crypto scheme, the blob layout, the cookie serializer, the hostname parser, and the resolved client credentials. Consumers must not need to know about crypto, cookie names, serialization, scoping mechanics, or hostname parsing. `basis/oauth/browser` is a separate entrypoint so a client bundle never pulls the server-only identity cookie and its `node:crypto` implementation.
 
 ## Usage
 
@@ -64,5 +64,9 @@ The AES key is SHA-256 over the ownership namespace `basis/oauth/identity`, the 
 
 `basis/server` builds on `Identity`:
 
-- `server.oauth(options)` mounts a provider-agnostic authorization-code flow at `/api/oauth/login`, `/api/oauth/callback`, and `/api/oauth/logout`. Provider specifics (`authorize`, `exchange`, `identity`) are injected; the flow owns the CSRF state cookie, the redirects, and the session cookie. See the `@basis/server` README.
+- `server.oauth(options)` mounts a provider-agnostic authorization-code flow at `/api/oauth/login`, `/api/oauth/callback`, `/api/oauth/complete`, and `/api/oauth/logout`. Provider specifics (`authorize`, `exchange`, `identity`) are injected; the flow owns the CSRF state cookie, the redirects, and the session cookie. See the `@basis/server` README.
 - Configuring `server.oauth(...)` (or `server.identity(...)`) verifies every UI request and embeds the signed-in user id as `runtime.identity`, so a consumer frontend reads it from its standard runtime context with no fetch of its own.
+
+## Browser sign-in
+
+`basis/oauth/browser` provides `signIn()` for the same flow. A top-level application navigates to the login endpoint; an embedded application opens it in a popup. A popup returns to the Basis-owned same-origin completion surface, which notifies the originating window and closes. A completion report is never proof of authentication: the application revalidates its server session before showing signed-in state. See the OAuth documentation for modes, cancellation and blocked-popup outcomes, and the embedding and cookie-policy prerequisites.

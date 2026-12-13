@@ -19,9 +19,28 @@ const identity = new Identity({
 
 `provider` names the cookie (`auth.github`, `auth.discord`), so host-only cookies from different providers cannot collide. `identity.set(request, headers, userId)` signs a user in; `set(..., null)` signs out. `identity.get(request)` returns the verified user id or `null`. The cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, and host-only by default, with a 30-day lifetime. `Identity.Scope.Domain` shares it with the parent domain where applicable.
 
+## Browser sign-in
+
+`basis/oauth/browser` is the canonical browser entry point for the same server flow:
+
+```ts
+import { signIn } from 'basis/oauth/browser'
+
+const result = await signIn()
+if (result.status === 'complete') await revalidateSession()
+```
+
+`signIn()` selects the presentation automatically: a top-level application navigates the page to `/api/oauth/login`, while an application embedded in a frame opens that endpoint in a popup. Call it from the user's sign-in gesture; the helper opens the popup synchronously, before it awaits anything. `mode: 'popup'` and `mode: 'redirect'` force either behavior when the automatic choice is not what the application needs. `returnTo` is the top-level destination and the popup completion surface's fallback target.
+
+A popup returns to Basis's same-origin `/api/oauth/complete` surface. That page reports the completion to the originating window with `postMessage` — validating both the message origin and the originating window — and on a same-origin `BroadcastChannel` fallback for providers that sever the opener relationship. It closes the popup where the browser allows it, and it never transmits a credential, authorization code, access token, or session cookie value.
+
+A completion report is **not** authentication. Revalidate through the server session contract — the verified user id embedded as `runtime.identity`, or an application endpoint that reads the verified identity — before presenting authenticated state. A cancellation, blocked popup, provider failure, or severed opener is reported as `cancelled`, `blocked`, `failed`, or an explicit top-level fallback; none is reported as success.
+
+**Embedding prerequisites.** The embedding document must allow popups (`allow-popups` when the frame is sandboxed), and the application's session cookie must be available to the embedded frame. A browser that blocks or partitions third-party cookies cannot deliver that cookie into a frame on another site; use `signIn({ mode: 'redirect' })` from a top-level window. A provider that sends `Cross-Origin-Opener-Policy: same-origin` severs the opener relationship; the completion surface still broadcasts on the same-origin channel and offers the top-level fallback.
+
 ## Server integration
 
-`server.oauth` mounts `/api/oauth/login`, `/api/oauth/callback`, and `/api/oauth/logout`, owns the CSRF state cookie and redirects, and verifies the session capability. The login and callback requests are passed to `authorize` and `exchange`, so the redirect URI follows the host the flow started on. A `returnTo` query parameter on login or logout may be a relative path or an absolute URL on the request origin or an explicitly trusted `returnToDomains` boundary; the flow stores it for the callback and rejects external targets, alternate protocols, alternate ports, and unconfigured hosts.
+`server.oauth` mounts `/api/oauth/login`, `/api/oauth/callback`, `/api/oauth/complete`, and `/api/oauth/logout`, owns the CSRF state cookie and redirects, and verifies the session capability. The login and callback requests are passed to `authorize` and `exchange`, so the redirect URI follows the host the flow started on. A `returnTo` query parameter on login or logout may be a relative path or an absolute URL on the request origin or an explicitly trusted `returnToDomains` boundary; the flow stores it for the callback and rejects external targets, alternate protocols, alternate ports, and unconfigured hosts. A login with a `popup` attempt records the correlation attempt and returns the popup to the completion surface instead of the application; all other login behavior is unchanged.
 
 ```ts
 const callbackFor = (request: Request): string =>

@@ -23,6 +23,7 @@
     "./logger": "./consumer/logger.ts",
     "./markdown": "./consumer/markdown.ts",
     "./oauth": "./consumer/oauth.ts",
+    "./oauth/browser": "./consumer/oauth-browser.ts",
     "./package.json": "./package.json",
     "./react": "./consumer/react.ts",
     "./react/hmr": "./consumer/react-hmr.ts",

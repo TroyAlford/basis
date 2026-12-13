@@ -1244,8 +1244,8 @@ export class Server<
   /**
    * Mounts a provider-agnostic OAuth sign-in flow.
    *
-   * Registers `/api/oauth/login`, `/api/oauth/callback`, and
-   * `/api/oauth/logout`, and wires the flow's session capability into the
+   * Registers `/api/oauth/login`, `/api/oauth/callback`, `/api/oauth/complete`,
+   * and `/api/oauth/logout`, and wires the flow's session capability into the
    * server so the signed-in identity is embedded into the SPA runtime context
    * automatically.
    * @param options - Provider seams, the session capability, and policy.
@@ -1283,6 +1283,7 @@ export class Server<
     this.identity(options.session)
     this.#api([HttpVerb.Get], 'oauth/login', (_params, { request }) => flow.login(request), false)
     this.#api([HttpVerb.Get], 'oauth/callback', (_params, { request }) => flow.callback(request), false)
+    this.#api([HttpVerb.Get], 'oauth/complete', () => flow.completion(), false)
     this.#api([HttpVerb.Get], 'oauth/logout', (_params, { request }) => flow.logout(request), false)
     return this
   }
