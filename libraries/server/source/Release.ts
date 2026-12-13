@@ -1,6 +1,8 @@
 import { SQL as BunSQL } from 'bun'
+import { dlopen, FFIType } from 'bun:ffi'
 import { randomUUID } from 'node:crypto'
-import { access, open, readFile, rm, unlink } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
+import { access, open, readFile, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { Directory } from '../../utilities'
 import { checksum, directories } from '../../utilities'
@@ -385,6 +387,45 @@ export class ReleaseError extends Error {
   }
 }
 
+/** Nonblocking exclusive advisory-lock operation shared by Linux and macOS. */
+const LOCK_EXCLUSIVE_NONBLOCKING = 2 | 4
+type Flock = (descriptor: number, operation: number) => number
+let systemFlock: Flock | null = null
+let systemFlockLibrary: ReturnType<typeof dlopen> | null = null
+
+/**
+ * Resolve the host's nonblocking advisory lock primitive.
+ * @returns The `flock` function.
+ * @throws {Error} When the host does not expose a supported Unix advisory lock.
+ */
+function resolveSystemFlock(): Flock {
+  if (systemFlock !== null) return systemFlock
+  const libraries = process.platform === 'darwin'
+    ? ['libSystem.B.dylib']
+    : process.platform === 'linux'
+      ? ['libc.so.6', 'libc.so']
+      : []
+  if (libraries.length === 0) {
+    throw new Error('Managed database installation ownership requires Linux or macOS')
+  }
+  const failures: unknown[] = []
+  for (const library of libraries) {
+    try {
+      systemFlockLibrary = dlopen(library, {
+        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      })
+      systemFlock = systemFlockLibrary.symbols.flock as Flock
+      return systemFlock
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  throw new Error(
+    'Managed database installation ownership requires the host flock advisory lock',
+    { cause: new AggregateError(failures) },
+  )
+}
+
 /**
  * One exclusive ownership lease for a managed installation.
  *
@@ -394,20 +435,17 @@ export class ReleaseError extends Error {
 export class InstallationLease {
   /** Normalized installation root. */
   readonly installation: string
-  readonly #file: string
-  readonly #token: string
+  readonly #handle: FileHandle
   #released = false
 
   /**
    * Create a held lease.
    * @param installation - Normalized installation root.
-   * @param file - Lock file path.
-   * @param token - Unique content token for idempotent release.
+   * @param handle - Open descriptor holding the advisory lock.
    */
-  private constructor(installation: string, file: string, token: string) {
+  private constructor(installation: string, handle: FileHandle) {
     this.installation = installation
-    this.#file = file
-    this.#token = token
+    this.#handle = handle
   }
 
   /**
@@ -419,31 +457,24 @@ export class InstallationLease {
   static async acquire(installation: string): Promise<InstallationLease> {
     const normalized = resolve(installation)
     const file = await directories('database', normalized).file(LOCK)
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = randomUUID()
-      try {
-        const handle = await open(file, 'wx', 0o600)
-        try {
-          await handle.writeFile(`${process.pid}\n${new Date().toISOString()}\n${token}\n`)
-        } finally {
-          await handle.close()
-        }
-        return new InstallationLease(normalized, file, token)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    let handle: FileHandle | null = null
+    try {
+      handle = await open(file, 'a+', 0o600)
+      const locked = resolveSystemFlock()(handle.fd, LOCK_EXCLUSIVE_NONBLOCKING)
+      if (locked !== 0) {
         const content = await readFile(file, 'utf8').catch(() => null)
-        if (content === null) continue
-        const owner = Number(content.split('\n')[0])
-        if (Number.isInteger(owner) && owner > 0 && await alive(owner)) {
-          throw new Error(
-            `Managed database installation is already owned by process ${owner}`,
-            { cause: error },
-          )
-        }
-        await unlink(file).catch(() => undefined)
+        const owner = Number(content?.split('\n')[0])
+        const detail = Number.isInteger(owner) && owner > 0 ? ` by process ${owner}` : ''
+        throw new Error(`Managed database installation is already owned${detail}`)
       }
+      const token = randomUUID()
+      await handle.truncate(0)
+      await handle.writeFile(`${process.pid}\n${new Date().toISOString()}\n${token}\n`)
+      return new InstallationLease(normalized, handle)
+    } catch (error) {
+      await handle?.close().catch(() => undefined)
+      throw error
     }
-    throw new Error('Managed database installation ownership could not be acquired')
   }
 
   /**
@@ -465,8 +496,7 @@ export class InstallationLease {
   async release(): Promise<void> {
     if (this.#released) return
     this.#released = true
-    const content = await readFile(this.#file, 'utf8').catch(() => null)
-    if (content?.includes(this.#token)) await unlink(this.#file).catch(() => undefined)
+    await this.#handle.close().catch(() => undefined)
   }
 }
 
@@ -980,19 +1010,5 @@ export class DatabaseRelease {
   async #lock(): Promise<() => Promise<void>> {
     const lease = await this.acquireOwnership()
     return async () => { await lease.release() }
-  }
-}
-
-/**
- * Whether a process is still alive on this host.
- * @param pid - Process id.
- * @returns `true` when the process exists.
- */
-async function alive(pid: number): Promise<boolean> {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
