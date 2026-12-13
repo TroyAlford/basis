@@ -1,7 +1,8 @@
+import { tempDirectory } from 'basis/testing'
 import { describe, expect, test } from 'bun:test'
 import type { PostgresBackup } from './PostgresOperations'
 import type { ReleaseFailure } from './Release'
-import { classifyReleaseFailure, planReleaseFailureRecovery, planReleaseRetry } from './Release'
+import { classifyReleaseFailure, InstallationLease, planReleaseFailureRecovery, planReleaseRetry } from './Release'
 
 describe('release failure classification', () => {
   test('classifies fixed retryable phases', () => {
@@ -85,5 +86,33 @@ describe('release retry and cleanup decisions', () => {
       promoting: false,
       sourceStopped: false,
     })).toEqual({ recordFailure: false, removeCandidate: false, restartSource: false })
+  })
+})
+
+describe('installation ownership', () => {
+  test('excludes a second live owner and becomes reusable after release', async () => {
+    const root = tempDirectory('basis-installation-lease')
+    const otherRoot = tempDirectory('basis-installation-lease-other')
+    const first = await InstallationLease.acquire(root)
+    try {
+      await expect(InstallationLease.acquire(root))
+        .rejects.toThrow(`already owned by process ${process.pid}`)
+      const other = await InstallationLease.acquire(otherRoot)
+      try {
+        expect(other.assertOwnership(otherRoot)).toBe(other)
+        expect(() => other.assertOwnership(root))
+          .toThrow('belongs to a different installation')
+      } finally {
+        await other.release()
+      }
+    } finally {
+      await first.release()
+    }
+
+    const reused = await InstallationLease.acquire(root)
+    expect(reused.assertOwnership(root)).toBe(reused)
+    await reused.release()
+    await reused.release()
+    expect(() => first.assertOwnership(root)).toThrow('has been released')
   })
 })

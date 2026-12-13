@@ -1,20 +1,22 @@
 import { tempDirectory } from 'basis/testing'
 import { runAsync } from 'basis/utilities'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
-import { existsSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startServer as startFixtureServer } from '../../testing/server'
 import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
 import { Builder } from './Builder'
+import type { Database } from './Database'
 import { NullDatabase } from './Database'
 import type { ExecutionAssociation } from './ExecutionAssociation'
 import { EXECUTION_HEADER, registerExecution, removeExecution } from './ExecutionAssociation'
 import { Graph } from './Graph'
+import type { InstallationLease } from './Release'
 import { DatabaseRelease } from './Release'
-import type { MigrationArtifact } from './Schema'
-import { physicalHash } from './Schema'
+import type { MigrationArtifact, PhysicalSchema } from './Schema'
+import { DDL, physicalHash } from './Schema'
 import { Server } from './Server'
 
 /*
@@ -485,6 +487,70 @@ function restoreEnv(previous: Readonly<Record<string, string | undefined>>): voi
   }
 }
 
+/**
+ * Build the canonical empty physical catalog for a disposable test migration.
+ * @returns The empty physical schema.
+ */
+function emptyPhysicalSchema(): PhysicalSchema {
+  return {
+    constraints: [],
+    extensions: [],
+    functions: [],
+    grants: [],
+    policies: [],
+    roles: [],
+    schemas: ['public'],
+    tables: [],
+    triggers: [],
+  }
+}
+
+/**
+ * Write one reviewed migration release beneath a test application root.
+ * @param root - Application root.
+ * @param graph - Graph the artifact must reach.
+ * @returns The reviewed artifact.
+ */
+function writeReleaseFixture(root: string, graph: Graph): MigrationArtifact {
+  const artifact = DDL.review(DDL.plan({
+    actual: emptyPhysicalSchema(),
+    appRole: 'basis_app',
+    desired: graph,
+    superuser: true,
+  }), {
+    appRole: 'basis_app',
+    schema: graph.schema,
+    superuser: true,
+    version: '0001',
+  })
+  const directory = join(root, 'migrations')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, '0001.json'), `${JSON.stringify(artifact, null, 2)}\n`)
+  writeFileSync(join(directory, 'manifest.json'), `${JSON.stringify({
+    migrations: ['0001.json'],
+    version: 'test-release',
+  }, null, 2)}\n`)
+  return artifact
+}
+
+/**
+ * Create a promise with externally controlled settlement.
+ * @returns The promise and its settlement functions.
+ */
+function deferred<T>(): {
+  promise: Promise<T>,
+  reject: (reason?: unknown) => void,
+  resolve: (value: T | PromiseLike<T>) => void,
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((settle, fail) => {
+    resolve = settle
+    reject = fail
+  })
+  return { promise, reject, resolve }
+}
+
 describe('Server graph configuration', () => {
   test('accepts Graph-derived database configuration without a second model', () => {
     const graph = new Graph({ entities: [{ fields: [], name: 'Note' }] })
@@ -701,7 +767,7 @@ describe('Server graph configuration', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
-  test('prepared startup bypasses the autonomous release coordinator', async () => {
+  test('prepared startup connects the prepared database without autonomous release', async () => {
     const graph = new Graph({
       entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
       schema: 'public',
@@ -712,8 +778,18 @@ describe('Server graph configuration', () => {
       superuser: true,
       targetHash: physicalHash(graph.physicalSchema('basis_app', true)),
     } as MigrationArtifact
+    let connected = false
+    let closed = false
+    const database = {
+      close: async () => { closed = true },
+      get closed() { return closed },
+      connect: async () => { connected = true },
+    } as unknown as Database
     const apply = spyOn(DatabaseRelease.prototype, 'apply').mockImplementation(async () => {
       throw new Error('prepared startup must not run a release')
+    })
+    const acquire = spyOn(DatabaseRelease.prototype, 'acquireOwnership').mockImplementation(async () => {
+      throw new Error('prepared startup must not acquire installation ownership')
     })
     const server = new Server()
       .root(fixtureRoot)
@@ -723,14 +799,81 @@ describe('Server graph configuration', () => {
         logger: new Logger({ silent: true }),
         port: 0,
         signals: false,
-      }, { artifact, database: new NullDatabase() })
+      }, { artifact, database })
 
     try {
-      await expect(server.ready()).rejects.toThrow('Schema readiness requires a database')
+      await expect(server.ready()).rejects.toThrow('No administrative database connection is configured')
+      expect(connected).toBe(true)
+      expect(closed).toBe(true)
       expect(apply).not.toHaveBeenCalled()
+      expect(acquire).not.toHaveBeenCalled()
     } finally {
       apply.mockRestore()
+      acquire.mockRestore()
       await server.shutdown()
+    }
+  })
+
+  test('shutdown waits for an in-flight release before relinquishing ownership', async () => {
+    const graph = new Graph({
+      entities: [{ fields: [{ field: 'title', type: 'String' }], name: 'Note' }],
+      schema: 'public',
+    })
+    const root = tempDirectory('basis-release-shutdown')
+    writeReleaseFixture(root, graph)
+    const apply = deferred<{ applied: string[], changed: boolean, warnings: never[] }>()
+    const started = deferred<undefined>()
+    let released = false
+    let startupRan = false
+    const lease = {
+      assertOwnership: () => lease,
+      release: async () => { released = true },
+    } as unknown as InstallationLease
+    const acquire = spyOn(DatabaseRelease.prototype, 'acquireOwnership').mockResolvedValue(lease)
+    const owned = spyOn(DatabaseRelease.prototype, 'applyOwned').mockImplementation(async () => {
+      started.resolve(undefined)
+      return await apply.promise
+    })
+    const autonomous = spyOn(DatabaseRelease.prototype, 'apply').mockImplementation(async () => {
+      throw new Error('owned startup must not acquire a second release lease')
+    })
+    const server = new Server()
+      .root(root)
+      .graph(graph)
+      .lifecycle({ startup: () => { startupRan = true } })
+      .start({
+        hostname: '127.0.0.1',
+        logger: new Logger({ silent: true }),
+        port: 0,
+        signals: false,
+      })
+    const connect = spyOn(server.db, 'connect')
+    const ready = server.ready().catch(() => undefined)
+
+    try {
+      const shutdown = server.shutdown()
+      let settled = false
+      void shutdown.then(() => { settled = true })
+      await started.promise
+      expect(settled).toBe(false)
+      expect(acquire).toHaveBeenCalledTimes(1)
+      expect(owned).toHaveBeenCalledTimes(1)
+      expect(autonomous).not.toHaveBeenCalled()
+      expect(released).toBe(false)
+
+      apply.resolve({ applied: [], changed: false, warnings: [] })
+      await shutdown
+      await ready
+      expect(released).toBe(true)
+      expect(connect).not.toHaveBeenCalled()
+      expect(startupRan).toBe(false)
+    } finally {
+      await server.shutdown()
+      connect.mockRestore()
+      acquire.mockRestore()
+      owned.mockRestore()
+      autonomous.mockRestore()
+      await rm(root, { force: true, recursive: true })
     }
   })
 })

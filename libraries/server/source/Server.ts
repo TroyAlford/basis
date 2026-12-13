@@ -42,6 +42,7 @@ import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIc
 import type { Graph } from './Graph'
 import type { OAuthIdentity, OAuthOptions } from './OAuth'
 import { OAuth } from './OAuth'
+import type { InstallationLease } from './Release'
 import { DatabaseRelease } from './Release'
 import type { MigrationArtifact } from './Schema'
 import { DDL, physicalHash } from './Schema'
@@ -204,6 +205,7 @@ export class Server<
   #closing: Promise<void> | null = null
   #database: Database = new NullDatabase()
   #databaseOptions: DatabaseOptions | null = null
+  #databaseStartupRun: Promise<void> = Promise.resolve()
   #executionEnabled = false
   #lifecycleShutdown: LifecycleHandler[] = []
   #lifecycleShutdownRun: Promise<void> | null = null
@@ -224,6 +226,7 @@ export class Server<
   #favIconOptions: IconOptions = {}
   #icons: IconRegistry = {}
   #identity: Identity | null = null
+  #installationLease: InstallationLease | null = null
   #logger: ILogger = new Logger()
   #mounts: StaticMount[] = []
   #ready: Promise<void> = Promise.resolve()
@@ -1038,6 +1041,7 @@ export class Server<
     if (prepared) this.#assertPreparedArtifact(prepared.artifact)
     this.#executionEnabled = prepared?.execution ?? false
     assertBasisServerCompatible()
+    this.#databaseStartupRun = Promise.resolve()
     this.#lifecycleStartupRun = null
     this.#lifecycleShutdownRun = null
     this.#stopping = false
@@ -1118,6 +1122,7 @@ export class Server<
       })
     }
     const databaseReady = this.#databaseReady(prepared !== undefined)
+    this.#databaseStartupRun = databaseReady
 
     const shell = writeDevShell({ directory, entrypoints, title: this.#title })
     const routes = {
@@ -1192,9 +1197,11 @@ export class Server<
 
     if (!this.#closing) {
       const closing = (async () => {
+        await this.#databaseStartupRun.catch(() => undefined)
         await this.#lifecycleStartupRun?.catch(() => undefined)
         await this.#runLifecycleShutdown()
         await this.#database.close()
+        await this.#releaseInstallationOwnership()
       })()
       void closing.catch((error: unknown) => {
         const failure = error instanceof Error ? error : new Error(String(error))
@@ -1693,16 +1700,26 @@ export class Server<
       return Promise.resolve()
     }
     return (async () => {
-      if (!prepared && this.#graph) await this.#releaseDatabase()
-      await this.#database.connect()
-      if (!this.#schemaExpectation) {
-        if (this.#graph) {
-          throw new Error('Graph-backed startup did not resolve a reviewed database release')
+      try {
+        if (!prepared && this.#graph) await this.#releaseDatabase()
+        if (this.#stopping) throw new Error('Basis: startup interrupted by shutdown')
+        await this.#database.connect()
+        if (!this.#schemaExpectation) {
+          if (this.#graph) {
+            throw new Error('Graph-backed startup did not resolve a reviewed database release')
+          }
+          return
         }
-        return
+        this.#assertArtifactMatchesGraph(this.#schemaExpectation)
+        await this.#verifySchemaReadiness(this.#schemaExpectation)
+      } catch (error) {
+        await this.#database.close().catch((closeError: unknown) => {
+          const failure = closeError instanceof Error ? closeError : new Error(String(closeError))
+          this.#logger.error(`database close after failed startup failed: ${failure.message}`)
+        })
+        await this.#releaseInstallationOwnership()
+        throw error
       }
-      this.#assertArtifactMatchesGraph(this.#schemaExpectation)
-      await this.#verifySchemaReadiness(this.#schemaExpectation)
     })()
   }
 
@@ -1730,7 +1747,9 @@ export class Server<
       ...(image === undefined ? {} : { image }),
       ...(installation === null ? {} : { installation }),
     })
-    const result = await release.apply()
+    const ownership = await release.acquireOwnership()
+    this.#installationLease = ownership
+    const result = await release.applyOwned(ownership)
     this.#schemaExpectation = model.artifact
     for (const warning of result.warnings) {
       this.#logger.warn(`database release cleanup (${warning.resource}): ${warning.message}`)
@@ -1738,6 +1757,21 @@ export class Server<
     this.#logger.info(result.changed
       ? `database release applied: ${result.applied.join(', ')}`
       : 'database release is current')
+  }
+
+  /**
+   * Release this process's managed-installation ownership.
+   */
+  async #releaseInstallationOwnership(): Promise<void> {
+    const lease = this.#installationLease
+    this.#installationLease = null
+    if (lease === null) return
+    try {
+      await lease.release()
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error))
+      this.#logger.error(`database installation ownership release failed: ${failure.message}`)
+    }
   }
 
   /**

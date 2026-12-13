@@ -7,7 +7,7 @@ import { startServer } from '../../testing/server'
 import { Action, Graph, Security } from './Graph'
 import { managedDatabaseIdentity } from './ManagedPostgresService'
 import type { MigrationArtifact, PhysicalSchema } from './Schema'
-import { DDL } from './Schema'
+import { artifactChecksum, DDL } from './Schema'
 
 const APP_ROLE = 'basis_app'
 const repositoryRoot = join(import.meta.dir, '..', '..', '..')
@@ -247,31 +247,35 @@ function prepareUpgradeArtifact(
 }
 
 /**
- * Write an artifact whose first operation fails after checksum review.
- * @param graph - Application Graph.
- * @returns The reviewed failing artifact.
+ * Build a reviewed upgrade whose first operation fails after checksum review.
+ * @param actual - Live physical schema of the successful baseline.
+ * @param initial - Initial Graph.
+ * @param upgraded - Upgraded Graph.
+ * @param initialArtifact - Applied initial artifact.
+ * @returns The reviewed failing upgrade artifact.
  */
-function failingArtifact(graph: Graph): MigrationArtifact {
-  const plan = DDL.plan({
-    actual: EMPTY_PHYSICAL_SCHEMA,
-    appRole: APP_ROLE,
-    desired: graph,
-    superuser: true,
-  })
-  const [first] = plan.operations
+function failingUpgradeArtifact(
+  actual: PhysicalSchema,
+  initial: Graph,
+  upgraded: Graph,
+  initialArtifact: MigrationArtifact,
+): MigrationArtifact {
+  const reviewed = prepareUpgradeArtifact(actual, initial, upgraded, initialArtifact)
+  const [first] = reviewed.operations
   if (first === undefined) throw new Error('expected at least one migration operation')
-  return DDL.review({
-    ...plan,
-    operations: [
-      { ...first, sql: 'SELECT * FROM "BasisMissingMigrationTable"' },
-      ...plan.operations.slice(1),
-    ],
-  }, {
-    appRole: APP_ROLE,
-    schema: graph.schema,
-    superuser: true,
-    version: '0001-failing',
-  })
+  const operations = [
+    { ...first, sql: 'SELECT * FROM "BasisMissingMigrationTable"' },
+    ...reviewed.operations.slice(1),
+  ]
+  const failing = {
+    ...reviewed,
+    operations,
+    version: '0002-failing',
+  }
+  return {
+    ...failing,
+    checksum: artifactChecksum(failing),
+  }
 }
 
 /**
@@ -388,7 +392,6 @@ test('ordinary Server.start applies a reviewed upgrade and reuses a current data
       entry: './serve.ts',
       env: { APP_VERSION: 'v1', BASIS_MANAGED_DATABASE_INSTALL: root },
     })
-    let actual: PhysicalSchema
     try {
       expect(await (await fetch(`${first.url}/api/startup`)).json()).toMatchObject({ rows: [] })
       const created = await fetch(`${first.url}/api/notes`, {
@@ -397,15 +400,25 @@ test('ordinary Server.start applies a reviewed upgrade and reuses a current data
         method: 'POST',
       })
       expect(created.status).toBe(200)
-      actual = await (await fetch(`${first.url}/api/schema`)).json() as PhysicalSchema
+      const actual = await (await fetch(`${first.url}/api/schema`)).json() as PhysicalSchema
+      const upgradeArtifact = prepareUpgradeArtifact(actual, initial, upgraded, initialArtifact)
+      writeGraph(root, upgraded)
+      writeServer(root, ['label', 'sortOrder'])
+      writeMigrations(root, [initialArtifact, upgradeArtifact], ['0001-initial', '0002-upgrade'])
+
+      await expect(startServer({
+        cwd: root,
+        entry: './serve.ts',
+        env: { APP_VERSION: 'v2', BASIS_MANAGED_DATABASE_INSTALL: root },
+      })).rejects.toThrow(/already owned by process/iu)
+
+      expect(await (await fetch(`${first.url}/api/schema`)).json()).toEqual(actual)
+      expect(await (await fetch(`${first.url}/api/notes`)).json()).toEqual([
+        { label: 'preserved' },
+      ])
     } finally {
       await first.stop()
     }
-
-    const upgradeArtifact = prepareUpgradeArtifact(actual, initial, upgraded, initialArtifact)
-    writeGraph(root, upgraded)
-    writeServer(root, ['label', 'sortOrder'])
-    writeMigrations(root, [initialArtifact, upgradeArtifact], ['0001-initial', '0002-upgrade'])
 
     const second = await startServer({
       cwd: root,
@@ -465,23 +478,64 @@ test('invalid migration history fails readiness before serving the application',
   }
 })
 
-test('failed startup migration prevents readiness and preserves release recovery', async () => {
+test('failed upgrade migration preserves the prior release and restarts the old application', async () => {
   const root = applicationRoot()
-  const graph = initialGraph()
+  const initial = initialGraph()
+  const upgraded = upgradedGraph()
   try {
-    const artifact = failingArtifact(graph)
-    writeGraph(root, graph)
+    const initialArtifact = prepareInitialArtifact(initial)
+    writeGraph(root, initial)
     writeServer(root, ['label'])
-    writeMigrations(root, [artifact], ['0001-failing'])
+    writeMigrations(root, [initialArtifact], ['0001-initial'])
+
+    const baseline = await startServer({
+      cwd: root,
+      entry: './serve.ts',
+      env: { APP_VERSION: 'v1', BASIS_MANAGED_DATABASE_INSTALL: root },
+    })
+    let actual: PhysicalSchema
+    try {
+      expect(await (await fetch(`${baseline.url}/api/startup`)).json()).toMatchObject({ rows: [] })
+      const created = await fetch(`${baseline.url}/api/notes`, {
+        body: JSON.stringify({ label: 'preserved' }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      })
+      expect(created.status).toBe(200)
+      actual = await (await fetch(`${baseline.url}/api/schema`)).json() as PhysicalSchema
+    } finally {
+      await baseline.stop()
+    }
+
+    const failing = failingUpgradeArtifact(actual, initial, upgraded, initialArtifact)
+    writeGraph(root, upgraded)
+    writeServer(root, ['label', 'sortOrder'])
+    writeMigrations(root, [initialArtifact, failing], ['0001-initial', '0002-failing'])
 
     await expect(startServer({
       cwd: root,
       entry: './serve.ts',
-      env: { BASIS_MANAGED_DATABASE_INSTALL: root },
+      env: { APP_VERSION: 'v2', BASIS_MANAGED_DATABASE_INSTALL: root },
     })).rejects.toThrow(/BasisMissingMigrationTable|missing relation|exited before ready/iu)
 
     expect(existsSync(join(root, '.basis', 'database', 'release-failure.json'))).toBe(true)
     expect(await candidateVolumes(root)).toEqual([])
+
+    writeGraph(root, initial)
+    writeServer(root, ['label'])
+    writeMigrations(root, [initialArtifact], ['0001-initial'])
+    const recovered = await startServer({
+      cwd: root,
+      entry: './serve.ts',
+      env: { APP_VERSION: 'v1', BASIS_MANAGED_DATABASE_INSTALL: root },
+    })
+    try {
+      expect(await (await fetch(`${recovered.url}/api/startup`)).json()).toMatchObject({
+        rows: [{ label: 'preserved' }],
+      })
+    } finally {
+      await recovered.stop()
+    }
   } finally {
     await removeService(root)
   }
