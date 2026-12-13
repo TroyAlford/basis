@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
-import type { SignInResult } from './browser'
+import type { SignInHandle, SignInOptions, SignInResult } from './browser'
 import { embedded, signIn } from './browser'
 
 /** One fake popup window accepted by the helper. */
@@ -8,6 +8,7 @@ class FakePopup {
   close = jest.fn((): void => {
     this.closed = true
   })
+  postMessage = jest.fn()
 }
 
 /** One fake same-origin completion channel. */
@@ -24,11 +25,25 @@ class FakeChannel {
 
 /**
  * Install a popup-returning `window.open` stub.
- * @param popup - The window it returns.
+ * @returns The stub and the popups it creates.
+ */
+function stubOpen(): { open: ReturnType<typeof jest.fn>, popups: FakePopup[] } {
+  const popups: FakePopup[] = []
+  const open = jest.fn(() => {
+    const popup = new FakePopup()
+    popups.push(popup)
+    return popup
+  })
+  Object.defineProperty(window, 'open', { configurable: true, value: open })
+  return { open, popups }
+}
+
+/**
+ * Block the popup window.
  * @returns The stub.
  */
-function stubOpen(popup: Window | null): ReturnType<typeof jest.fn> {
-  const open = jest.fn(() => popup)
+function stubBlocked(): ReturnType<typeof jest.fn> {
+  const open = jest.fn(() => null)
   Object.defineProperty(window, 'open', { configurable: true, value: open })
   return open
 }
@@ -37,10 +52,17 @@ function stubOpen(popup: Window | null): ReturnType<typeof jest.fn> {
  * Build a completion message for one attempt.
  * @param attempt - Correlation identifier.
  * @param status - Reported status.
+ * @param reason - Optional failure reason.
  * @returns The browser message payload.
  */
-function completion(attempt: string, status: 'error' | 'success' = 'success'): object {
-  return { attempt, channel: 'basis-oauth', status, type: 'complete' }
+function completion(attempt: string, status: 'error' | 'success' = 'success', reason?: unknown): object {
+  return {
+    attempt,
+    channel: 'basis-oauth',
+    ...(reason === undefined ? {} : { reason }),
+    status,
+    type: 'complete',
+  }
 }
 
 /**
@@ -66,6 +88,30 @@ function opened(open: ReturnType<typeof jest.fn>): { attempt: string, url: URL }
   return { attempt: url.searchParams.get('popup') ?? '', url }
 }
 
+/**
+ * Observe one result without awaiting it.
+ * @param result - The handle's result.
+ * @returns A mutable observation record.
+ */
+function observe(result: Promise<SignInResult>): { value: SignInResult | null } {
+  const observation: { value: SignInResult | null } = { value: null }
+  void result.then(value => { observation.value = value })
+  return observation
+}
+
+/** The handle created by the current test, cancelled during cleanup. */
+let active: SignInHandle | null = null
+
+/**
+ * Start one sign-in and retain it for test cleanup.
+ * @param options - Sign-in options.
+ * @returns The handle.
+ */
+function start(options: SignInOptions = {}): SignInHandle {
+  active = signIn(options)
+  return active
+}
+
 describe('OAuth browser sign-in', () => {
   beforeEach(() => {
     jest.useFakeTimers()
@@ -77,6 +123,8 @@ describe('OAuth browser sign-in', () => {
   })
 
   afterEach(() => {
+    active?.cancel()
+    active = null
     jest.useRealTimers()
     Object.defineProperty(globalThis, 'BroadcastChannel', {
       configurable: true,
@@ -87,9 +135,10 @@ describe('OAuth browser sign-in', () => {
   test('navigates the top-level application without opening a popup', async () => {
     const assign = jest.fn()
     Object.defineProperty(window.location, 'assign', { configurable: true, value: assign })
-    const open = stubOpen(null)
+    const open = stubBlocked()
 
-    await expect(signIn({ returnTo: '/decks/1' })).resolves.toEqual({ status: 'redirected' })
+    const handle = start({ returnTo: '/decks/1' })
+    await expect(handle.result).resolves.toEqual({ status: 'redirected' })
 
     const url = new URL(String(assign.mock.calls[0]?.[0] ?? ''))
     expect(url.pathname).toBe('/api/oauth/login')
@@ -98,86 +147,168 @@ describe('OAuth browser sign-in', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
-  test('uses popup authorization when the document is embedded', async () => {
+  test('reuses one outstanding popup attempt for repeated gestures', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    const popup = new FakePopup()
-    const open = stubOpen(popup as unknown as Window)
+    const { open, popups } = stubOpen()
     expect(embedded()).toBe(true)
 
-    const result = signIn({ returnTo: '/decks/1' })
-    const { attempt, url } = opened(open)
-    expect(attempt).toMatch(/^[A-Za-z0-9_-]{8,128}$/)
-    expect(url.pathname).toBe('/api/oauth/login')
-    expect(url.searchParams.get('returnTo')).toBe('/decks/1')
+    const first = start()
+    const second = start({ mode: 'popup' })
+    expect(second).toBe(first)
+    expect(open).toHaveBeenCalledTimes(1)
 
+    const { attempt } = opened(open)
     const channel = FakeChannel.instances[0] as FakeChannel
     channel.onmessage?.({ data: completion(attempt) })
+    await expect(first.result).resolves.toEqual({ status: 'complete' })
+    expect(popups[0]?.close).not.toHaveBeenCalled()
 
-    await expect(result).resolves.toEqual({ status: 'complete' })
-    expect(popup.close).toHaveBeenCalled()
+    first.acknowledge()
+    expect(popups[0]?.postMessage).toHaveBeenCalledWith(
+      { attempt, channel: 'basis-oauth', type: 'ack' },
+      window.location.origin,
+    )
+    expect(popups[0]?.close).toHaveBeenCalled()
+
+    start()
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not treat a closed or severed WindowProxy as cancellation', async () => {
+    Object.defineProperty(window, 'top', { configurable: true, value: {} })
+    const { open, popups } = stubOpen()
+    const handle = start()
+    const { attempt } = opened(open)
+    const popup = popups[0] as FakePopup
+    const channel = FakeChannel.instances[0] as FakeChannel
+
+    popup.closed = true
+    window.dispatchEvent(new Event('focus'))
+    channel.onmessage?.({ data: completion(attempt) })
+
+    await expect(handle.result).resolves.toEqual({ status: 'complete' })
+    expect(popups[0]?.close).not.toHaveBeenCalled()
+  })
+
+  test('accepts a completion that arrives before an observed close', async () => {
+    Object.defineProperty(window, 'top', { configurable: true, value: {} })
+    const { open, popups } = stubOpen()
+    const handle = start()
+    const { attempt } = opened(open)
+    const popup = popups[0] as FakePopup
+
+    dispatchMessage(completion(attempt), popup as unknown as Window)
+    popup.closed = true
+    window.dispatchEvent(new Event('focus'))
+
+    await expect(handle.result).resolves.toEqual({ status: 'complete' })
+  })
+
+  test('reports unverified closure only after the bounded completion grace', async () => {
+    Object.defineProperty(window, 'top', { configurable: true, value: {} })
+    const { popups } = stubOpen()
+    const handle = start()
+    const popup = popups[0] as FakePopup
+    const observation = observe(handle.result)
+    const channel = FakeChannel.instances[0] as FakeChannel
+
+    popup.closed = true
+    window.dispatchEvent(new Event('focus'))
+    jest.advanceTimersByTime(1_999)
+    expect(observation.value).toBeNull()
+
+    jest.advanceTimersByTime(1)
+    await Promise.resolve()
+    expect(observation.value).toEqual({ status: 'unverified' })
     expect(channel.close).toHaveBeenCalled()
   })
 
-  test('honours an explicit redirect even when embedded', async () => {
+  test('reports explicit cancellation and closes the popup', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    const assign = jest.fn()
-    Object.defineProperty(window.location, 'assign', { configurable: true, value: assign })
+    const { popups } = stubOpen()
+    const handle = start()
 
-    await expect(signIn({ mode: 'redirect' })).resolves.toEqual({ status: 'redirected' })
-    expect(assign).toHaveBeenCalledTimes(1)
+    handle.cancel()
+
+    await expect(handle.result).resolves.toEqual({ status: 'cancelled' })
+    expect(popups[0]?.close).toHaveBeenCalled()
+  })
+
+  test('expires the outstanding attempt at the deadline', async () => {
+    Object.defineProperty(window, 'top', { configurable: true, value: {} })
+    const { popups } = stubOpen()
+    const handle = start()
+    const observation = observe(handle.result)
+
+    jest.advanceTimersByTime(10 * 60 * 1000)
+    await Promise.resolve()
+
+    expect(observation.value).toEqual({ status: 'expired' })
+    expect(popups[0]?.close).toHaveBeenCalled()
   })
 
   test('reports a blocked popup without navigating the application', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    stubOpen(null)
+    const open = stubBlocked()
 
-    await expect(signIn()).resolves.toEqual({ status: 'blocked' })
+    await expect(start().result).resolves.toEqual({ status: 'blocked' })
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
-  test('rejects a completion from the wrong origin, window, or attempt', async () => {
+  test('rejects a completion from the wrong origin, window, attempt, or reason type', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    const popup = new FakePopup()
-    const open = stubOpen(popup as unknown as Window)
-
-    const result = signIn()
+    const { open, popups } = stubOpen()
+    const handle = start()
     const { attempt } = opened(open)
-    let settled: SignInResult | null = null
-    void result.then(value => { settled = value })
+    const popup = popups[0] as FakePopup
+    const observation = observe(handle.result)
 
     dispatchMessage(completion(attempt), popup as unknown as Window, 'https://evil.example')
     dispatchMessage(completion(attempt), new FakePopup() as unknown as Window)
     dispatchMessage(completion('other-attempt'), popup as unknown as Window)
+    dispatchMessage(completion(attempt, 'error', 42), popup as unknown as Window)
     await Promise.resolve()
-    expect(settled).toBeNull()
+    expect(observation.value).toBeNull()
 
-    dispatchMessage(completion(attempt), popup as unknown as Window)
-    await expect(result).resolves.toEqual({ status: 'complete' })
+    dispatchMessage(completion(attempt, 'error', 'access_denied'), popup as unknown as Window)
+    await expect(handle.result).resolves.toEqual({ reason: 'access_denied', status: 'failed' })
   })
 
-  test('reports a provider failure without a completion claim', async () => {
+  test('reports a provider failure without closing before acknowledgement', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    const popup = new FakePopup()
-    const open = stubOpen(popup as unknown as Window)
-
-    const result = signIn()
+    const { open, popups } = stubOpen()
+    const handle = start()
     const { attempt } = opened(open)
     const channel = FakeChannel.instances[0] as FakeChannel
-    channel.onmessage?.({
-      data: { ...completion(attempt, 'error'), reason: 'access_denied' },
-    })
 
-    await expect(result).resolves.toEqual({ reason: 'access_denied', status: 'failed' })
+    channel.onmessage?.({ data: completion(attempt, 'error', 'access_denied') })
+
+    await expect(handle.result).resolves.toEqual({ reason: 'access_denied', status: 'failed' })
+    expect(popups[0]?.close).not.toHaveBeenCalled()
+    handle.acknowledge()
+    expect(popups[0]?.close).toHaveBeenCalled()
   })
 
-  test('reports a closed popup as cancelled', async () => {
+  test('continues through postMessage when the completion channel is unavailable', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    const popup = new FakePopup()
-    stubOpen(popup as unknown as Window)
+    Object.defineProperty(globalThis, 'BroadcastChannel', {
+      configurable: true,
+      value: class {
+        constructor() {
+          throw new Error('storage partitioned')
+        }
 
-    const result = signIn()
-    popup.closed = true
-    window.dispatchEvent(new Event('focus'))
+        postMessage(): void {
+          // Unreachable: construction always fails.
+        }
+      },
+    })
+    const { open, popups } = stubOpen()
+    const handle = start()
+    const { attempt } = opened(open)
 
-    await expect(result).resolves.toEqual({ status: 'cancelled' })
+    dispatchMessage(completion(attempt), popups[0] as unknown as Window)
+
+    await expect(handle.result).resolves.toEqual({ status: 'complete' })
   })
 })

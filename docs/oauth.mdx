@@ -26,15 +26,19 @@ const identity = new Identity({
 ```ts
 import { signIn } from 'basis/oauth/browser'
 
-const result = await signIn()
-if (result.status === 'complete') await revalidateSession()
+const handle = signIn()
+const result = await handle.result
+const user = await revalidateSession()
+if (result.status === 'complete' && user !== null) handle.acknowledge()
 ```
 
-`signIn()` selects the presentation automatically: a top-level application navigates the page to `/api/oauth/login`, while an application embedded in a frame opens that endpoint in a popup. Call it from the user's sign-in gesture; the helper opens the popup synchronously, before it awaits anything. `mode: 'popup'` and `mode: 'redirect'` force either behavior when the automatic choice is not what the application needs. `returnTo` is the top-level destination and the popup completion surface's fallback target.
+`signIn()` returns a handle. Its `result` resolves to `complete`, `failed`, `unverified`, `expired`, `cancelled`, `blocked`, or `redirected`. `acknowledge()` closes the completion surface only after the server session is confirmed; without it, the completion page stays open with a usable application link. `cancel()` explicitly abandons an unsettled attempt. One popup attempt is outstanding per document: a repeated gesture reuses the same handle rather than opening a competing popup that would overwrite the single state, return, and popup cookies. Cancel the outstanding attempt before starting a different presentation.
 
-A popup returns to Basis's same-origin `/api/oauth/complete` surface. That page reports the completion to the originating window with `postMessage` — validating both the message origin and the originating window — and on a same-origin `BroadcastChannel` fallback for providers that sever the opener relationship. It closes the popup where the browser allows it, and it never transmits a credential, authorization code, access token, or session cookie value.
+`signIn()` selects the presentation automatically: a top-level application navigates the page to `/api/oauth/login`, while an application embedded in a frame opens that endpoint in a popup. Call it from the user's sign-in gesture; the helper opens the popup synchronously, before it awaits anything. `mode: 'popup'` and `mode: 'redirect'` force either behavior when the automatic choice is not what the application needs. `returnTo` is the top-level destination and the completion surface's fallback target.
 
-A completion report is **not** authentication. Revalidate through the server session contract — the verified user id embedded as `runtime.identity`, or an application endpoint that reads the verified identity — before presenting authenticated state. A cancellation, blocked popup, provider failure, or severed opener is reported as `cancelled`, `blocked`, `failed`, or an explicit top-level fallback; none is reported as success.
+A popup returns to Basis's same-origin `/api/oauth/complete` surface. That page reports the correlated attempt and status to the originating window with `postMessage` — validating both the message origin and the originating window — and on a same-origin `BroadcastChannel` notification for providers that sever the opener relationship. The broadcast is a same-origin correlation channel, not window-authenticated proof. The page renders its application link from the same validated return-destination contract as login and callback, uses neutral completion wording, and transmits no credential, authorization code, access token, or session cookie value.
+
+A completion report is **not** authentication. Revalidate through the server session contract — the verified user id embedded as `runtime.identity`, or an application endpoint that reads the verified identity — before presenting authenticated state. A closed or unobservable popup is not treated as cancellation: the helper keeps a bounded grace for its correlated completion before reporting `unverified`, at which point the application should offer the explicit top-level fallback. `expired` and `cancelled` are distinct terminal outcomes; `blocked` reports a refused popup. Every listener, timer, and channel is released when the attempt is acknowledged, cancelled, or expires.
 
 **Embedding prerequisites.** The embedding document must allow popups (`allow-popups` when the frame is sandboxed), and the application's session cookie must be available to the embedded frame. A browser that blocks or partitions third-party cookies cannot deliver that cookie into a frame on another site; use `signIn({ mode: 'redirect' })` from a top-level window. A provider that sends `Cross-Origin-Opener-Policy: same-origin` severs the opener relationship; the completion surface still broadcasts on the same-origin channel and offers the top-level fallback.
 

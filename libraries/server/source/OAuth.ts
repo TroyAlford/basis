@@ -231,14 +231,22 @@ export class OAuth {
   /**
    * The Basis-owned same-origin surface a popup returns to.
    *
-   * The page reports completion to the originating window and closes the
-   * popup where the browser allows it. It carries no credentials, code, token,
-   * or session value; the originating application still revalidates its server
-   * session.
+   * The page reports completion to the originating window and closes only
+   * after the originating application acknowledges that it revalidated its
+   * server session. It carries no credentials, code, token, or session value.
+   * Its only navigation target is validated through the same return-destination
+   * contract as the login and callback flows and rendered server-side.
+   * @param request - The completion request.
    * @returns The completion page.
    */
-  completion(): Response {
-    return new Response(COMPLETION_PAGE, {
+  completion(request: Request): Response {
+    const returnTo = safeReturnTo(
+      new URL(request.url).searchParams.get('returnTo'),
+      request,
+      this.#options.returnToDomains,
+      this.#options.trustForwardedOrigin ?? false,
+    ) ?? '/'
+    return new Response(COMPLETION_PAGE.replace('__RETURN_TO__', escapeHTMLAttribute(returnTo)), {
       headers: {
         'Cache-Control': 'no-store',
         'Content-Security-Policy': [
@@ -463,6 +471,7 @@ function safeReturnTo(
 
   if (target.username !== '' || target.password !== '') return null
   if (value.startsWith('/')) {
+    if (target.pathname.startsWith('//')) return null
     return target.origin === publicOrigin.origin
       ? `${target.pathname}${target.search}${target.hash}`
       : null
@@ -488,6 +497,19 @@ function isTrustedReturnHost(hostname: string, domains: readonly string[]): bool
 }
 
 /**
+ * Escape one value for an HTML attribute.
+ * @param value - Attribute value.
+ * @returns The escaped value.
+ */
+function escapeHTMLAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/**
  * Compare two state values without leaking where they differ.
  * @param a - One value.
  * @param b - The other.
@@ -505,16 +527,18 @@ function sameState(a: string, b: string): boolean {
 /**
  * The same-origin completion page returned to a popup.
  *
- * It reads only the URL it was returned to, reports the attempt and status to
- * the originating window, and closes itself. It never reads or transmits the
- * session cookie, an authorization code, or a provider token.
+ * It reports the attempt and status to the originating window, offers the
+ * validated application link, and closes only after the originating
+ * application acknowledges that it revalidated its server session. It never
+ * reads or transmits the session cookie, an authorization code, or a provider
+ * token. Its wording is neutral: the server session is the authority.
  */
 const COMPLETION_PAGE = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign-in complete</title>
+<title>Sign-in</title>
 <style>
 :root { color-scheme: light dark; }
 body {
@@ -533,30 +557,30 @@ button { margin-top: 1rem; padding: 0.5rem 1rem; }
 </head>
 <body>
 <main>
-<p id="status">Completing sign-in…</p>
-<p><a id="continue" href="/" hidden>Continue to the application</a></p>
-<button id="close" type="button" hidden>Close window</button>
+<h1>Sign-in</h1>
+<p>You can return to the application.</p>
+<p><a id="continue" href="__RETURN_TO__">Return to the application</a></p>
+<button id="close" type="button">Close window</button>
 </main>
 <script>
 (() => {
   const query = new URLSearchParams(location.search)
-  const attempt = query.get('attempt') ?? ''
-  const success = query.get('status') === 'success'
-  const reason = query.get('reason') ?? ''
-  const requested = query.get('returnTo') ?? '/'
-  let returnTo = '/'
-  try {
-    const target = new URL(requested, location.origin)
-    if (target.origin === location.origin) returnTo = target.pathname + target.search + target.hash
-  } catch {}
-  const message = {
-    attempt,
-    channel: 'basis-oauth',
-    reason: success ? undefined : (reason || 'provider_failed'),
-    status: success ? 'success' : 'error',
-    type: 'complete',
-  }
-  if (attempt !== '') {
+  const attemptPattern = /^[A-Za-z0-9_-]{8,128}$/
+  const reasonPattern = /^[A-Za-z0-9_-]{1,64}$/
+  const rawAttempt = query.get('attempt') ?? ''
+  const attempt = attemptPattern.test(rawAttempt) ? rawAttempt : ''
+  const rawStatus = query.get('status')
+  const status = rawStatus === 'success' ? 'success' : (rawStatus === 'error' ? 'error' : null)
+  const rawReason = query.get('reason') ?? ''
+  const reason = reasonPattern.test(rawReason) ? rawReason : undefined
+  if (attempt !== '' && status !== null) {
+    const message = {
+      attempt,
+      channel: 'basis-oauth',
+      reason: status === 'success' ? undefined : (reason ?? 'provider_failed'),
+      status,
+      type: 'complete',
+    }
     try {
       if (window.opener !== null) window.opener.postMessage(message, location.origin)
     } catch {}
@@ -568,25 +592,29 @@ button { margin-top: 1rem; padding: 0.5rem 1rem; }
       }
     } catch {}
   }
-  const status = document.getElementById('status')
-  const link = document.getElementById('continue')
-  const close = document.getElementById('close')
-  if (status !== null) {
-    status.textContent = attempt === ''
-      ? 'This sign-in completion is invalid.'
-      : (success ? 'Sign-in complete.' : 'Sign-in could not be completed.')
+  const close = () => {
+    try {
+      window.close()
+    } catch {}
   }
-  if (link !== null) {
-    link.href = returnTo
-    link.hidden = false
+  const acknowledge = data => {
+    if (typeof data !== 'object' || data === null) return
+    if (data.channel !== 'basis-oauth' || data.type !== 'ack' || data.attempt !== attempt) return
+    close()
   }
-  if (close !== null) {
-    close.hidden = false
-    close.addEventListener('click', () => window.close())
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin) return
+    if (event.source !== window.opener) return
+    acknowledge(event.data)
+  })
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      const channel = new BroadcastChannel('basis-oauth')
+      channel.onmessage = event => acknowledge(event.data)
+    } catch {}
   }
-  if (attempt !== '' && window.opener !== null) {
-    window.close()
-  }
+  const button = document.getElementById('close')
+  if (button !== null) button.addEventListener('click', close)
 })()
 </script>
 </body>

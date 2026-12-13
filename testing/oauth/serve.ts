@@ -6,17 +6,16 @@ import { HttpVerb, Server } from 'basis/server'
 const session = new Identity({ provider: 'test', public: 'e2e-client', secret: 'e2e-secret' })
 
 /**
- * A same-origin provider seam and completion recipient.
- *
- * `/api/e2e/authorize` stands in for the external provider page: it immediately
- * returns to the canonical Basis callback with a code and the state it was
- * given. That keeps the browser navigation real while remaining deterministic.
+ * Escape one value for an HTML attribute.
+ * @param value - Attribute value.
+ * @returns The escaped value.
  */
-const oauth: Omit<ServerOAuthOptions, 'session'> = {
-  authorize: state => `/api/e2e/authorize?state=${encodeURIComponent(state)}`,
-  exchange: async () => 'e2e-token',
-  identity: async () => ({ displayName: 'E2E User', subject: 'e2e-user' }),
-  returnTo: '/',
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
 }
 
 /** The framed host page; the application itself is served at `/`. */
@@ -32,17 +31,62 @@ const FRAMED_PAGE = `<!doctype html>
 export const server = new Server()
   .root(import.meta.dir)
   .main('./Application.tsx')
-  .oauth({ ...oauth, session })
+
+/**
+ * A controlled provider on a distinct origin.
+ *
+ * The app server answers `http://localhost:<port>` while the application is
+ * `http://127.0.0.1:<port>`, so the response is cross-origin, refuses framing,
+ * and severs the opener with `Cross-Origin-Opener-Policy`. The link is an
+ * explicit consent gesture back to the canonical callback.
+ */
+server.api([HttpVerb.Get], 'e2e/provider', (_params, { request }) => {
+  const url = new URL(request.url)
+  const redirect = url.searchParams.get('redirect_uri')
+  if (redirect === null) return new Response('missing redirect_uri', { status: 400 })
+  const callback = new URL(redirect)
+  callback.searchParams.set('code', 'e2e-code')
+  callback.searchParams.set('state', url.searchParams.get('state') ?? '')
+  const body = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Controlled provider</title></head>
+<body style="font: 16px/1.5 system-ui, sans-serif; margin: 2rem">
+<h1>Controlled provider</h1>
+<p>This page refuses framing and severs the opener before returning.</p>
+<a data-testid="consent" href="${escapeAttribute(callback.toString())}">Authorize</a>
+</body>
+</html>
+`
+  return new Response(body, {
+    headers: {
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'X-Frame-Options': 'DENY',
+    },
+  })
+})
+
+/** Provider seams that navigate to the controlled provider. */
+const oauth: Omit<ServerOAuthOptions, 'session'> = {
+  authorize: (state, _credentials, request) => {
+    const app = new URL(request?.url ?? 'http://127.0.0.1')
+    const callback = new URL('/api/oauth/callback', app)
+    const provider = new URL('/api/e2e/provider', app)
+    provider.hostname = 'localhost'
+    provider.searchParams.set('state', state)
+    provider.searchParams.set('redirect_uri', callback.toString())
+    return provider.toString()
+  },
+  exchange: async () => 'e2e-token',
+  identity: async () => ({ displayName: 'E2E User', subject: 'e2e-user' }),
+  returnTo: '/',
+}
+
+server.oauth({ ...oauth, session })
 
 server.api([HttpVerb.Get], 'session', (_params, { identity }) => Response.json({ identity }))
-
-server.api([HttpVerb.Get], 'e2e/authorize', (_params, { request }) => {
-  const state = new URL(request.url).searchParams.get('state') ?? ''
-  const callback = new URL('/api/oauth/callback', request.url)
-  callback.searchParams.set('code', 'e2e-code')
-  callback.searchParams.set('state', state)
-  return Response.redirect(callback.toString(), 302)
-})
 
 server.api([HttpVerb.Get], 'e2e/frame', () => new Response(FRAMED_PAGE, {
   headers: { 'Content-Type': 'text/html; charset=utf-8' },

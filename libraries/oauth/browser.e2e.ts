@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { join } from 'node:path'
+import type { FrameLocator, Page } from 'playwright'
 import type { ServerHandle } from '../testing/server'
 import { withServer } from '../testing/server'
 
@@ -20,6 +21,17 @@ async function application(): Promise<ServerHandle> {
   return running
 }
 
+/**
+ * Wait for one rendered server session value.
+ * @param scope - Page or frame containing the application.
+ * @param value - Expected server identity.
+ */
+async function session(scope: Page | FrameLocator, value: string): Promise<void> {
+  const output = scope.locator('[data-testid="session"]')
+  await output.filter({ hasText: value }).waitFor()
+  expect(await output.textContent()).toBe(value)
+}
+
 afterAll(async () => {
   await running?.stop()
   running = null
@@ -28,28 +40,52 @@ afterAll(async () => {
 test('a top-level application signs in with full-page navigation', async () => {
   const app = await application()
   await app.visit('/', async page => {
+    await session(page, 'anonymous')
     await page.click('[data-testid="sign-in"]')
-    const session = page.locator('[data-testid="session"]')
-    await session.filter({ hasText: 'e2e-user' }).waitFor()
-    expect(await session.textContent()).toBe('e2e-user')
+    await page.waitForURL(/\/api\/e2e\/provider\?/)
+    await page.click('[data-testid="consent"]')
+    await page.waitForURL(url => url.origin === new URL(app.url).origin && url.pathname === '/')
+    await session(page, 'e2e-user')
     expect(page.context().pages()).toHaveLength(1)
   })
 })
 
-test('a framed application signs in with a real popup round trip', async () => {
+test('a framed application signs in with a severed-opener popup round trip', async () => {
   const app = await application()
   await app.visit('/api/e2e/frame', async page => {
     const frame = page.frameLocator('[data-testid="frame"]')
-    const session = frame.locator('[data-testid="session"]')
-    await session.waitFor()
+    await session(frame, 'anonymous')
 
     const opened = page.waitForEvent('popup')
     await frame.locator('[data-testid="sign-in"]').click()
     const popup = await opened
     const closed = popup.waitForEvent('close')
 
-    await session.filter({ hasText: 'e2e-user' }).waitFor()
-    expect(await session.textContent()).toBe('e2e-user')
+    await popup.waitForURL(/\/api\/e2e\/provider\?/)
+    const provider = await fetch(popup.url())
+    expect(provider.headers.get('cross-origin-opener-policy')).toBe('same-origin')
+    expect(provider.headers.get('x-frame-options')).toBe('DENY')
+
+    await popup.click('[data-testid="consent"]')
+    await session(frame, 'e2e-user')
+    await closed
+  })
+})
+
+test('a top-level application can force the popup presentation', async () => {
+  const app = await application()
+  await app.visit('/', async page => {
+    await session(page, 'anonymous')
+    await page.check('[data-testid="force-popup"]')
+
+    const opened = page.waitForEvent('popup')
+    await page.click('[data-testid="sign-in"]')
+    const popup = await opened
+    const closed = popup.waitForEvent('close')
+
+    await popup.waitForURL(/\/api\/e2e\/provider\?/)
+    await popup.click('[data-testid="consent"]')
+    await session(page, 'e2e-user')
     await closed
   })
 })

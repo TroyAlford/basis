@@ -574,9 +574,33 @@ describe('OAuth callback', () => {
   })
 })
 
+/**
+ * Read the server-rendered completion link target.
+ * @param body - Completion page HTML.
+ * @returns The decoded href.
+ */
+function completionHref(body: string): string {
+  const match = /\bid="continue"\s+href="([^"]*)"/.exec(body)
+  if (match === null) throw new Error('completion page did not render the continuation link')
+  return (match[1] ?? '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+}
+
+/**
+ * Build one completion request.
+ * @param parameters - Query parameters.
+ * @returns The request.
+ */
+function completionRequest(parameters: Record<string, string>): Request {
+  return requestFor(`${ORIGIN}/api/oauth/complete?${new URLSearchParams(parameters)}`)
+}
+
 describe('OAuth completion', () => {
-  test('serves a same-origin completion page without credentials', async () => {
-    const response = flow().completion()
+  test('serves a neutral same-origin completion page without credentials', async () => {
+    const response = flow().completion(completionRequest({ attempt: 'attempt-12345', status: 'success' }))
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
@@ -586,8 +610,53 @@ describe('OAuth completion', () => {
     expect(body).toContain('BroadcastChannel')
     expect(body).toContain('postMessage')
     expect(body).toContain('window.close')
+    expect(body).toContain('You can return to the application.')
+    expect(body).not.toContain('Sign-in complete')
     expect(body).not.toContain('auth.test')
     expect(body).not.toContain('access-token')
+  })
+
+  test('renders only a validated same-origin continuation target', async () => {
+    const cases: { href: string, parameters: Record<string, string>, trusted?: string[] }[] = [
+      { href: '/decks/1', parameters: { returnTo: '/decks/1' } },
+      { href: '/some/path?tab=one&x=1', parameters: { returnTo: '/some/path?tab=one&x=1' } },
+      {
+        href: 'https://app.example.com//other.example',
+        parameters: { returnTo: 'https://app.example.com//other.example' },
+      },
+      { href: '/', parameters: { returnTo: '//other.example' } },
+      { href: '/', parameters: { returnTo: 'https://evil.example/steal' } },
+      { href: '/', parameters: { returnTo: '/%2e%2e/%2e%2e//other.example' } },
+      {
+        href: 'https://campaign.example.com/done',
+        parameters: { returnTo: 'https://campaign.example.com/done' },
+        trusted: ['example.com'],
+      },
+    ]
+
+    for (const { href, parameters, trusted } of cases) {
+      const subject = trusted === undefined ? flow() : flow({ returnToDomains: trusted })
+      const body = await subject.completion(completionRequest({
+        attempt: 'attempt-12345',
+        status: 'success',
+        ...parameters,
+      })).text()
+      const rendered = completionHref(body)
+      expect(rendered).toBe(href)
+      expect(rendered.startsWith('//')).toBe(false)
+      expect(new URL(rendered, ORIGIN).origin).toBe(new URL(href, ORIGIN).origin)
+    }
+  })
+
+  test('does not claim success from an unverified direct completion URL', async () => {
+    const body = await flow().completion(completionRequest({
+      attempt: 'attempt-12345',
+      status: 'success',
+    })).text()
+
+    expect(body).toContain('You can return to the application.')
+    expect(body).not.toContain('Sign-in complete')
+    expect(body).not.toContain('signed in')
   })
 })
 
