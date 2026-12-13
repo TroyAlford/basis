@@ -1,0 +1,2 @@
+[serve.static]
+plugins = ["../../libraries/bun-plugins/serve.ts"]

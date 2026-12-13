@@ -45,6 +45,7 @@ import { MermaidDocs } from './pages/Mermaid.docs.tsx'
 import { MixinsDocs } from './pages/Mixins.docs.tsx'
 import { NotificationDocs } from './pages/Notification.docs.tsx'
 import { NumberEditorDocs } from './pages/NumberEditor.docs.tsx'
+import { OAuthPreviewDocs } from './pages/OAuthPreview.docs.tsx'
 import { OptionGroupDocs } from './pages/OptionGroup.docs.tsx'
 import { OverlayProviderDocs } from './pages/OverlayProvider.docs.tsx'
 import { OverviewDocs } from './pages/Overview.docs.tsx'
@@ -231,6 +232,12 @@ export const routes = [
     parent: 'section:server',
     path: '/oauth',
     title: 'OAuth',
+  }),
+  docs({
+    component: OAuthPreviewDocs,
+    parent: 'section:server',
+    path: '/oauth/preview',
+    title: 'OAuth Preview',
   }),
   docs({
     component: UtilitiesDoc,

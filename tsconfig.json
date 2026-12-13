@@ -13,6 +13,9 @@
       "basis/docs/mermaid": [
         "./consumer/docs-mermaid.ts"
       ],
+      "basis/oauth/browser": [
+        "./consumer/oauth-browser.ts"
+      ],
       "basis/react/icons": [
         "./consumer/react-icons.ts"
       ],

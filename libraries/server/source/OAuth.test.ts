@@ -346,6 +346,38 @@ describe('OAuth login', () => {
       }
     }
   })
+
+  test('stores a popup correlation attempt for the completion surface', () => {
+    const capture = captureSetCookie()
+    try {
+      flow().login(requestFor(`${ORIGIN}/api/oauth/login?popup=attempt-12345`))
+      const popupCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_popup=')) ?? ''
+      expect(cookieValue(popupCookie)).toBe('attempt-12345')
+      expect(popupCookie).toContain('HttpOnly')
+      expect(popupCookie).toContain('Secure')
+      expect(popupCookie).toContain('SameSite=Lax')
+    } finally {
+      capture.restore()
+    }
+  })
+
+  test('clears a stale popup attempt on an ordinary login', () => {
+    const capture = captureSetCookie()
+    try {
+      flow().login(requestFor(`${ORIGIN}/api/oauth/login`))
+      expect(capture.cookies.some(cookie => (
+        cookie.startsWith('basis_oauth_popup=;') && cookie.includes('Max-Age=0')
+      ))).toBe(true)
+    } finally {
+      capture.restore()
+    }
+  })
+
+  test('rejects a malformed popup correlation attempt', async () => {
+    const response = flow().login(requestFor(`${ORIGIN}/api/oauth/login?popup=not%20safe`))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'invalid_popup' })
+  })
 })
 
 describe('OAuth callback', () => {
@@ -487,6 +519,146 @@ describe('OAuth callback', () => {
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: 'identity_failed' })
   })
+
+  test('returns a popup to the completion surface with the attempt and destination', async () => {
+    const capture = captureSetCookie()
+    try {
+      const subject = flow()
+      subject.login(requestFor(
+        `${ORIGIN}/api/oauth/login?popup=attempt-12345&returnTo=${encodeURIComponent('/decks/1')}`,
+      ))
+      const stateCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_state=')) ?? ''
+      const popupCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_popup=')) ?? ''
+      const returnCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_return_to=')) ?? ''
+
+      const response = await subject.callback(requestFor(
+        `${ORIGIN}/api/oauth/callback?code=abc&state=${cookieValue(stateCookie)}`,
+        `${stateCookie.split(';')[0]}; ${popupCookie.split(';')[0]}; ${returnCookie.split(';')[0]}`,
+      ))
+
+      expect(response.status).toBe(302)
+      const location = new URL(response.headers.get('location') ?? '', ORIGIN)
+      expect(location.pathname).toBe('/api/oauth/complete')
+      expect(location.searchParams.get('attempt')).toBe('attempt-12345')
+      expect(location.searchParams.get('status')).toBe('success')
+      expect(location.searchParams.get('returnTo')).toBe('/decks/1')
+      expect(capture.cookies.some(cookie => cookie.startsWith('basis_oauth_popup=;'))).toBe(true)
+      expect(capture.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(true)
+    } finally {
+      capture.restore()
+    }
+  })
+
+  test('returns a popup failure to the completion surface without a session', async () => {
+    const capture = captureSetCookie()
+    try {
+      const subject = flow()
+      subject.login(requestFor(`${ORIGIN}/api/oauth/login?popup=attempt-12345`))
+      const popupCookie = capture.cookies.find(cookie => cookie.startsWith('basis_oauth_popup=')) ?? ''
+
+      const response = await subject.callback(requestFor(
+        `${ORIGIN}/api/oauth/callback?code=abc&state=wrong`,
+        `${popupCookie.split(';')[0]}; basis_oauth_state=expected`,
+      ))
+
+      expect(response.status).toBe(302)
+      const location = new URL(response.headers.get('location') ?? '', ORIGIN)
+      expect(location.pathname).toBe('/api/oauth/complete')
+      expect(location.searchParams.get('attempt')).toBe('attempt-12345')
+      expect(location.searchParams.get('status')).toBe('error')
+      expect(location.searchParams.get('reason')).toBe('state_mismatch')
+      expect(capture.cookies.some(cookie => cookie.startsWith('auth.test='))).toBe(false)
+    } finally {
+      capture.restore()
+    }
+  })
+})
+
+/**
+ * Read the server-rendered completion link target.
+ * @param body - Completion page HTML.
+ * @returns The decoded href.
+ */
+function completionHref(body: string): string {
+  const match = /\bid="continue"\s+href="([^"]*)"/.exec(body)
+  if (match === null) throw new Error('completion page did not render the continuation link')
+  return (match[1] ?? '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+}
+
+/**
+ * Build one completion request.
+ * @param parameters - Query parameters.
+ * @returns The request.
+ */
+function completionRequest(parameters: Record<string, string>): Request {
+  return requestFor(`${ORIGIN}/api/oauth/complete?${new URLSearchParams(parameters)}`)
+}
+
+describe('OAuth completion', () => {
+  test('serves a neutral same-origin completion page without credentials', async () => {
+    const response = flow().completion(completionRequest({ attempt: 'attempt-12345', status: 'success' }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
+    expect(response.headers.get('content-type')).toContain('text/html')
+
+    const body = await response.text()
+    expect(body).toContain('BroadcastChannel')
+    expect(body).toContain('postMessage')
+    expect(body).toContain('window.close')
+    expect(body).toContain('You can return to the application.')
+    expect(body).not.toContain('Sign-in complete')
+    expect(body).not.toContain('auth.test')
+    expect(body).not.toContain('access-token')
+  })
+
+  test('renders only a validated same-origin continuation target', async () => {
+    const cases: { href: string, parameters: Record<string, string>, trusted?: string[] }[] = [
+      { href: '/decks/1', parameters: { returnTo: '/decks/1' } },
+      { href: '/some/path?tab=one&x=1', parameters: { returnTo: '/some/path?tab=one&x=1' } },
+      { href: "/price$&$'/done", parameters: { returnTo: "/price$&$'/done" } },
+      {
+        href: 'https://app.example.com//other.example',
+        parameters: { returnTo: 'https://app.example.com//other.example' },
+      },
+      { href: '/', parameters: { returnTo: '//other.example' } },
+      { href: '/', parameters: { returnTo: 'https://evil.example/steal' } },
+      { href: '/', parameters: { returnTo: '/%2e%2e/%2e%2e//other.example' } },
+      {
+        href: 'https://campaign.example.com/done',
+        parameters: { returnTo: 'https://campaign.example.com/done' },
+        trusted: ['example.com'],
+      },
+    ]
+
+    for (const { href, parameters, trusted } of cases) {
+      const subject = trusted === undefined ? flow() : flow({ returnToDomains: trusted })
+      const body = await subject.completion(completionRequest({
+        attempt: 'attempt-12345',
+        status: 'success',
+        ...parameters,
+      })).text()
+      const rendered = completionHref(body)
+      expect(rendered).toBe(href)
+      expect(rendered.startsWith('//')).toBe(false)
+      expect(new URL(rendered, ORIGIN).origin).toBe(new URL(href, ORIGIN).origin)
+    }
+  })
+
+  test('does not claim success from a direct completion URL', async () => {
+    const body = await flow().completion(completionRequest({
+      attempt: 'attempt-12345',
+      status: 'success',
+    })).text()
+
+    expect(body).toContain('You can return to the application.')
+    expect(body).not.toContain('Sign-in complete')
+    expect(body).not.toContain('signed in')
+  })
 })
 
 describe('OAuth logout', () => {
@@ -539,6 +711,12 @@ describe('Server.oauth', () => {
     expect(loginResponse?.status).toBe(302)
     expect(loginResponse?.headers.get('location')).toContain('provider.test')
     expect(seenHost).toBe('app.example.com')
+
+    const completion = await server.handle(requestFor(
+      `${ORIGIN}/api/oauth/complete?attempt=attempt-12345&status=success`,
+    ))
+    expect(completion?.status).toBe(200)
+    expect(completion?.headers.get('content-type')).toContain('text/html')
   })
 
   test('rejects onEnrolled without canonical Graph enrollment', async () => {
