@@ -89,3 +89,42 @@ test('a top-level application can force the popup presentation', async () => {
     await closed
   })
 })
+
+test('the controlled provider ignores a supplied foreign redirect', async () => {
+  const app = await application()
+  const response = await fetch(
+    `${app.url}/api/e2e/provider?state=probe&redirect_uri=${encodeURIComponent('https://evil.example/steal')}`,
+  )
+  const body = await response.text()
+  expect(body).not.toContain('evil.example')
+  expect(body).toContain(`${app.url}/api/oauth/callback`)
+})
+
+test('a failed framed attempt offers a genuine top-level fallback', async () => {
+  const app = await application()
+  await app.visit('/api/e2e/frame', async page => {
+    const frame = page.frameLocator('[data-testid="frame"]')
+    await session(frame, 'anonymous')
+
+    const opened = page.waitForEvent('popup')
+    await frame.locator('[data-testid="sign-in"]').click()
+    const popup = await opened
+    await popup.waitForURL(/\/api\/e2e\/provider\?/)
+    await popup.click('[data-testid="deny"]')
+
+    const fallback = frame.locator('[data-testid="fallback"]')
+    await fallback.waitFor()
+    expect(await frame.locator('[data-testid="outcome"]').textContent()).toBe('failed')
+    expect(await frame.locator('[data-testid="session"]').textContent()).toBe('anonymous')
+
+    const original = page.url()
+    const topLevelOpened = page.context().waitForEvent('page')
+    await fallback.click()
+    const topLevel = await topLevelOpened
+    await topLevel.waitForLoadState('load')
+    expect(topLevel.url()).toBe(`${new URL(app.url).origin}/`)
+    expect(page.url()).toBe(original)
+    expect(popup.isClosed()).toBe(false)
+    await popup.close()
+  })
+})

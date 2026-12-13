@@ -57,19 +57,21 @@ server.api([HttpVerb.Get], 'session', (_params, { identity }) => Response.json({
  * enrollment, and session flow is unchanged.
  */
 server.api([HttpVerb.Get], 'oauth-preview/provider', (_params, { request }) => {
-  const url = new URL(request.url)
-  const redirect = url.searchParams.get('redirect_uri')
-  if (redirect === null) return new Response('missing redirect_uri', { status: 400 })
-  const callback = new URL(redirect)
+  const state = new URL(request.url).searchParams.get('state') ?? ''
+  const callback = new URL('/api/oauth/callback', publicOrigin(request))
   callback.searchParams.set('code', 'preview-code')
-  callback.searchParams.set('state', url.searchParams.get('state') ?? '')
+  callback.searchParams.set('state', state)
+  const denied = new URL(callback)
+  denied.searchParams.delete('code')
+  denied.searchParams.set('error', 'access_denied')
   const body = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Preview provider</title></head>
 <body style="font: 16px/1.5 system-ui, sans-serif; margin: 2rem">
 <h1>Preview provider</h1>
 <p>This controlled provider returns to the canonical Basis OAuth callback.</p>
-<a data-testid="consent" href="${escapeAttribute(callback.toString())}">Authorize</a>
+<p><a data-testid="consent" href="${escapeAttribute(callback.toString())}">Authorize</a></p>
+<p><a data-testid="deny" href="${escapeAttribute(denied.toString())}">Deny</a></p>
 </body>
 </html>
 `
@@ -84,11 +86,8 @@ server.api([HttpVerb.Get], 'oauth-preview/provider', (_params, { request }) => {
 
 server.oauth({
   authorize: (state, _credentials, request) => {
-    const app = new URL(publicOrigin(request))
-    const callback = new URL('/api/oauth/callback', app)
-    const provider = new URL('/api/oauth-preview/provider', app)
+    const provider = new URL('/api/oauth-preview/provider', publicOrigin(request))
     provider.searchParams.set('state', state)
-    provider.searchParams.set('redirect_uri', callback.toString())
     return provider.toString()
   },
   exchange: async () => 'preview-token',

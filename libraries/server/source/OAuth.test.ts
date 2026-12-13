@@ -620,6 +620,7 @@ describe('OAuth completion', () => {
     const cases: { href: string, parameters: Record<string, string>, trusted?: string[] }[] = [
       { href: '/decks/1', parameters: { returnTo: '/decks/1' } },
       { href: '/some/path?tab=one&x=1', parameters: { returnTo: '/some/path?tab=one&x=1' } },
+      { href: "/price$&$'/done", parameters: { returnTo: "/price$&$'/done" } },
       {
         href: 'https://app.example.com//other.example',
         parameters: { returnTo: 'https://app.example.com//other.example' },
@@ -648,7 +649,7 @@ describe('OAuth completion', () => {
     }
   })
 
-  test('does not claim success from an unverified direct completion URL', async () => {
+  test('does not claim success from a direct completion URL', async () => {
     const body = await flow().completion(completionRequest({
       attempt: 'attempt-12345',
       status: 'success',

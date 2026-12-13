@@ -1,3 +1,4 @@
+import type { SignInHandle } from 'basis/oauth/browser'
 import { signIn } from 'basis/oauth/browser'
 import { Component } from 'basis/react'
 import * as React from 'react'
@@ -7,17 +8,21 @@ interface State {
   forcePopup: boolean,
   identity: string | null,
   outcome: string,
+  pending: boolean,
 }
 
 /**
  * A minimal application that starts sign-in from a user gesture, revalidates
- * the server session after a completion, and acknowledges the completion
- * surface only when the server session is actually visible.
+ * the server session after a completion, and uses the handle contract:
+ * acknowledge a confirmed session, release an unavailable one, or cancel an
+ * unsettled attempt explicitly.
  */
 export class Application extends Component<object, HTMLElement, State> {
   static displayName = 'Application'
 
-  state: State = { forcePopup: false, identity: null, outcome: 'idle' }
+  state: State = { forcePopup: false, identity: null, outcome: 'idle', pending: false }
+
+  #handle: SignInHandle | null = null
 
   componentDidMount(): void {
     super.componentDidMount()
@@ -36,49 +41,60 @@ export class Application extends Component<object, HTMLElement, State> {
 
   /** Refresh the displayed server session. */
   async refresh(): Promise<void> {
-    this.setState({ identity: await this.readSession() })
+    await this.setState({ identity: await this.readSession() })
   }
 
   /**
-   * Begin sign-in, revalidate the server session, and acknowledge the
-   * completion surface only when the session is visible.
+   * Begin sign-in, revalidate the server session, and finish the handle
+   * lifecycle: acknowledge a confirmed session, release an unavailable one.
    */
   async start(): Promise<void> {
     const handle = signIn(this.state.forcePopup ? { mode: 'popup' } : {})
+    this.#handle = handle
+    await this.setState({ outcome: 'waiting', pending: true })
     const result = await handle.result
     const identity = await this.readSession()
-    this.setState({ identity, outcome: result.status })
-    if (identity !== null) handle.acknowledge()
+    this.#handle = null
+    await this.setState({ identity, outcome: result.status, pending: false })
+    if (result.status === 'complete' && identity !== null) handle.acknowledge()
+    else handle.release()
   }
 
-  /** Continue in this window when the frame cannot read the session. */
-  fallback = (): void => {
-    signIn({ mode: 'redirect' })
+  /** Explicitly cancel an unsettled attempt. */
+  cancel = (): void => {
+    this.#handle?.cancel()
   }
 
   content(): React.ReactNode {
-    const fallback = this.state.outcome === 'blocked'
-      || this.state.outcome === 'expired'
-      || this.state.outcome === 'unverified'
-      || (this.state.outcome === 'complete' && this.state.identity === null)
+    const { forcePopup, identity, outcome, pending } = this.state
+    const fallback = outcome === 'blocked'
+      || outcome === 'expired'
+      || outcome === 'failed'
+      || (outcome === 'complete' && identity === null)
+    const fallbackLink = fallback
+      ? <a data-testid="fallback" href="/" rel="noopener" target="_blank">Continue</a>
+      : null
     return (
       <main>
         <h1>OAuth fixture</h1>
         <label>
           <input
-            checked={this.state.forcePopup}
+            checked={forcePopup}
             data-testid="force-popup"
             type="checkbox"
             onChange={event => this.setState({ forcePopup: event.currentTarget.checked })}
           />
           <span>Force popup away from a frame</span>
         </label>
-        <button data-testid="sign-in" onClick={() => { void this.start() }}>Sign in</button>
-        {fallback
-          ? <button data-testid="fallback" onClick={this.fallback}>Continue in this window</button>
-          : null}
-        <output data-testid="session">{this.state.identity ?? 'anonymous'}</output>
-        <output data-testid="outcome">{this.state.outcome}</output>
+        <p>
+          <button data-testid="sign-in" onClick={() => { void this.start() }}>Sign in</button>
+          {pending
+            ? <button data-testid="cancel" onClick={this.cancel}>Cancel sign-in</button>
+            : null}
+        </p>
+        {fallbackLink === null ? null : <p>{fallbackLink}</p>}
+        <output data-testid="session">{identity ?? 'anonymous'}</output>
+        <output data-testid="outcome">{outcome}</output>
       </main>
     )
   }

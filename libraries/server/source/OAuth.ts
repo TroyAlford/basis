@@ -246,7 +246,7 @@ export class OAuth {
       this.#options.returnToDomains,
       this.#options.trustForwardedOrigin ?? false,
     ) ?? '/'
-    return new Response(COMPLETION_PAGE.replace('__RETURN_TO__', escapeHTMLAttribute(returnTo)), {
+    return new Response(COMPLETION_PAGE.replace('__RETURN_TO__', () => escapeHTMLAttribute(returnTo)), {
       headers: {
         'Cache-Control': 'no-store',
         'Content-Security-Policy': [

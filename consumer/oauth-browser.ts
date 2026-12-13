@@ -7,5 +7,5 @@
  * credentials, or session storage of its own.
  */
 
-export type { SignInMode, SignInOptions, SignInResult } from '../libraries/oauth/browser'
+export type { SignInHandle, SignInMode, SignInOptions, SignInResult } from '../libraries/oauth/browser'
 export { embedded, OAUTH_COMPLETE_CHANNEL, signIn } from '../libraries/oauth/browser'

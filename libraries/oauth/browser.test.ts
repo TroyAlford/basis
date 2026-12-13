@@ -174,7 +174,7 @@ describe('OAuth browser sign-in', () => {
     expect(open).toHaveBeenCalledTimes(2)
   })
 
-  test('does not treat a closed or severed WindowProxy as cancellation', async () => {
+  test('keeps a severed popup attempt until the correlated completion arrives', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
     const { open, popups } = stubOpen()
     const handle = start()
@@ -184,43 +184,56 @@ describe('OAuth browser sign-in', () => {
 
     popup.closed = true
     window.dispatchEvent(new Event('focus'))
+    jest.advanceTimersByTime(2_000)
+    const observation = observe(handle.result)
+    await Promise.resolve()
+    expect(observation.value).toBeNull()
+
     channel.onmessage?.({ data: completion(attempt) })
 
     await expect(handle.result).resolves.toEqual({ status: 'complete' })
-    expect(popups[0]?.close).not.toHaveBeenCalled()
+    handle.acknowledge()
+    expect(popup.postMessage).toHaveBeenCalledWith(
+      { attempt, channel: 'basis-oauth', type: 'ack' },
+      window.location.origin,
+    )
+    expect(popup.close).toHaveBeenCalled()
   })
 
-  test('accepts a completion that arrives before an observed close', async () => {
+  test('releases a complete attempt whose session is unavailable, then retries', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
     const { open, popups } = stubOpen()
     const handle = start()
     const { attempt } = opened(open)
-    const popup = popups[0] as FakePopup
-
-    dispatchMessage(completion(attempt), popup as unknown as Window)
-    popup.closed = true
-    window.dispatchEvent(new Event('focus'))
-
-    await expect(handle.result).resolves.toEqual({ status: 'complete' })
-  })
-
-  test('reports unverified closure only after the bounded completion grace', async () => {
-    Object.defineProperty(window, 'top', { configurable: true, value: {} })
-    const { popups } = stubOpen()
-    const handle = start()
-    const popup = popups[0] as FakePopup
-    const observation = observe(handle.result)
     const channel = FakeChannel.instances[0] as FakeChannel
 
-    popup.closed = true
-    window.dispatchEvent(new Event('focus'))
-    jest.advanceTimersByTime(1_999)
-    expect(observation.value).toBeNull()
+    channel.onmessage?.({ data: completion(attempt) })
+    await expect(handle.result).resolves.toEqual({ status: 'complete' })
+    expect(popups[0]?.close).not.toHaveBeenCalled()
 
-    jest.advanceTimersByTime(1)
-    await Promise.resolve()
-    expect(observation.value).toEqual({ status: 'unverified' })
+    handle.release()
     expect(channel.close).toHaveBeenCalled()
+    expect(popups[0]?.close).not.toHaveBeenCalled()
+    expect(popups[0]?.closed).toBe(false)
+
+    start()
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  test('an explicit redirect cancels an outstanding popup before navigating', async () => {
+    Object.defineProperty(window, 'top', { configurable: true, value: {} })
+    const assign = jest.fn()
+    Object.defineProperty(window.location, 'assign', { configurable: true, value: assign })
+    const { open, popups } = stubOpen()
+    const first = start()
+    expect(open).toHaveBeenCalledTimes(1)
+
+    const redirect = start({ mode: 'redirect' })
+
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(popups[0]?.close).toHaveBeenCalled()
+    await expect(redirect.result).resolves.toEqual({ status: 'redirected' })
+    await expect(first.result).resolves.toEqual({ status: 'cancelled' })
   })
 
   test('reports explicit cancellation and closes the popup', async () => {
@@ -274,7 +287,7 @@ describe('OAuth browser sign-in', () => {
     await expect(handle.result).resolves.toEqual({ reason: 'access_denied', status: 'failed' })
   })
 
-  test('reports a provider failure without closing before acknowledgement', async () => {
+  test('a failed attempt releases immediately and permits a fresh gesture', async () => {
     Object.defineProperty(window, 'top', { configurable: true, value: {} })
     const { open, popups } = stubOpen()
     const handle = start()
@@ -285,8 +298,10 @@ describe('OAuth browser sign-in', () => {
 
     await expect(handle.result).resolves.toEqual({ reason: 'access_denied', status: 'failed' })
     expect(popups[0]?.close).not.toHaveBeenCalled()
-    handle.acknowledge()
-    expect(popups[0]?.close).toHaveBeenCalled()
+    expect(channel.close).toHaveBeenCalled()
+
+    start()
+    expect(open).toHaveBeenCalledTimes(2)
   })
 
   test('continues through postMessage when the completion channel is unavailable', async () => {

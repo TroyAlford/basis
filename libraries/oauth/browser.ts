@@ -23,13 +23,6 @@ const DEFAULT_POPUP_FEATURES = 'popup=yes,width=520,height=720'
 /** Bounded lifetime for one outstanding popup attempt, matching the state cookie. */
 const ATTEMPT_MAX_AGE_MS = 10 * 60 * 1000
 
-/**
- * How long a closed or unobservable popup may still deliver its correlated
- * completion before the attempt is reported as unverified. This is the bounded
- * opportunity for a same-origin broadcast; it is not authentication polling.
- */
-const COMPLETION_GRACE_MS = 2_000
-
 /** The accepted provider-failure reason shape. */
 const REASON_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -61,9 +54,10 @@ export interface SignInOptions {
  * `complete` is a completion report, not an authentication claim. Revalidate
  * the server session before showing authenticated state.
  *
- * `unverified` means the popup became closed or unobservable before a
- * correlated completion arrived. Offer the explicit top-level fallback; do not
- * report cancellation or success.
+ * A closed or unobservable popup is not a terminal outcome: the attempt stays
+ * outstanding until a correlated completion, explicit cancellation, or the
+ * absolute attempt deadline. Offer the explicit top-level fallback while it is
+ * outstanding, without treating closure as cancellation or success.
  */
 export type SignInResult =
   | { readonly status: 'blocked' }
@@ -72,21 +66,23 @@ export type SignInResult =
   | { readonly status: 'expired' }
   | { readonly reason: string, readonly status: 'failed' }
   | { readonly status: 'redirected' }
-  | { readonly status: 'unverified' }
 
 /**
  * One in-flight or completed sign-in request.
  *
  * `result` observes the attempt. `acknowledge()` closes the completion surface
- * only after the application has revalidated its server session; without it,
- * the popup leaves a usable continuation page open. `cancel()` explicitly
- * abandons an unsettled attempt.
+ * only after the application has revalidated a confirmed server session.
+ * `release()` abandons a settled attempt without closing the completion
+ * surface, for a session that is unavailable in the embedded context.
+ * `cancel()` explicitly abandons an unsettled attempt.
  */
 export interface SignInHandle {
-  /** Close the completion surface after the application revalidates. */
+  /** Close the completion surface after a confirmed server session. */
   acknowledge(): void,
-  /** Abandon an unsettled attempt and release its resources. */
+  /** Abandon an unsettled attempt, settle it cancelled, and release its resources. */
   cancel(): void,
+  /** Release a settled attempt without closing its completion surface. */
+  release(): void,
   /** The observed outcome. */
   readonly result: Promise<SignInResult>,
 }
@@ -112,8 +108,8 @@ interface AcknowledgedMessage {
  *
  * The server keeps one state/return/popup cookie set per round trip, so a
  * second concurrent attempt would overwrite the first. Repeat calls reuse the
- * outstanding handle; callers cancel it before starting a different
- * presentation.
+ * outstanding handle for the same presentation. An explicit redirect cancels
+ * it first, because a redirect starts a different round trip.
  */
 let outstanding: SignInHandle | null = null
 
@@ -134,14 +130,18 @@ export function embedded(): boolean {
  *
  * The popup is opened synchronously, before this function returns, so it stays
  * inside the caller's user gesture. A popup attempt reports one outcome and
- * remains available for `acknowledge()` until the application closes it, the
- * caller cancels it, or the attempt expires.
+ * remains available until the application acknowledges, releases, or cancels
+ * it, or the attempt deadline arrives.
  * @param options - Presentation, destination, and endpoint overrides.
  * @returns The in-flight request handle.
  */
 export function signIn(options: SignInOptions = {}): SignInHandle {
-  if (outstanding !== null) return outstanding
   const mode = options.mode ?? 'auto'
+  if (outstanding !== null) {
+    if (mode !== 'redirect') return outstanding
+    outstanding.cancel()
+    outstanding = null
+  }
   const usePopup = mode === 'popup' || (mode === 'auto' && embedded())
   if (!usePopup) {
     window.location.assign(loginURL(options, null))
@@ -161,6 +161,7 @@ function settled(result: SignInResult): SignInHandle {
   return {
     acknowledge: (): void => undefined,
     cancel: (): void => undefined,
+    release: (): void => undefined,
     result: Promise.resolve(result),
   }
 }
@@ -222,11 +223,10 @@ function isCompletion(value: unknown, attempt: string): value is CompletionMessa
  *
  * The opener validates both the message origin and the originating window for
  * `postMessage`, and correlates the attempt on the same-origin broadcast
- * fallback used when a provider severs the opener relationship. A closed or
- * unobservable popup is not treated as cancellation: it gets a bounded chance
- * to deliver its correlated completion before the attempt is reported
- * unverified. Every listener, timer, and channel is released when the attempt
- * is acknowledged, cancelled, or expires.
+ * fallback used when a provider severs the opener relationship. Closure of the
+ * `WindowProxy` is not observed as a terminal outcome: it is unobservable while
+ * the provider awaits consent, so the attempt stays outstanding until the
+ * correlated completion, explicit cancellation, or the absolute deadline.
  * @param options - Caller options.
  * @param attempt - The outstanding attempt identifier.
  * @returns The in-flight handle, or null when the popup was blocked.
@@ -244,18 +244,28 @@ function popupSignIn(options: SignInOptions, attempt: string): SignInHandle | nu
   let resolveResult!: (result: SignInResult) => void
   const result = new Promise<SignInResult>(resolve => { resolveResult = resolve })
   let settledResult = false
+  let completed = false
   let released = false
-  let grace: ReturnType<typeof setTimeout> | null = null
   let deadline: ReturnType<typeof setTimeout> | null = null
   let channel: BroadcastChannel | null = null
 
   /**
-   * Detach the observer listeners without closing the acknowledgement channel.
+   * Release every listener, timer, and channel owned by the attempt.
+   *
+   * The completion surface stays open; it is the application's usable fallback
+   * when the embedded context cannot read the session.
    */
-  const detach = (): void => {
+  const release = (): void => {
+    if (released) return
+    released = true
     window.removeEventListener('message', onMessage)
-    window.removeEventListener('focus', onClosed)
-    document.removeEventListener('visibilitychange', onVisibility)
+    if (deadline !== null) {
+      clearTimeout(deadline)
+      deadline = null
+    }
+    channel?.close()
+    channel = null
+    if (outstanding === handle) outstanding = null
   }
 
   /**
@@ -265,33 +275,13 @@ function popupSignIn(options: SignInOptions, attempt: string): SignInHandle | nu
   const settle = (outcome: SignInResult): void => {
     if (settledResult) return
     settledResult = true
-    if (grace !== null) {
-      clearTimeout(grace)
-      grace = null
-    }
+    window.removeEventListener('message', onMessage)
     resolveResult(outcome)
-    if (outcome.status !== 'complete' && outcome.status !== 'failed') release()
-    else detach()
-  }
-
-  /**
-   * Release every listener, timer, and channel owned by the attempt.
-   */
-  const release = (): void => {
-    if (released) return
-    released = true
-    detach()
-    if (grace !== null) {
-      clearTimeout(grace)
-      grace = null
+    if (outcome.status === 'complete') {
+      completed = true
+      return
     }
-    if (deadline !== null) {
-      clearTimeout(deadline)
-      deadline = null
-    }
-    channel?.close()
-    channel = null
-    if (outstanding === handle) outstanding = null
+    release()
   }
 
   /**
@@ -317,33 +307,10 @@ function popupSignIn(options: SignInOptions, attempt: string): SignInHandle | nu
   }
 
   /**
-   * Observe a popup that became closed or unobservable.
-   *
-   * A provider may sever the `WindowProxy` with `Cross-Origin-Opener-Policy`,
-   * so `closed` is not proof that the reader cancelled. Keep the correlated
-   * channel available for a bounded grace before reporting the attempt
-   * unverified.
-   */
-  const onClosed = (): void => {
-    if (settledResult) return
-    if (popup?.closed !== true) return
-    if (grace !== null) return
-    grace = setTimeout(() => {
-      grace = null
-      settle({ status: 'unverified' })
-    }, COMPLETION_GRACE_MS)
-  }
-
-  /** Observe the document becoming visible again. */
-  const onVisibility = (): void => {
-    if (document.visibilityState === 'visible') onClosed()
-  }
-
-  /**
    * Acknowledge the completion surface after server revalidation and close it.
    */
   const acknowledge = (): void => {
-    if (!settledResult) return
+    if (!completed) return
     const message: AcknowledgedMessage = {
       attempt,
       channel: OAUTH_COMPLETE_CHANNEL,
@@ -368,11 +335,17 @@ function popupSignIn(options: SignInOptions, attempt: string): SignInHandle | nu
   }
 
   /**
-   * Abandon an unsettled attempt and close its window.
+   * Release a settled attempt without closing the completion surface.
+   */
+  const releaseHandle = (): void => {
+    if (settledResult) release()
+  }
+
+  /**
+   * Abandon an unsettled attempt, settle it cancelled, and close its window.
    */
   const cancel = (): void => {
-    const unsettled = !settledResult
-    if (unsettled) settle({ status: 'cancelled' })
+    if (!settledResult) settle({ status: 'cancelled' })
     try {
       popup?.close()
     } catch {
@@ -381,11 +354,14 @@ function popupSignIn(options: SignInOptions, attempt: string): SignInHandle | nu
     release()
   }
 
-  const handle: SignInHandle = { acknowledge, cancel, result }
+  const handle: SignInHandle = {
+    acknowledge,
+    cancel,
+    release: releaseHandle,
+    result,
+  }
 
   window.addEventListener('message', onMessage)
-  window.addEventListener('focus', onClosed)
-  document.addEventListener('visibilitychange', onVisibility)
   if (typeof BroadcastChannel === 'function') {
     try {
       channel = new BroadcastChannel(OAUTH_COMPLETE_CHANNEL)
@@ -395,14 +371,14 @@ function popupSignIn(options: SignInOptions, attempt: string): SignInHandle | nu
     }
   }
   deadline = setTimeout(() => {
-    const expired = !settledResult
-    if (expired) settle({ status: 'expired' })
-    if (expired) {
+    if (!settledResult) {
+      settle({ status: 'expired' })
       try {
         popup?.close()
       } catch {
         // The window is already unavailable.
       }
+      return
     }
     release()
   }, ATTEMPT_MAX_AGE_MS)

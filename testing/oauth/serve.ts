@@ -42,18 +42,21 @@ export const server = new Server()
  */
 server.api([HttpVerb.Get], 'e2e/provider', (_params, { request }) => {
   const url = new URL(request.url)
-  const redirect = url.searchParams.get('redirect_uri')
-  if (redirect === null) return new Response('missing redirect_uri', { status: 400 })
-  const callback = new URL(redirect)
+  const callback = new URL('/api/oauth/callback', url)
+  callback.hostname = '127.0.0.1'
   callback.searchParams.set('code', 'e2e-code')
   callback.searchParams.set('state', url.searchParams.get('state') ?? '')
+  const denied = new URL(callback)
+  denied.searchParams.delete('code')
+  denied.searchParams.set('error', 'access_denied')
   const body = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Controlled provider</title></head>
 <body style="font: 16px/1.5 system-ui, sans-serif; margin: 2rem">
 <h1>Controlled provider</h1>
 <p>This page refuses framing and severs the opener before returning.</p>
-<a data-testid="consent" href="${escapeAttribute(callback.toString())}">Authorize</a>
+<p><a data-testid="consent" href="${escapeAttribute(callback.toString())}">Authorize</a></p>
+<p><a data-testid="deny" href="${escapeAttribute(denied.toString())}">Deny</a></p>
 </body>
 </html>
 `
@@ -72,11 +75,9 @@ server.api([HttpVerb.Get], 'e2e/provider', (_params, { request }) => {
 const oauth: Omit<ServerOAuthOptions, 'session'> = {
   authorize: (state, _credentials, request) => {
     const app = new URL(request?.url ?? 'http://127.0.0.1')
-    const callback = new URL('/api/oauth/callback', app)
     const provider = new URL('/api/e2e/provider', app)
     provider.hostname = 'localhost'
     provider.searchParams.set('state', state)
-    provider.searchParams.set('redirect_uri', callback.toString())
     return provider.toString()
   },
   exchange: async () => 'e2e-token',
