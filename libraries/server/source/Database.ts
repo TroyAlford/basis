@@ -8,7 +8,7 @@ import type { EntityDefinitions } from './EntityDefinitions'
 import type { ExecutionAssociation } from './ExecutionAssociation'
 import { currentExecution, ExecutionAssociationError, registerExecution, removeExecution, runInExecution } from './ExecutionAssociation'
 import { ManagedPostgresService } from './ManagedPostgresService'
-import type { CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
+import type { BatchEditResult, CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationEdit, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
 import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 import type { Filter } from './Predicate'
@@ -215,9 +215,13 @@ export type OwnerDatabase = DatabaseOperationContract
  */
 export function databaseOperations(database: DatabaseOperationContract): DatabaseOperationContract {
   return {
-    create: database.create.bind(database),
+    create: database.create.bind(database) as DatabaseOperationContract['create'],
     delete: database.delete.bind(database),
-    edit: database.edit.bind(database),
+    edit: ((target: string, filterOrEdits: MutationFilter | Iterable<MutationEdit>, ...rest: [MutationValues] | []) => (
+      rest.length === 0
+        ? database.edit(target, filterOrEdits as Iterable<MutationEdit>)
+        : database.edit(target, filterOrEdits as MutationFilter, rest[0])
+    )) as DatabaseOperationContract['edit'],
     query: database.query.bind(database),
     get sql() {
       return database.sql
@@ -276,6 +280,7 @@ export interface Database extends MutationDatabase {
     changes: MutationValues,
   ): Promise<EditResult<MutationTargetRecord<Target>>>,
   edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>,
+  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>,
   /** Projects effective scalar and singular reference paths from one canonical entity. */
   query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]>,
   /** The pooled Bun SQL tagged-template API. */
@@ -457,8 +462,29 @@ export class PostgresDatabase implements OwnerDatabase {
    * @param changes - Field values to patch.
    * @returns The edited count.
    */
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
-    return this.tx(transaction => transaction.edit(entity, filter, changes))
+  edit<Target extends string>(
+    target: Target,
+    filter: MutationFilter,
+    changes: MutationValues,
+  ): Promise<EditResult<MutationTargetRecord<Target>>>
+  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
+  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>
+  edit(
+    entity: string,
+    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
+    ...rest: [MutationValues] | []
+  ): Promise<EditResult | BatchEditResult> {
+    if (rest.length === 0) {
+      return this.tx(transaction => transaction.edit(
+        entity,
+        filterOrEdits as Iterable<MutationEdit>,
+      ))
+    }
+    return this.tx(transaction => transaction.edit(
+      entity,
+      filterOrEdits as MutationFilter,
+      rest[0],
+    ))
   }
 
   /**
@@ -700,10 +726,16 @@ export function transactionWithMutations(
     if (!mutations) return missing()
     return mutations.delete(target, filter, deleteOptions)
   }) as DatabaseTransaction['delete']
-  const edit = ((target: string, filter: MutationFilter, changes: MutationValues) => {
+  const edit = ((
+    target: string,
+    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
+    ...rest: [MutationValues] | []
+  ) => {
     lifecycle.assertActive()
     if (!mutations) return missing()
-    return mutations.edit(target, filter, changes)
+    return rest.length === 0
+      ? mutations.edit(target, filterOrEdits as Iterable<MutationEdit>)
+      : mutations.edit(target, filterOrEdits as MutationFilter, rest[0])
   }) as DatabaseTransaction['edit']
   const upsert = ((target: string, filter: MutationFilter, values: MutationValues) => {
     lifecycle.assertActive()
@@ -1129,10 +1161,21 @@ export class NullDatabase implements Database {
    * @param changes - Mutation changes; unused without a database.
    * @returns A rejected promise naming the missing configuration.
    */
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
+  edit<Target extends string>(
+    target: Target,
+    filter: MutationFilter,
+    changes: MutationValues,
+  ): Promise<EditResult<MutationTargetRecord<Target>>>
+  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
+  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>
+  edit(
+    entity: string,
+    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
+    ...rest: [MutationValues] | []
+  ): Promise<EditResult | BatchEditResult> {
     void entity
-    void filter
-    void changes
+    void filterOrEdits
+    void rest
     return Promise.reject(new Error('No database is configured for this server'))
   }
 
@@ -1291,10 +1334,24 @@ class ManagedDatabase implements Database {
    * @param changes - Field values to patch.
    * @returns The edited count.
    */
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult> {
+  edit<Target extends string>(
+    target: Target,
+    filter: MutationFilter,
+    changes: MutationValues,
+  ): Promise<EditResult<MutationTargetRecord<Target>>>
+  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
+  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>
+  edit(
+    entity: string,
+    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
+    ...rest: [MutationValues] | []
+  ): Promise<EditResult | BatchEditResult> {
     const database = this.#capability()
     if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    return database.edit(entity, filter, changes)
+    if (rest.length === 0) {
+      return database.edit(entity, filterOrEdits as Iterable<MutationEdit>)
+    }
+    return database.edit(entity, filterOrEdits as MutationFilter, rest[0])
   }
 
   /**

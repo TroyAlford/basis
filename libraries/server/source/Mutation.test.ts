@@ -93,6 +93,7 @@ class FakeSQL {
   async unsafe(sql: string, values: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
     this.calls.push({ sql, values })
     if (sql.includes('pg_advisory_xact_lock')) return []
+    if (sql.trimEnd().endsWith('FOR UPDATE')) return []
     if (sql.includes('FROM "leaf_deleted"')) {
       return [...sql.matchAll(/\((\d+), \$(\d+)\)/gu)]
         .map(match => ({ id: values[Number(match[2]) - 1] }))
@@ -453,6 +454,66 @@ describe('Mutation', () => {
     expect(scalarDeletes.length).toBeGreaterThan(1)
     expect(scalarDeletes.length).toBeLessThanOrEqual(4)
     expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
+  })
+
+  test('compiles bulk creates as multi-row inserts with DEFAULT for omitted fields', async () => {
+    const sql = new FakeSQL()
+    const mutations = runner(sql)
+    expect(await mutations.create('Pet', [
+      { age: 3, name: 'Toby', species: 'Frog' },
+      { name: 'Milo', nickname: null, species: 'Cat' },
+    ])).toEqual({ created: 2 })
+    const inserts = sql.calls.filter(call => call.sql.startsWith('INSERT'))
+    expect(inserts).toHaveLength(2)
+    expect(inserts[0]?.sql).toMatchSQL(`
+      INSERT INTO "Entity" ("id", "name", "entity", "createdAt", "createdBy.id",
+        "lastUpdatedAt", "lastUpdatedBy.id")
+      VALUES ($1, $2, $3, statement_timestamp(), ${AUDIT_ACTOR}, statement_timestamp(), ${AUDIT_ACTOR}),
+        ($4, $5, $6, statement_timestamp(), ${AUDIT_ACTOR}, statement_timestamp(), ${AUDIT_ACTOR})
+    `)
+    expect(inserts[0]?.values).toHaveLength(6)
+    expect(inserts[0]?.values[1]).toBe('Toby')
+    expect(inserts[0]?.values[2]).toBe('Pet')
+    expect(inserts[0]?.values[4]).toBe('Milo')
+    expect(inserts[0]?.values[5]).toBe('Pet')
+    expect(inserts[1]?.sql).toMatchSQL(`
+      INSERT INTO "Pet" ("id", "age", "species", "nickname")
+      VALUES ($1, $2, $3, DEFAULT), ($4, DEFAULT, $5, $6)
+    `)
+    expect(inserts[1]?.values).toHaveLength(6)
+    expect(inserts[1]?.values[1]).toBe(3)
+    expect(inserts[1]?.values[2]).toBe('Frog')
+    expect(inserts[1]?.values[4]).toBe('Cat')
+    expect(inserts[1]?.values[5]).toBeNull()
+  })
+
+  test('rejects duplicate and oversized conditional edit batches before SQL', async () => {
+    const sql = new FakeSQL()
+    const mutations = runner(sql)
+    const id = '00000000-0000-4000-8000-000000000001'
+    const duplicate = await failure(() => mutations.edit('Pet', [
+      { changes: { nickname: 'one' }, filter: { id } },
+      { changes: { nickname: 'two' }, filter: { id } },
+    ]))
+    expect(duplicate.code).toBe('validation')
+    expect(duplicate.path).toBe('/edits/1/filter/id')
+    const missing = await failure(() => mutations.edit('Pet', [
+      { changes: { nickname: 'one' }, filter: { species: 'Frog' } },
+    ]))
+    expect(missing.code).toBe('validation')
+    expect(missing.path).toBe('/edits/0/filter/id')
+    const unsupported = await failure(() => mutations.edit('Pet', [
+      { changes: { nickname: 'one' }, filter: { filters: [], id } as never },
+    ]))
+    expect(unsupported.code).toBe('filter')
+    expect(unsupported.path).toBe('/edits/0/filter')
+    const oversized = await failure(() => mutations.edit(
+      'Pet',
+      Array.from({ length: 1001 }, () => ({ filter: { id } }) as never),
+    ))
+    expect(oversized.code).toBe('validation')
+    expect(oversized.message).toContain('maximum batch')
+    expect(sql.calls).toHaveLength(0)
   })
 
   test('compiles changed keyed writes with exact SQL', async () => {
