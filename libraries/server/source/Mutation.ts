@@ -2,7 +2,7 @@ import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
-import { ADMIN_ROLE_ID, mutationLockFunctionName } from './Graph'
+import { ADMIN_ROLE_ID, mutationDeleteLockFunctionName } from './Graph'
 import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
 import { postgresScalarType } from './PostgresTypes'
@@ -1165,11 +1165,13 @@ async function removeTarget(
   const matches = await selectTarget(options, target, filter, scope, restriction)
   if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
   const outcome = await mutationSavepoint(options, async () => {
+    for (const [leaf, identities] of groupByIdentity(matches)) {
+      if (options.entities.isA(leaf, 'User')) {
+        await authorizeUserDeletion(options, leaf, identities, deleteOptions)
+      }
+    }
     const unconditional = unconditionalTargetFilter(filter, scope, restriction)
-    const userTarget = target.kind === 'entity' && matches.every(match => (
-      options.entities.isA(match.target, 'User')
-    ))
-    const locked = unconditional || userTarget
+    const locked = unconditional
       ? matches
       : await lockTargetAction(options, target, matches, 'delete')
     const retained = await recheckTargetMatches(
@@ -1799,18 +1801,66 @@ function orderedIdentities(
 }
 
 /**
- * Acquire action-authorized row locks for one physical table population.
+ * Acquire native row locks for one physical table population.
+ * @param sql - Transaction-scoped SQL client.
+ * @param target - Physical table and key metadata.
+ * @param target.keyColumns - Physical key columns in identity order.
+ * @param target.table - Physical table receiving the locks.
+ * @param identities - Frozen identities to lock in deterministic key order.
+ * @returns Identities actually locked by PostgreSQL.
+ */
+async function lockKeyedRows(
+  sql: BunSQL,
+  target: { readonly keyColumns: readonly string[], readonly table: string },
+  identities: readonly RecordIdentity[],
+): Promise<readonly RecordIdentity[]> {
+  if (identities.length === 0) return []
+  const ordered = orderedIdentities(identities)
+  const locked: RecordIdentity[] = []
+  for (const population of keyedPopulations(target.keyColumns, ordered)) {
+    const keys = population.keyColumns.map(column => (
+      `${quote('r')}.${quote(column)} AS ${quote(column)}`
+    )).join(', ')
+    const statement = sqlFragment`WITH ${population.cte} SELECT ${
+      sqlText(`${quote('population')}.${quote('ord')} AS ${quote('ord')}, ${keys}`)
+    } FROM ${sqlText(`${quote(target.table)} AS ${quote('r')}`)} JOIN ${
+      sqlText(quote('population'))
+    } ON ${sqlText(population.join)} ORDER BY ${
+      sqlText(`${quote('population')}.${quote('ord')}`)
+    } FOR UPDATE OF ${sqlText(quote('r'))}`
+    const rows = await execute(sql, fragmentStatement(statement))
+    const seen = new Set<number>()
+    for (const row of rows) {
+      const ordinal = Number(row.ord)
+      const identity = population.matches[ordinal]
+      if (
+        identity === undefined
+        || !Number.isInteger(ordinal)
+        || seen.has(ordinal)
+        || population.keyColumns.some((column, index) => (
+          String(row[column]) !== identity.keys[index]
+        ))
+      ) {
+        throw new MutationError('infrastructure', 'Keyed row lock correspondence failed')
+      }
+      seen.add(ordinal)
+      locked.push(identity)
+    }
+  }
+  return locked
+}
+
+/**
+ * Acquire action-authorized DELETE locks through one generated helper.
  * @param options - Canonical definitions and transaction client.
- * @param action - Native policy action governing the lock condition.
- * @param table - Physical table receiving the locks.
+ * @param target - Concrete entity or relationship owning the helper.
  * @param keyColumns - Physical key columns in identity order.
  * @param identities - Frozen identities to lock in deterministic key order.
- * @returns Identities actually locked by the action-authorized function.
+ * @returns Identities actually locked by the action-authorized helper.
  */
-async function lockPhysicalTable(
+async function lockDeleteRows(
   options: MutationOptions,
-  action: 'delete' | 'update',
-  table: string,
+  target: string,
   keyColumns: readonly string[],
   identities: readonly RecordIdentity[],
 ): Promise<readonly RecordIdentity[]> {
@@ -1818,39 +1868,53 @@ async function lockPhysicalTable(
   const ordered = orderedIdentities(identities)
   const locked: RecordIdentity[] = []
   const chunkSize = 10_000
+  const helper = mutationDeleteLockFunctionName(target)
   for (let offset = 0; offset < ordered.length; offset += chunkSize) {
     const chunk = ordered.slice(offset, offset + chunkSize)
-    const payload = chunk.map((identity, ordinal) => {
-      const entry: Record<string, unknown> = { ord: ordinal }
-      keyColumns.forEach((_column, index) => {
-        entry[`k${index}`] = identity.keys[index]
-      })
-      return entry
-    })
-    const keyNames = keyColumns.map((_column, index) => `k${index}`)
     const statement = {
-      sql: `SELECT "locked"."ord" AS "ord", ${
-        keyNames.map(name => `"locked".${quote(name)}`).join(', ')
-      } FROM ${mutationLockFunctionName(action, table)}(CAST($1 AS text)::jsonb) AS "locked" ` +
-        'ORDER BY "locked"."ord"',
-      values: [JSON.stringify(payload)],
+      sql: `SELECT ${quote(helper)}(CAST($1 AS text)::jsonb) AS "ord"`,
+      values: [JSON.stringify(chunk.map(identity => identity.keys))],
     }
     const rows = await execute(options.sql, statement)
+    const seen = new Set<number>()
     for (const row of rows) {
       const ordinal = Number(row.ord)
       const identity = chunk[ordinal]
       if (
         identity === undefined
-        || keyColumns.some((_column, index) => (
-          String(row[`k${index}`]) !== identity.keys[index]
-        ))
+        || !Number.isInteger(ordinal)
+        || seen.has(ordinal)
+        || identity.keys.length !== keyColumns.length
       ) {
         throw new MutationError('infrastructure', 'Keyed row lock correspondence failed')
       }
+      seen.add(ordinal)
       locked.push(identity)
     }
   }
   return locked
+}
+
+/**
+ * Query effective RLS state for a bounded set of physical tables.
+ * @param options - Canonical definitions and transaction client.
+ * @param tables - Deduplicated physical table names.
+ * @returns Physical tables whose row security is active for the caller.
+ */
+async function activeRowSecurity(
+  options: MutationOptions,
+  tables: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (tables.length === 0) return new Set()
+  const rows = await execute(options.sql, {
+    sql: 'SELECT "t"."table_name" AS "name", ' +
+      'row_security_active(to_regclass(quote_ident("t"."table_name"))) AS "active" ' +
+      'FROM jsonb_array_elements_text(CAST($1 AS text)::jsonb) AS "t"("table_name")',
+    values: [JSON.stringify(tables)],
+  })
+  return new Set(rows.flatMap(row => (
+    row.active === true ? [String(row.name)] : []
+  )))
 }
 
 /**
@@ -1871,11 +1935,21 @@ async function lockTargetAction(
 ): Promise<readonly RecordIdentity[]> {
   if (matches.length === 0) return []
   if (target.kind === 'relationship') {
-    return await lockPhysicalTable(
-      options,
-      action,
-      target.relationship.name,
-      target.keyColumns,
+    const table = target.relationship.name
+    if (action === 'update') {
+      return await lockKeyedRows(
+        options.sql,
+        { keyColumns: target.keyColumns, table },
+        matches,
+      )
+    }
+    const active = await activeRowSecurity(options, [table])
+    if (active.has(table)) {
+      return await lockDeleteRows(options, table, target.keyColumns, matches)
+    }
+    return await lockKeyedRows(
+      options.sql,
+      { keyColumns: target.keyColumns, table },
       matches,
     )
   }
@@ -1884,6 +1958,9 @@ async function lockTargetAction(
   ))
   const tables = [...new Set(leaves.flatMap(leaf => options.entities.ancestry(leaf)))]
     .sort((left, right) => left.localeCompare(right))
+  const active = action === 'delete'
+    ? await activeRowSecurity(options, tables)
+    : new Set<string>()
   const fullyLocked = new Map<string, boolean>(
     matches.map(identity => [identityKey(identity), true] as const),
   )
@@ -1892,13 +1969,16 @@ async function lockTargetAction(
       options.entities.ancestry(identity.target).includes(table)
     ))
     if (candidates.length === 0) continue
-    const locked = await lockPhysicalTable(
-      options,
-      action,
-      table,
-      ['id'],
-      candidates,
-    )
+    let locked: readonly RecordIdentity[]
+    if (action === 'delete' && active.has(table)) {
+      locked = await lockDeleteRows(options, table, ['id'], candidates)
+    } else {
+      locked = await lockKeyedRows(
+        options.sql,
+        { keyColumns: ['id'], table },
+        candidates,
+      )
+    }
     const lockedKeys = new Set(locked.map(identityKey))
     for (const candidate of candidates) {
       const key = identityKey(candidate)
@@ -1915,8 +1995,9 @@ async function lockTargetAction(
 }
 
 /**
- * Acquire action-aware update locks in deterministic order, run the canonical
- * UPDATE authorization probe, and verify lock/probe correspondence.
+ * Acquire action-aware update locks in deterministic order, probe the locked
+ * population through the canonical UPDATE authorization path, and return the
+ * actually authorized identities in their original order.
  * @param options - Canonical definitions and transaction client.
  * @param target - Persisted target.
  * @param matches - Frozen selected identities.
@@ -1929,20 +2010,9 @@ async function authorizeAndLockTarget(
 ): Promise<readonly RecordIdentity[]> {
   if (matches.length === 0) return []
   const locked = await lockTargetAction(options, target, matches, 'update')
-  const allowed = await authorizeTarget(options, target, matches)
-  const lockedKeys = new Set(locked.map(identityKey))
+  if (locked.length === 0) return []
+  const allowed = await authorizeTarget(options, target, locked)
   const allowedKeys = new Set(allowed.map(identityKey))
-  if (
-    locked.length !== allowed.length
-    || allowed.some(identity => !lockedKeys.has(identityKey(identity)))
-  ) {
-    throw new MutationError(
-      'authorization',
-      target.kind === 'relationship'
-        ? 'The selected relationship rows could not be locked for update'
-        : 'The selected entity rows could not be locked for update',
-    )
-  }
   return matches.filter(identity => allowedKeys.has(identityKey(identity)))
 }
 
@@ -2279,6 +2349,63 @@ async function applyTarget(
 }
 
 /**
+ * Verify trusted-scope, administrator, and self-deletion authorization for User identities.
+ * @param options - Canonical definitions and transaction client.
+ * @param leaf - User concrete entity name.
+ * @param identities - Selected User identities.
+ * @param deleteOptions - Identity deletion mode.
+ */
+async function authorizeUserDeletion(
+  options: MutationOptions,
+  leaf: string,
+  identities: readonly RecordIdentity[],
+  deleteOptions?: DeleteOptions,
+): Promise<void> {
+  const [authorization] = await options.sql<{
+    actor: string | null,
+    admin: boolean,
+    trusted: boolean,
+  }[]>`
+    WITH target AS (
+      SELECT n.nspname AS "schema"
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.oid = to_regclass('"User"')
+    )
+    SELECT
+      nullif(current_setting('actor.id', true), '') AS "actor",
+      basis.has_role(target."schema", ${ADMIN_ROLE_ID}) AS "admin",
+      EXISTS (
+        SELECT 1
+        FROM pg_roles r
+        WHERE r.rolname = current_user AND (r.rolsuper OR r.rolbypassrls)
+      ) AS "trusted"
+    FROM target
+  `
+  if (authorization?.trusted !== true) {
+    throw new MutationError(
+      'authorization',
+      'User deletion requires an explicit owner-scoped transaction',
+    )
+  }
+  const actor = authorization.actor
+  const admin = authorization.admin
+  const hard = deleteOptions?.hard === true
+  if (hard && !admin) {
+    throw new MutationError('authorization', 'Administrator required to hard-delete a User')
+  }
+  const allowed = identities.every(identity => admin || (
+    actor !== null && identity.keys[0] === actor
+  ))
+  if (!allowed) {
+    throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
+  }
+  if (options.entities.isA(leaf, 'User') !== true) {
+    throw new MutationError('operation', `Unknown entity "${leaf}"`)
+  }
+}
+
+/**
  * Delete one target's selected identities.
  * @param options - Canonical definitions and transaction client.
  * @param target - Persisted target.
@@ -2305,65 +2432,24 @@ async function deleteTarget(
   }
   const deleted: IdentityTransition[] = []
   for (const [leaf, identities] of groupByIdentity(matches)) {
-    if (options.entities.isA(leaf, 'User')) {
-      const [authorization] = await options.sql<{
-        actor: string | null,
-        admin: boolean,
-        trusted: boolean,
-      }[]>`
-        WITH target AS (
-          SELECT n.nspname AS "schema"
-          FROM pg_class c
-          JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE c.oid = to_regclass('"User"')
-        )
-        SELECT
-          nullif(current_setting('actor.id', true), '') AS "actor",
-          basis.has_role(target."schema", ${ADMIN_ROLE_ID}) AS "admin",
-          EXISTS (
-            SELECT 1
-            FROM pg_roles r
-            WHERE r.rolname = current_user AND (r.rolsuper OR r.rolbypassrls)
-          ) AS "trusted"
-        FROM target
-      `
-      if (authorization?.trusted !== true) {
-        throw new MutationError(
-          'authorization',
-          'User deletion requires an explicit owner-scoped transaction',
-        )
+    if (options.entities.isA(leaf, 'User') && deleteOptions?.hard !== true) {
+      const resolved = resolveTarget(options.entities, leaf)
+      if (resolved.kind !== 'entity') {
+        throw new MutationError('operation', `Unknown entity "${leaf}"`)
       }
-      const actor = authorization.actor
-      const admin = authorization.admin
-      const hard = deleteOptions?.hard === true
-      if (hard && !admin) {
-        throw new MutationError('authorization', 'Administrator required to hard-delete a User')
-      }
-      const allowed = identities.every(identity => admin || (
-        actor !== null && identity.keys[0] === actor
-      ))
-      if (!allowed) {
-        throw new MutationError('authorization', 'Only the User or an administrator can delete a User')
-      }
-      if (!hard) {
-        const resolved = resolveTarget(options.entities, leaf)
-        if (resolved.kind !== 'entity') {
-          throw new MutationError('operation', `Unknown entity "${leaf}"`)
-        }
-        const userTarget: EntityPersistedTarget = { ...resolved, table: 'User' }
-        const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
-        const applied = await applyTarget(options, userTarget, identities, { common: new Map() }, [{
-          column: 'deletedAt',
-          compare: true,
-          expression: deletedAt,
-        }])
-        await verifyTarget(options, userTarget, identities)
-        deleted.push(...applied.transitions.map(transition => ({
-          ...transition,
-          retained: true,
-        })))
-        continue
-      }
+      const userTarget: EntityPersistedTarget = { ...resolved, table: 'User' }
+      const deletedAt = sqlFragment`COALESCE(${sqlText(quote('deletedAt'))}, statement_timestamp())`
+      const applied = await applyTarget(options, userTarget, identities, { common: new Map() }, [{
+        column: 'deletedAt',
+        compare: true,
+        expression: deletedAt,
+      }])
+      await verifyTarget(options, userTarget, identities)
+      deleted.push(...applied.transitions.map(transition => ({
+        ...transition,
+        retained: true,
+      })))
+      continue
     }
     const ancestry = options.entities.ancestry(leaf).slice(1).filter(table => table !== 'Entity')
     const deletedIds = await deleteChain(
@@ -3174,7 +3260,7 @@ async function writeKeyedIdentities(
   const commonByColumn = new Map(commonColumns.map(write => [write.column, write]))
   const ordered: {
     readonly common: boolean,
-    readonly rowWrites: (WriteColumn | undefined)[],
+    rowWrites: (WriteColumn | undefined)[],
     readonly write: WriteColumn,
   }[] = []
   const byColumn = new Map<string, number>()
@@ -3211,9 +3297,7 @@ async function writeKeyedIdentities(
           }
           continue
         }
-        const rowWrites = [...existing.rowWrites]
-        rowWrites[identityIndex] = write
-        ordered[existingIndex] = { ...existing, rowWrites }
+        existing.rowWrites[identityIndex] = write
       }
     }
   }
@@ -4406,7 +4490,9 @@ async function removeRelationships(
       }
       continue
     }
-    for (const index of byRemote.get(descriptor.remoteId) ?? []) {
+    const bucket = byRemote.get(descriptor.remoteId)
+    byRemote.delete(descriptor.remoteId)
+    for (const index of bucket ?? []) {
       if (used.has(index)) continue
       used.add(index)
       items.push(available[index] as MutationRecord)

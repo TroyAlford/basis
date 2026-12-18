@@ -1,4 +1,4 @@
-import { Action, Constraint, Graph, Security } from 'basis/server'
+import { Action, Constraint, Graph, Operator, Security } from 'basis/server'
 
 export const FIXTURE_SCHEMA = 'basis_fixture_v2'
 
@@ -25,6 +25,19 @@ const workWorkspace =
   "(role = 'Owner' $or role = 'Manager' $or role = 'Editor'))"
 const unattachedOwner = 'project = null $and owner = $me'
 const workWrite = `rank < %RANK% $and (${workWorkspace} $or ${unattachedOwner})`
+const nullableJsonAccess = {
+  filters: [
+    {
+      filters: [{ field: 'metadata', operator: Operator.Comparison.Contains, value: null }],
+      operator: Operator.Logical.Not,
+    },
+    {
+      filters: [{ field: 'metadata', operator: Operator.Comparison.Contains, value: {} }],
+      operator: Operator.Logical.Not,
+    },
+  ],
+  operator: Operator.Logical.And,
+}
 
 const entities = [
   {
@@ -513,6 +526,22 @@ const relationships = [
       [Action.Delete]: [{ role: 'admin' }, { where: 'follower = $me' }],
       [Action.Read]: Security.Public,
       [Action.Update]: [{ role: 'admin' }, { where: 'follower = $me' }],
+    },
+  },
+  {
+    between: [
+      { field: 'project', target: 'Project' },
+      { field: 'label', target: 'Label' },
+    ],
+    fields: [
+      { field: 'note', nullable: true, type: 'String' },
+      { field: 'metadata', nullable: true, type: 'JSON' },
+    ],
+    name: 'ProjectFlag',
+    security: {
+      [Action.Delete]: { where: nullableJsonAccess },
+      [Action.Read]: { where: nullableJsonAccess },
+      [Action.Update]: { where: nullableJsonAccess },
     },
   },
   {

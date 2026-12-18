@@ -68,6 +68,10 @@ class FakeSQL {
   readonly keyedRows: { readonly rows: Record<string, unknown>[], readonly sql: string }[] = []
   /** Rows returned by the most recent keyed write. */
   lastKeyedRows: Record<string, unknown>[] = []
+  /** Physical tables whose effective row security is active. */
+  readonly activeTables = new Set<string>()
+  /** Optional key predicate restricting which rows locks return. */
+  lockFilter: ((keys: readonly string[]) => boolean) | undefined
 
   /**
    * Run one fake savepoint callback against the same recorded client.
@@ -93,9 +97,46 @@ class FakeSQL {
   async unsafe(sql: string, values: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
     this.calls.push({ sql, values })
     if (sql.includes('pg_advisory_xact_lock')) return []
-    if (sql.includes('policy_lock_update_') || sql.includes('policy_lock_delete_')) {
-      const payload = JSON.parse(String(values[0] ?? '[]')) as Record<string, unknown>[]
-      return payload.map(entry => ({ ...entry }))
+    if (sql.includes('row_security_active')) {
+      const tables = JSON.parse(String(values[0] ?? '[]')) as string[]
+      return tables.map(name => ({ active: this.activeTables.has(name), name }))
+    }
+    if (sql.includes('policy_lock_delete_')) {
+      const payload = JSON.parse(String(values[0] ?? '[]')) as string[][]
+      return payload.flatMap((keys, ord) => (
+        this.lockFilter?.(keys) === false ? [] : [{ ord }]
+      ))
+    }
+    if (sql.includes('JOIN "population"') && sql.includes('FOR UPDATE OF "r"')) {
+      const columns = [...sql.matchAll(/"population"\(([^)]+)\) AS \(VALUES/gu)]
+        .flatMap(match => [...(match[1] as string).matchAll(/"([^"]+)"/gu)].map(item => item[1] as string))
+      const keyNames = columns.filter(column => column.startsWith('k'))
+      const joinMap = new Map([...sql.matchAll(
+        /"r"\."([^"]+)" = "population"\."(k\d+)"/gu,
+      )].map(match => [match[1] as string, match[2] as string] as const))
+      const projections = [...sql.matchAll(/"r"\."([^"]+)" AS "([^"]+)"/gu)]
+        .map(match => [match[1] as string, match[2] as string] as const)
+      const rowPattern = new RegExp(
+        String.raw`\((\d+), ((?:\$\d+(?:::\w+(?: \w+)?(?:\[\])?)?)` +
+        String.raw`(?:, \$\d+(?:::\w+(?: \w+)?(?:\[\])?)?)*)\)`,
+        'gu',
+      )
+      return [...sql.matchAll(rowPattern)].map(match => {
+        const parameters = [...(match[2] as string).matchAll(/\$(\d+)/gu)]
+        const keys = keyNames.map((_key, index) => (
+          String(values[Number(parameters[index]?.[1]) - 1])
+        ))
+        return { keys, ord: Number(match[1]) }
+      }).filter(row => this.lockFilter?.(row.keys) !== false).map(row => {
+        const projected: Record<string, unknown> = { ord: row.ord }
+        for (const [column, alias] of projections) {
+          const keyName = joinMap.get(column)
+          projected[alias] = keyName === undefined
+            ? undefined
+            : row.keys[Number(keyName.slice(1))]
+        }
+        return projected
+      }).sort((left, right) => Number(left.ord) - Number(right.ord))
     }
     if (sql.trimEnd().endsWith('FOR UPDATE')) return []
     if (sql.includes('FROM "leaf_deleted"')) {
@@ -589,6 +630,90 @@ describe('Mutation', () => {
     expect(oversized.code).toBe('validation')
     expect(oversized.message).toContain('maximum batch')
     expect(sql.calls).toHaveLength(0)
+  })
+
+  test('uses ordered native row locks and selects DELETE helpers only for active RLS', async () => {
+    const ids = [
+      '00000000-0000-4000-8000-000000000003',
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+    ]
+    const editSql = new FakeSQL()
+    editSql.rows = ids.map(id => ({ entity: 'Job', id }))
+    expect(await runner(editSql).edit('Job', { status: 'ready' }, { status: 'done' }))
+      .toEqual({ edited: 3 })
+    const nativeLocks = editSql.calls.filter(call => (
+      call.sql.includes('JOIN "population"') && call.sql.includes('FOR UPDATE OF "r"')
+    ))
+    expect(nativeLocks.length).toBeGreaterThanOrEqual(2)
+    const jobLock = nativeLocks.find(call => call.sql.includes('FROM "Job" AS "r"'))
+    expect(jobLock?.sql).toMatchSQL(`
+      WITH "population"("ord", "k0") AS (VALUES (0, $1), (1, $2), (2, $3))
+      SELECT "population"."ord" AS "ord", "r"."id" AS "id"
+      FROM "Job" AS "r"
+      JOIN "population" ON "r"."id" = "population"."k0"
+      ORDER BY "population"."ord"
+      FOR UPDATE OF "r"
+    `)
+    expect(jobLock?.values).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+    ])
+    const probes = editSql.calls.filter(call => (
+      call.sql.includes('SET "id" = "id"') && call.sql.includes('JOIN "updated" ON')
+    ))
+    expect(probes.length).toBeGreaterThanOrEqual(1)
+    expect(probes[0]?.values.slice(0, 3)).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+    ])
+
+    const activeDeleteSql = new FakeSQL()
+    activeDeleteSql.rows = ids.slice(0, 2).map(id => ({ entity: 'Job', id }))
+    activeDeleteSql.activeTables.add('Job')
+    expect(await runner(activeDeleteSql).delete('Job', { status: 'ready' }))
+      .toEqual({ deleted: 2 })
+    const rlsQueries = activeDeleteSql.calls.filter(call => (
+      call.sql.includes('row_security_active')
+    ))
+    expect(rlsQueries).toHaveLength(1)
+    expect(JSON.parse(String(rlsQueries[0]?.values[0]))).toEqual(['Entity', 'Job'])
+    const helperCalls = activeDeleteSql.calls.filter(call => (
+      call.sql.includes('policy_lock_delete_')
+    ))
+    expect(helperCalls).toHaveLength(1)
+    expect(JSON.parse(String(helperCalls[0]?.values[0]))).toEqual([
+      ['00000000-0000-4000-8000-000000000001'],
+      ['00000000-0000-4000-8000-000000000003'],
+    ])
+    expect(activeDeleteSql.calls.some(call => (
+      call.sql.includes('FROM "Job" AS "r"') && call.sql.includes('FOR UPDATE OF "r"')
+    ))).toBe(false)
+    expect(activeDeleteSql.calls.some(call => (
+      call.sql.includes('FROM "Entity" AS "r"') && call.sql.includes('FOR UPDATE OF "r"')
+    ))).toBe(true)
+  })
+
+  test('never probes identities that were not locked', async () => {
+    const lockedId = '00000000-0000-4000-8000-000000000001'
+    const unlockedId = '00000000-0000-4000-8000-000000000002'
+    const sql = new FakeSQL()
+    sql.rows = [
+      { entity: 'Job', id: unlockedId },
+      { entity: 'Job', id: lockedId },
+    ]
+    sql.lockFilter = keys => keys[0] !== unlockedId
+    expect(await runner(sql).edit('Job', { status: 'ready' }, { status: 'done' }))
+      .toMatchObject({ edited: 1 })
+    const probes = sql.calls.filter(call => (
+      call.sql.includes('SET "id" = "id"') && call.sql.includes('JOIN "updated" ON')
+    ))
+    expect(probes.length).toBeGreaterThanOrEqual(1)
+    expect(probes.some(call => call.values.some(value => value === unlockedId)))
+      .toBe(false)
+    expect(probes.every(call => call.values[0] === lockedId)).toBe(true)
   })
 
   test('compiles changed keyed writes with exact SQL', async () => {

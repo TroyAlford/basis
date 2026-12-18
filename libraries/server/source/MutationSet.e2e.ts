@@ -1,5 +1,5 @@
-import type { CollectionMutationTarget, Filter, MutationRecord, OwnerDatabase } from 'basis/server'
-import { Operator } from 'basis/server'
+import type { CollectionMutationTarget, Filter, MutationRecord, OwnerDatabase, PhysicalSchema } from 'basis/server'
+import { DDL, Graph, Operator } from 'basis/server'
 import { e2e } from 'basis/testing'
 import type { TransactionSQL } from 'bun'
 import { expect } from 'bun:test'
@@ -147,6 +147,33 @@ async function independent<T>(
       `set local search_path to ${quoteIdentifier(environment.graph.schema)}, public, basis, pg_temp`,
     ).simple()
     await native.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+    const [pidRow] = await native<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`
+    const database = new PostgresDatabase({
+      entities: environment.graph.definitions,
+      transaction: native,
+    })
+    return await runAsActor({ id: actor }, async () => {
+      await database.connect()
+      return await work(databaseOperations(database), Number(pidRow?.pid))
+    })
+  })
+}
+
+/**
+ * Run one independent committed or rolled-back owner-role transaction.
+ * @param actor - Verified actor bound to the transaction, or null.
+ * @param work - Owner-role transaction work.
+ * @returns The work result.
+ */
+async function independentOwner<T>(
+  actor: string | null,
+  work: (database: OwnerDatabase, pid: number) => Promise<T>,
+): Promise<T> {
+  const environment = preparedE2E()
+  return await environment.ownerDatabase.sql.begin(async native => {
+    await native.unsafe(
+      `set local search_path to ${quoteIdentifier(environment.graph.schema)}, public, basis, pg_temp`,
+    ).simple()
     const [pidRow] = await native<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`
     const database = new PostgresDatabase({
       entities: environment.graph.definitions,
@@ -1465,3 +1492,260 @@ e2e('serializes concurrent conditional deletions without deleting stale rows', a
     }).catch(() => undefined)
   }
 }, { timeout: 30_000 })
+
+e2e('bounds owner-scoped conditional edits and deletes without inactive RLS helpers', async ({ database }) => {
+  const id = randomUUID()
+  const ownerDatabase = preparedE2E().database
+  const title = 'Owner-scoped denied baseline'
+  await ownerDatabase.asOwner(async owner => {
+    expect(await owner.create('Ticket', {
+      estimate: 3,
+      id,
+      name: title,
+      owner: users.alice,
+      rank: 45,
+      severity: 'Low',
+      title,
+    })).toMatchObject({ id, title })
+  })
+  expect(await database.delete('Ticket', equalityFilter({ id, title }))).toEqual({ deleted: 0 })
+  await ownerDatabase.asOwner(async owner => {
+    expect(await owner.query('Ticket', { fields: ['id', 'title'], where: { id } }))
+      .toEqual([{ id, title }])
+    expect(await owner.edit(
+      'Ticket',
+      equalityFilter({ id, title }),
+      { title: 'Owner three-argument edit' },
+    )).toMatchObject({ edited: 1, record: { id, title: 'Owner three-argument edit' } })
+    expect(await owner.edit('Ticket', [{
+      changes: { title: 'Owner two-argument edit' },
+      filter: { id, title: 'Owner three-argument edit' },
+    }])).toMatchObject({
+      edited: 1,
+      transitions: [{
+        after: { keys: [id], target: 'Ticket' },
+        before: { keys: [id], target: 'Ticket' },
+        changed: true,
+      }],
+    })
+    expect(await owner.upsert(
+      'Ticket',
+      equalityFilter({ id, title: 'Owner two-argument edit' }),
+      { title: 'Owner upsert edit' },
+    )).toMatchObject({
+      created: 0,
+      edited: 1,
+      record: { id, title: 'Owner upsert edit' },
+    })
+    expect(await owner.query('Ticket', { fields: ['id', 'title'], where: { id } }))
+      .toEqual([{ id, title: 'Owner upsert edit' }])
+    expect(await owner.delete(
+      'Ticket',
+      equalityFilter({ id, title: 'Owner upsert edit' }),
+    )).toEqual({ deleted: 1 })
+    expect(await owner.query('Ticket', { fields: ['id'], where: { id } })).toEqual([])
+  })
+}, { actor: users.alice })
+
+e2e('rechecks conditional owner User deletes after native row locking', async () => {
+  const id = randomUUID()
+  const email = `owner-user-stale-${id}@example.com`
+  const updatedEmail = `owner-user-stale-updated-${id}@example.com`
+  await independentOwner(users.ada, async database => {
+    await database.create('Contractor', {
+      company: null,
+      email,
+      hourlyRate: null,
+      id,
+      name: 'Owner stale User',
+    })
+  })
+  try {
+    const edited = deferred()
+    const release = deferred()
+    const updater = independentOwner(users.ada, async database => {
+      const result = await database.edit('Contractor', { id }, { email: updatedEmail })
+      edited.resolve()
+      await release.promise
+      return result
+    })
+    await edited.promise
+    const pidReady = deferred<number>()
+    const deleter = independentOwner(users.ada, async (database, backendPid) => {
+      pidReady.resolve(backendPid)
+      return await database.delete('User', equalityFilter({ email, id }))
+    })
+    const pid = await pidReady.promise
+    await waitForLockWait(pid)
+    release.resolve()
+    expect(await updater).toMatchObject({ edited: 1 })
+    expect(await deleter).toEqual({ deleted: 0 })
+    const rows = await independentOwner(users.ada, async database => await database.query(
+      'User',
+      { fields: ['deletedAt', 'email'], where: { id } },
+    ))
+    expect(rows).toEqual([{ deletedAt: null, email: updatedEmail }])
+  } finally {
+    await independentOwner(users.ada, async database => {
+      await database.delete('User', { id }, { hard: true })
+    }).catch(() => undefined)
+  }
+}, { timeout: 30_000 })
+
+e2e('preserves nullable JSON relationship predicates during native update and delete', async ({ database }) => {
+  const ownerDatabase = preparedE2E().database
+  await ownerDatabase.asOwner(async owner => {
+    expect(await owner.create('ProjectFlag', {
+      label: labels.backend,
+      metadata: null,
+      note: 'SQL NULL metadata',
+      project: projects.atlasRoadmap,
+    })).toMatchObject({ label: labels.backend, note: 'SQL NULL metadata' })
+    expect(await owner.create('ProjectFlag', {
+      label: labels.urgent,
+      metadata: { blocked: true },
+      note: 'JSON object metadata',
+      project: projects.atlasRoadmap,
+    })).toMatchObject({ label: labels.urgent, note: 'JSON object metadata' })
+    expect(await owner.create('ProjectFlag', {
+      label: labels.unused,
+      metadata: null,
+      note: 'JSON null metadata',
+      project: projects.atlasRoadmap,
+    })).toMatchObject({ label: labels.unused, note: 'JSON null metadata' })
+    await owner.sql.unsafe(
+      'UPDATE "ProjectFlag" SET "metadata" = \'null\'::jsonb ' +
+      'WHERE "project.id" = $1 AND "label.id" = $2',
+      [projects.atlasRoadmap, labels.unused],
+    )
+  })
+  expect(await database.sql<{
+    label: string,
+    note: string | null,
+  }[]>`
+    SELECT "label.id" AS "label", "note"
+    FROM "ProjectFlag"
+    WHERE "project.id" = ${projects.atlasRoadmap}
+    ORDER BY "label.id"
+  `).toEqual([{ label: labels.backend, note: 'SQL NULL metadata' }])
+  const sqlNullFilter = equalityFilter({ label: labels.backend, project: projects.atlasRoadmap })
+  const objectFilter = equalityFilter({ label: labels.urgent, project: projects.atlasRoadmap })
+  const jsonNullFilter = equalityFilter({ label: labels.unused, project: projects.atlasRoadmap })
+  expect(await database.edit(
+    'ProjectFlag',
+    sqlNullFilter,
+    { note: 'SQL NULL updated' },
+  )).toMatchObject({
+    edited: 1,
+    record: { label: labels.backend, note: 'SQL NULL updated' },
+  })
+  await expect(database.edit(
+    'ProjectFlag',
+    sqlNullFilter,
+    { metadata: { blocked: true } },
+  )).rejects.toMatchObject({ code: 'authorization' })
+  expect(await database.edit(
+    'ProjectFlag',
+    objectFilter,
+    { note: 'Denied object update' },
+  )).toEqual({ edited: 0 })
+  expect(await database.delete('ProjectFlag', objectFilter)).toEqual({ deleted: 0 })
+  expect(await database.delete('ProjectFlag', jsonNullFilter)).toEqual({ deleted: 0 })
+  expect(await database.delete('ProjectFlag', sqlNullFilter)).toEqual({ deleted: 1 })
+  await ownerDatabase.asOwner(async owner => {
+    const rows = await owner.sql<{
+      isJsonNull: boolean,
+      isSqlNull: boolean,
+      label: string,
+      note: string | null,
+    }[]>`
+      SELECT "label.id" AS "label", "note",
+        ("metadata" IS NULL) AS "isSqlNull",
+        ("metadata" = 'null'::jsonb) AS "isJsonNull"
+      FROM "ProjectFlag"
+      WHERE "project.id" = ${projects.atlasRoadmap}
+      ORDER BY "label.id"
+    `
+    expect(rows).toEqual([
+      { isJsonNull: false, isSqlNull: false, label: labels.urgent, note: 'JSON object metadata' },
+      { isJsonNull: true, isSqlNull: false, label: labels.unused, note: 'JSON null metadata' },
+    ])
+  })
+}, { actor: users.alice })
+
+e2e('runs plain authorization-disabled mutations without Graph action functions', async () => {
+  const environment = preparedE2E()
+  const rollback = new Error('plain database proof rollback')
+  const empty: PhysicalSchema = {
+    constraints: [],
+    extensions: [],
+    functions: [],
+    grants: [],
+    policies: [],
+    roles: [],
+    schemas: ['public'],
+    tables: [],
+    triggers: [],
+  }
+  try {
+    await environment.ownerDatabase.sql.begin(async native => {
+      const plainGraph = new Graph({
+        entities: [{
+          fields: [{ field: 'title', type: 'String' }],
+          name: 'PlainNote',
+        }],
+      })
+      const artifact = DDL.review(DDL.plan({
+        actual: empty,
+        appRole: 'basis_app',
+        desired: { physicalSchema: () => plainGraph.physicalSchema('basis_app', false, false) },
+        superuser: false,
+      }), {
+        appRole: 'basis_app',
+        schema: 'public',
+        superuser: false,
+        version: `plain-${randomUUID()}`,
+      })
+      await DDL.apply(native, artifact, { verifySource: false })
+      const [functions] = await native<{ count: number }[]>`
+        SELECT COUNT(*)::INT AS "count"
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname LIKE 'policy_%'
+      `
+      expect(functions?.count).toBe(0)
+      const database = new PostgresDatabase({
+        entities: plainGraph.definitions,
+        transaction: native,
+      })
+      await runAsActor({ id: null }, async () => {
+        await database.connect()
+        const created = await database.create('PlainNote', {
+          name: 'Plain note',
+          title: 'Plain',
+        }) as MutationRecord
+        const id = String(created.id)
+        expect(created).toMatchObject({ title: 'Plain' })
+        expect(await database.edit('PlainNote', { id }, { title: 'Edited' })).toMatchObject({
+          edited: 1,
+          record: { id, title: 'Edited' },
+        })
+        expect(await database.upsert('PlainNote', { id }, { title: 'Upserted' })).toMatchObject({
+          created: 0,
+          edited: 1,
+          record: { id, title: 'Upserted' },
+        })
+        expect(await database.delete(
+          'PlainNote',
+          equalityFilter({ id, title: 'Upserted' }),
+        )).toEqual({ deleted: 1 })
+        expect(await database.query('PlainNote', { fields: ['id', 'title'], where: { id } }))
+          .toEqual([])
+        await database.close()
+      })
+      throw rollback
+    })
+  } catch (error) {
+    if (error !== rollback) throw error
+  }
+})
