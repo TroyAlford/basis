@@ -412,7 +412,7 @@ describe('Mutation', () => {
     expect(sql.calls.some(call => call.sql.startsWith('INSERT'))).toBe(false)
   })
 
-  test('bounds keyed statements and preserves correspondence for large populations', async () => {
+  test('bounds entity keyed edits and preserves correspondence for large populations', async () => {
     const entitySql = new FakeSQL()
     entitySql.rows = Array.from({ length: 12_000 }, (_value, index) => ({
       entity: 'Job',
@@ -428,7 +428,9 @@ describe('Mutation', () => {
     const entityValues = Math.max(...entityKeyed.map(call => call.values.length))
     expect(entityValues).toBeGreaterThanOrEqual(12_000)
     expect(entityKeyed.every(call => call.values.length < 65_535)).toBe(true)
+  })
 
+  test('bounds relationship keyed edits and preserves correspondence for large populations', async () => {
     const relationshipSql = new FakeSQL()
     relationshipSql.rows = Array.from({ length: 20_000 }, (_value, index) => ({
       'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
@@ -444,7 +446,9 @@ describe('Mutation', () => {
     const relationshipValues = Math.max(...relationshipKeyed.map(call => call.values.length))
     expect(relationshipValues).toBeGreaterThanOrEqual(40_000)
     expect(relationshipKeyed.every(call => call.values.length < 65_535)).toBe(true)
+  })
 
+  test('splits oversized relationship edits within the parameter budget', async () => {
     const oversizedSql = new FakeSQL()
     const returnedPet = '00000000-0000-4000-8001-999999999999'
     oversizedSql.rows = Array.from({ length: 33_000 }, (_value, index) => ({
@@ -456,7 +460,7 @@ describe('Mutation', () => {
     const oversizedKeyed = oversizedSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
-    expect(oversizedKeyed.length).toBeGreaterThan(relationshipKeyed.length)
+    expect(oversizedKeyed.length).toBeGreaterThanOrEqual(2)
     expect(oversizedKeyed.length).toBeLessThanOrEqual(8)
     expect(oversizedKeyed.every(call => call.values.length < 65_535)).toBe(true)
 
@@ -480,9 +484,17 @@ describe('Mutation', () => {
       `${returnedPet}:00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
     ))
     expect(new Set(returnedTuples)).toEqual(new Set(expectedTuples))
-    const beforeDelete = oversizedSql.calls.length
+    expect(oversizedSql.calls.every(call => call.values.length < 65_535)).toBe(true)
+  })
+
+  test('splits oversized relationship deletes within the parameter budget', async () => {
+    const oversizedSql = new FakeSQL()
+    oversizedSql.rows = Array.from({ length: 33_000 }, (_value, index) => ({
+      'job.id': `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      'pet.id': `00000000-0000-4000-8001-${String(index).padStart(12, '0')}`,
+    }))
     expect(await runner(oversizedSql).delete('PetJob', {})).toEqual({ deleted: 33_000 })
-    const oversizedDeletes = oversizedSql.calls.slice(beforeDelete).filter(call => (
+    const oversizedDeletes = oversizedSql.calls.filter(call => (
       call.sql.includes('RETURNING "population"."ord"')
     ))
     expect(oversizedDeletes.length).toBeGreaterThan(1)
