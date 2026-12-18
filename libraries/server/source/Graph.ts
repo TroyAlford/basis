@@ -312,6 +312,8 @@ export class Graph {
       ...this.#policyFunctions(),
       ...this.#validationFunctions(),
       ...this.#createHelperFunctions(),
+      ...this.#relationshipActionHelperFunctions(),
+      ...this.#lockFunctions(),
     ]
     return {
       ...base,
@@ -1371,6 +1373,203 @@ export class Graph {
     return helpers
   }
 
+  #relationshipActionHelperFunctions(): PhysicalFunction[] {
+    const helpers: PhysicalFunction[] = []
+    for (const relationship of this.definitions.relationships) {
+      for (const action of [Action.Read, Action.Update, Action.Delete] as const) {
+        const helper = this.#relationshipActionHelper(relationship.name, action)
+        if (helper) helpers.push(helper)
+      }
+    }
+    return helpers
+  }
+
+  #relationshipProposedExpression(leaf: string, alias: string): string | null {
+    const entity = this.#policyEntity(leaf)
+    if (!entity) return null
+    const scalarPairs: string[] = []
+    const jsonParts: string[] = []
+    for (const field of entity.effectiveFields) {
+      const column = field.type === FieldType.Entity ? field.column : field.name
+      if (field.type === FieldType.JSON) {
+        jsonParts.push(
+          `CASE WHEN ${alias}.${quoteIdentifier(column)} IS NULL THEN '{}'::jsonb ` +
+          `ELSE jsonb_build_object(${literal(column)}, ${alias}.${quoteIdentifier(column)}) END`,
+        )
+        continue
+      }
+      scalarPairs.push(`${literal(column)}, ${alias}.${quoteIdentifier(column)}`)
+    }
+    const base = scalarPairs.length === 0
+      ? "'{}'::jsonb"
+      : `jsonb_build_object(${scalarPairs.join(', ')})`
+    const parts = [base, ...jsonParts]
+    return parts.length === 1 ? base : parts.join(' || ')
+  }
+
+  #relationshipActionHasPredicate(leaf: string, action: Action): boolean {
+    const targets = new Set(this.#ancestry(leaf))
+    const actions = new Set<Action>([action])
+    if (action !== Action.Read) actions.add(Action.Read)
+    if (MANAGED_ENTITIES.has(leaf)) actions.add(Action.Manage)
+    return this.grants.some(grant => (
+      targets.has(grant.target)
+      && actions.has(grant.action)
+      && grant.predicate !== null
+      && grant.predicate !== undefined
+    ))
+  }
+
+  #relationshipActionHelperName(leaf: string, action: Action): string {
+    return `policy_${action.toLowerCase()}_` +
+      `${createHash('sha256').update(leaf).digest('hex').slice(0, 16)}`
+  }
+
+  #relationshipActionHelper(leaf: string, action: Action): PhysicalFunction | null {
+    const relationship = this.definitions.relationship(leaf)
+    if (!relationship) return null
+    if (!this.#relationshipActionHasPredicate(leaf, action)) return null
+    const entity = this.#policyEntity(leaf)
+    if (!entity) return null
+    const conditions = this.#createConditions(leaf, entity, action)
+    if (conditions.length === 0) return null
+    let predicate = `(${conditions.join(' OR ')})`
+    if (action !== Action.Read) {
+      const read = this.#createConditions(leaf, entity, Action.Read)
+      if (read.length === 0) return null
+      predicate = `((${read.join(' OR ')}) AND (${conditions.join(' OR ')}))`
+    }
+    const fields = entity.effectiveFields.map(field => {
+      const column = field.type === FieldType.Entity ? field.column : field.name
+      const key = literal(column)
+      const type = this.#policyType(field)
+      let value: string
+      if (field.type === FieldType.Array) {
+        const element = postgresScalarType(field.items.type)
+        value = `CASE WHEN proposed ? ${key} THEN ` +
+          `CASE WHEN jsonb_typeof(proposed->${key}) = 'null' THEN NULL ELSE ` +
+          `ARRAY(SELECT jsonb_array_elements_text(proposed->${key})::${element}) END ` +
+          'ELSE NULL END'
+      } else if (field.type === FieldType.JSON) {
+        value = `CASE WHEN proposed ? ${key} THEN (proposed->${key})::jsonb ELSE NULL END`
+      } else {
+        value = `CASE WHEN proposed ? ${key} THEN (proposed->>${key})::${type} ELSE NULL END`
+      }
+      return `${value} AS ${quoteIdentifier(column)}`
+    })
+    const body = `
+      SELECT EXISTS (
+        SELECT 1
+        FROM (
+          SELECT
+            ${fields.join(', ')}
+        ) "__row"
+        WHERE ${predicate}
+      )
+    `
+    const name = this.#relationshipActionHelperName(leaf, action)
+    const qualified = this.#qualified(name)
+    const generated = securityDefinerFunction({
+      body: body.trim(),
+      qualified,
+      searchPath: this.#searchPath(),
+      signature: 'proposed jsonb',
+    })
+    return {
+      body: generated.body,
+      lifecycle: false,
+      name,
+      required: [name],
+      searchPath: this.#searchPath(),
+      securityDefiner: true,
+      signature: 'proposed jsonb',
+      sql: generated.sql,
+    }
+  }
+
+  #lockFunctions(): PhysicalFunction[] {
+    const functions: PhysicalFunction[] = []
+    const targets = [
+      ...this.definitions.concreteDescendants('Entity').map(entity => entity.name),
+      ...this.definitions.relationships.map(relationship => relationship.name),
+    ]
+    for (const target of targets) {
+      const relationship = this.definitions.relationship(target)
+      const keyColumns = relationship
+        ? relationship.between.map(endpoint => `${endpoint.field}.id`)
+        : ['id']
+      const keyRefs = keyColumns.map((_column, index) => (
+        `${quoteIdentifier('__entry')}.${quoteIdentifier('value')}->>${index}`
+      ))
+      let aliases: string[]
+      let joins: string[]
+      let condition: string
+      let order: string
+      if (relationship !== undefined) {
+        const alias = quoteIdentifier('__lock_row')
+        aliases = [alias]
+        joins = [
+          `JOIN ${quoteIdentifier(target)} AS ${alias} ON ${
+            keyColumns.map((column, index) => (
+              `${alias}.${quoteIdentifier(column)} = ${keyRefs[index] as string}`
+            )).join(' AND ')}`,
+        ]
+        condition = this.#relationshipExpression(target, Action.Delete, alias) ?? 'FALSE'
+        order = keyColumns.map(column => `${alias}.${quoteIdentifier(column)}`).join(', ')
+      } else {
+        const leafAlias = quoteIdentifier('__lock_leaf')
+        const ancestry = this.definitions.ancestry(target)
+        const parents = ancestry.slice(1)
+        const parentAliases = parents.map((_table, index) => (
+          quoteIdentifier(`__lock_parent_${index}`)
+        ))
+        aliases = [leafAlias, ...parentAliases]
+        joins = [
+          `JOIN ${quoteIdentifier(target)} AS ${leafAlias} ON ${
+            leafAlias}.${quoteIdentifier('id')} = ${keyRefs[0] as string}`,
+          ...parents.map((table, index) => (
+            `JOIN ${quoteIdentifier(table)} AS ${parentAliases[index] as string} ON ${
+              parentAliases[index] as string}.${quoteIdentifier('id')} = ${
+              leafAlias}.${quoteIdentifier('id')}`
+          )),
+        ]
+        condition = this.#leafExpression(target, Action.Delete, leafAlias, false) ?? 'FALSE'
+        order = `${leafAlias}.${quoteIdentifier('id')}`
+      }
+      const body = `
+        SELECT (${quoteIdentifier('__entry')}.${quoteIdentifier('ordinality')} - 1)::bigint
+        FROM jsonb_array_elements(keys) WITH ORDINALITY AS ${quoteIdentifier('__entry')}(${
+          quoteIdentifier('value')}, ${quoteIdentifier('ordinality')})
+        ${joins.join('\n        ')}
+        WHERE (${condition})
+        ORDER BY ${order}
+        FOR UPDATE OF ${aliases.join(', ')}
+      `.trim()
+      const name = mutationDeleteLockFunctionName(target)
+      const qualified = this.#qualified(name)
+      const generated = securityDefinerFunction({
+        body,
+        language: 'sql',
+        qualified,
+        returns: 'SETOF bigint',
+        searchPath: this.#searchPath(),
+        signature: 'keys jsonb',
+        volatility: 'VOLATILE',
+      })
+      functions.push({
+        body: generated.body,
+        lifecycle: false,
+        name,
+        required: [name],
+        searchPath: this.#searchPath(),
+        securityDefiner: true,
+        signature: 'keys jsonb',
+        sql: generated.sql,
+      })
+    }
+    return functions
+  }
+
   #createHelper(leaf: string): PhysicalFunction | null {
     const entity = this.#policyEntity(leaf)
     if (!entity) return null
@@ -1454,6 +1653,7 @@ export class Graph {
     virtual: EntityDefinition,
     action: Action,
     exclusion?: RelationshipDefinition,
+    alias = '__row',
   ): string[] {
     const targets = new Set(this.#ancestry(leaf))
     const conditions: { predicate: string, role: string }[] = []
@@ -1463,7 +1663,7 @@ export class Graph {
         || (MANAGED_ENTITIES.has(leaf) && grant.action === Action.Manage)
       if (!actionMatches) continue
       const predicate = grant.predicate
-        ? this.#compileDirectPredicate(grant, '__row', leaf, true, virtual, exclusion)
+        ? this.#compileDirectPredicate(grant, alias, leaf, true, virtual, exclusion)
         : 'TRUE'
       conditions.push({ predicate, role: roleCondition(grant.role, this.#schema) })
     }
@@ -1498,16 +1698,18 @@ export class Graph {
           : relationship
             ? this.#relationshipExpression(table, action, quoteIdentifier(table))
             : this.#entityTableExpression(table, action)
+        const checkExpression = expression
         const condition = expression ?? 'FALSE'
+        const checkCondition = checkExpression ?? 'FALSE'
         const using = command === 'INSERT' ? '' : ` USING (${condition})`
         const check = command === 'INSERT' || command === 'UPDATE'
-          ? ` WITH CHECK (${condition})`
+          ? ` WITH CHECK (${checkCondition})`
           : ''
         const name = `basis_${table.replaceAll(/[^A-Za-z0-9]/g, '_')}_${action}`
         policies.push({
           command,
           definition: `USING ${command === 'INSERT' ? 'TRUE' : condition} ` +
-            `WITH CHECK ${command === 'INSERT' || command === 'UPDATE' ? condition : 'TRUE'}`,
+            `WITH CHECK ${command === 'INSERT' || command === 'UPDATE' ? checkCondition : 'TRUE'}`,
           name,
           permissive: 'PERMISSIVE',
           roles: [appRole],
@@ -1572,6 +1774,14 @@ export class Graph {
 
   #relationshipExpression(target: string, action: Action, alias: string): string | null {
     if (action === Action.Create) return this.#createPolicyExpression(target, alias)
+    if (
+      (action === Action.Read || action === Action.Update || action === Action.Delete)
+      && this.#relationshipActionHelper(target, action) !== null
+    ) {
+      const proposed = this.#relationshipProposedExpression(target, alias)
+      if (proposed === null) return null
+      return `${this.#qualified(this.#relationshipActionHelperName(target, action))}(${proposed})`
+    }
     return this.#grantExpression(target, action, alias, false, target)
   }
 
@@ -1800,9 +2010,8 @@ export class Graph {
     const seen = new Set<string>()
     for (const grant of this.grants) {
       if (!grant.predicate) continue
-      const needed = [...this.definitions.concreteDescendants('Entity').map(entity => entity.name),
-        ...this.definitions.relationships.map(relationship => relationship.name)]
-        .some(leaf => this.#grantApplies(grant, leaf) && this.#requiresHelper(grant, leaf))
+      const needed = this.definitions.concreteDescendants('Entity')
+        .some(entity => this.#grantApplies(grant, entity.name) && this.#requiresHelper(grant, entity.name))
       if (!needed) continue
       const name = this.#helperName(grant)
       if (seen.has(name)) continue
@@ -2075,6 +2284,8 @@ export class Graph {
       ...this.#policyFunctions(),
       ...this.#validationFunctions(),
       ...this.#createHelperFunctions(),
+      ...this.#relationshipActionHelperFunctions(),
+      ...this.#lockFunctions(),
     ]) {
       const helperGrant = `grant:${appRole}:function:${fn.name}:EXECUTE`
       grants.push({
@@ -2383,24 +2594,31 @@ function quoteIdentifier(identifier: string): string {
  * Build one SECURITY DEFINER SQL function with a body-safe dollar delimiter.
  * @param options - Function name, signature, search path and body.
  * @param options.body - Complete SQL function body.
+ * @param options.language - SQL function language; defaults to `sql`.
  * @param options.qualified - Schema-qualified function name.
+ * @param options.returns - SQL return type; defaults to `boolean`.
  * @param options.searchPath - Function search path.
  * @param options.signature - Function argument signature.
+ * @param options.volatility - SQL function volatility; defaults to `STABLE`.
  * @returns The function body and DDL.
  */
 function securityDefinerFunction(options: {
   readonly body: string,
+  readonly language?: string,
   readonly qualified: string,
+  readonly returns?: string,
   readonly searchPath: string,
   readonly signature: string,
+  readonly volatility?: string,
 }): { readonly body: string, readonly sql: string } {
   const delimiter = dollarDelimiter(options.body)
   return {
     body: options.body,
     sql: `
       CREATE OR REPLACE FUNCTION ${options.qualified}(${options.signature})
-      RETURNS boolean
-      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ${options.searchPath} AS ${delimiter}
+      RETURNS ${options.returns ?? 'boolean'}
+      LANGUAGE ${options.language ?? 'sql'} ${options.volatility ?? 'STABLE'} SECURITY DEFINER
+      SET search_path = ${options.searchPath} AS ${delimiter}
         ${options.body}
       ${delimiter};
     `,
@@ -2455,6 +2673,15 @@ function filterFieldNames(filter: Filter): string[] {
     ]
   }
   return 'field' in filter ? [filter.field] : []
+}
+
+/**
+ * Resolve the generated DELETE row-lock function name for one target.
+ * @param target - Concrete entity or relationship name.
+ * @returns Deterministic schema function name matching create-helper hashing.
+ */
+export function mutationDeleteLockFunctionName(target: string): string {
+  return `policy_lock_delete_${createHash('sha256').update(target).digest('hex').slice(0, 16)}`
 }
 
 /**

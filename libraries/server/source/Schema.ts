@@ -756,6 +756,7 @@ export async function introspect(sql: BunSQL): Promise<PhysicalSchema> {
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname IN (CURRENT_SCHEMA(), 'basis') AND p.proacl IS NULL
+    ORDER BY "function"
   `
   for (const row of defaultFunctionRows) {
     grants.push({

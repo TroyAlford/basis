@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Constraint } from './EntityDefinitions'
-import { Action, ADMIN_ROLE_ID, Graph, PUBLIC_ROLE_ID, Security } from './Graph'
+import { Action, ADMIN_ROLE_ID, Graph, mutationDeleteLockFunctionName, PUBLIC_ROLE_ID, Security } from './Graph'
 import { Operator } from './Operator'
 
 const graph = new Graph({
@@ -636,7 +636,7 @@ describe('Graph', () => {
     const schema = composed.physicalSchema('basis_app', true)
     const helperNames = schema.functions
       .map(fn => fn.name)
-      .filter(name => name.startsWith('policy_'))
+      .filter(name => /^policy_[0-9a-f]{16}$/u.test(name))
     expect(helperNames).toHaveLength(1)
     const policy = schema.policies.find(candidate => (
       candidate.table === 'Workspace' && candidate.command === 'SELECT'
@@ -1131,7 +1131,7 @@ describe('Graph', () => {
     expect(() => make({ read: { where: null } })).toThrow('must declare grant, role, or a non-empty where')
   })
 
-  test('compiles relationship policy helpers against composite endpoint columns', () => {
+  test('compiles proposed-row relationship helpers against composite endpoint columns', () => {
     const relationshipGraph = new Graph({
       entities: [
         {
@@ -1173,12 +1173,70 @@ describe('Graph', () => {
         },
       },
     })
-    const helper = relationshipGraph.physicalSchema('basis_app', true).functions
-      .find(fn => fn.name.startsWith('policy_') && fn.sql.includes('ItemAccess'))
-    expect(helper?.signature).toBe('workspaceId text, itemId text')
-    expect(helper?.sql).toContain('"__row"."workspace.id" = workspaceId')
-    expect(helper?.sql).toContain('"__row"."item.id" = itemId')
+    const schema = relationshipGraph.physicalSchema('basis_app', true)
+    expect(schema.functions.some(fn => fn.signature?.includes('workspaceId text'))).toBe(false)
+    const helper = schema.functions.find(fn => fn.name.startsWith('policy_read_'))
+    expect(helper?.signature).toBe('proposed jsonb')
+    expect(helper?.sql).toContain('FROM "Membership"')
+    expect(helper?.sql).toContain('"workspace.id"')
+    expect(helper?.sql).toContain('"item.id"')
+    expect(helper?.sql).toContain("current_setting('actor.id', true)")
     expect(helper?.sql).not.toMatch(/"__row"\."id"/u)
+    const policy = schema.policies.find(candidate => (
+      candidate.table === 'ItemAccess' && candidate.command === 'SELECT'
+    ))
+    expect(policy?.sql).toContain(`public.${helper?.name}(`)
+  })
+
+  test('preserves nullable JSON values and shares the relationship DELETE action expression', () => {
+    const jsonGraph = new Graph({
+      entities: [
+        { fields: [{ field: 'title', type: 'String' }], name: 'Workspace' },
+        { fields: [], name: 'User' },
+      ],
+      relationships: [{
+        between: [
+          { field: 'workspace', target: 'Workspace' },
+          { field: 'user', target: 'User' },
+        ],
+        fields: [{ field: 'metadata', nullable: true, type: 'JSON' }],
+        name: 'WorkspaceLink',
+        security: {
+          [Action.Read]: { where: 'metadata $contains null' },
+          [Action.Update]: { where: 'metadata $contains null' },
+          [Action.Delete]: { where: 'metadata $contains null' },
+        },
+      }],
+    })
+    const schema = jsonGraph.physicalSchema('basis_app', true)
+    const read = schema.functions.find(fn => fn.name.startsWith('policy_read_'))
+    const remove = schema.functions.find(fn => fn.name.startsWith('policy_delete_'))
+    const lock = schema.functions.find(fn => (
+      fn.name === mutationDeleteLockFunctionName('WorkspaceLink')
+    ))
+    expect(read?.signature).toBe('proposed jsonb')
+    expect(read?.sql).toContain(
+      "CASE WHEN proposed ? 'metadata' THEN (proposed->'metadata')::jsonb ELSE NULL END AS \"metadata\"",
+    )
+    expect(remove?.signature).toBe('proposed jsonb')
+    const proposed = "jsonb_build_object('workspace.id', \"WorkspaceLink\".\"workspace.id\", " +
+      "'user.id', \"WorkspaceLink\".\"user.id\") || CASE WHEN \"WorkspaceLink\".\"metadata\" IS NULL " +
+      "THEN '{}'::jsonb ELSE jsonb_build_object('metadata', \"WorkspaceLink\".\"metadata\") END"
+    const deletePolicy = schema.policies.find(candidate => (
+      candidate.table === 'WorkspaceLink' && candidate.command === 'DELETE'
+    ))
+    expect(deletePolicy?.sql).toBe(
+      'CREATE POLICY "basis_WorkspaceLink_delete" ON "WorkspaceLink" FOR DELETE TO "basis_app" ' +
+      `USING (public.${remove?.name}(${proposed}))`,
+    )
+    expect(lock?.signature).toBe('keys jsonb')
+    expect(lock?.sql).toContain(
+      `WHERE (public.${remove?.name}(${proposed.replaceAll(
+        '"WorkspaceLink"',
+        '"__lock_row"',
+      )}))`,
+    )
+    expect(lock?.sql).not.toContain('workspaceId text')
   })
 
   test('uses a body-safe dollar delimiter for generated helpers', () => {
@@ -1206,7 +1264,7 @@ describe('Graph', () => {
     for (const fn of generated) {
       expect(fn.sql).not.toMatch(/\bAS \$\$/u)
       expect(fn.sql).toMatch(/AS \$basis(?:_\d+)?\$/u)
-      expect(fn.body).toContain('$$')
+      if (!fn.name.startsWith('policy_lock_')) expect(fn.body).toContain('$$')
     }
   })
 

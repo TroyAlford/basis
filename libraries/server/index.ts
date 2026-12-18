@@ -76,19 +76,24 @@ export type {
 } from './source/Database'
 export { MutationError } from './source/Mutation'
 export type {
+  BatchEditResult,
   CollectionMutationResult,
   CollectionMutationTarget,
   CreateResult,
   DeleteOptions,
   DeleteResult,
   EditResult,
+  EditTransition,
+  IdentityTransition,
   MutationDatabase,
+  MutationEdit,
   MutationErrorCode,
   MutationFilter,
   MutationRecord,
   MutationTargetRecord,
   MutationTargets,
   MutationValues,
+  RecordIdentity,
   UpsertResult,
 } from './source/Mutation'
 export { SortDirection } from './source/SortDirection'

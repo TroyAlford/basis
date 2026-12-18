@@ -4158,25 +4158,44 @@ class QueryProjection {
 }
 
 /**
- * Compile the full canonical record projection for one persisted identity.
+ * Compile the full canonical record projection for one persisted identity or a
+ * bounded population of identities.
  *
  * This internal boundary allows a mutation result to hydrate every canonical
- * effective field.
+ * effective field without duplicating the canonical projection or hydrator.
  * @param entities - Canonical entity definitions.
  * @param definition - Concrete entity definition.
- * @param id - Canonical identity.
+ * @param id - Canonical identity or bounded identity population.
  * @returns The complete SQL, ordered bindings, and row hydrator.
  */
 export function compileEntityRecordQuery(
   entities: EntityDefinitions,
   definition: EntityDefinition,
-  id: string,
+  id: string | readonly string[],
 ): CompiledPolymorphicQuery {
   const fields = definition.effectiveFields.map(field => field.name)
+  if (typeof id === 'string') {
+    return compilePolymorphicQuery(entities, definition, {
+      fields,
+      limit: 1,
+      where: { id },
+    })
+  }
+  const ids = [...id]
+  if (ids.length === 0) throw new Error('Identity population must not be empty')
+  const conditions: Filter[] = ids.map(value => ({
+    field: 'id',
+    operator: Operator.Comparison.Equal,
+    value,
+  }))
+  const where: Filter = conditions.length === 1
+    ? conditions[0] as Filter
+    : { filters: conditions, operator: Operator.Logical.Or }
   return compilePolymorphicQuery(entities, definition, {
     fields,
-    limit: 1,
-    where: { id },
+    limit: null,
+    orderBy: 'id',
+    where,
   })
 }
 
