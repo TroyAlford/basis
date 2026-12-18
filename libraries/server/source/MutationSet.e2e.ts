@@ -210,6 +210,41 @@ function labelFilter(id: string, code: string): Filter {
   }
 }
 
+/**
+ * Build one canonical AND conjunction from field equality values.
+ * @param entries - Field equality map.
+ * @returns The canonical filter.
+ */
+function equalityFilter(entries: Readonly<Record<string, unknown>>): Filter {
+  const filters = Object.entries(entries).map(([field, value]) => ({
+    field,
+    operator: Operator.Comparison.Equal,
+    value,
+  }))
+  if (filters.length === 1) return filters[0] as Filter
+  return { filters, operator: Operator.Logical.And }
+}
+
+/**
+ * Remove one committed Ticket cleanup row using the administrator capability.
+ * @param id - Ticket identity.
+ */
+async function cleanupTicket(id: string): Promise<void> {
+  await independent(users.ada, async database => {
+    await database.delete('Ticket', { id })
+  }).catch(() => undefined)
+}
+
+/**
+ * Remove one committed Label cleanup row using the public delete capability.
+ * @param filter - Label selector.
+ */
+async function cleanupLabelWhere(filter: Filter): Promise<void> {
+  await independent(null, async database => {
+    await database.delete('Label', filter)
+  }).catch(() => undefined)
+}
+
 e2e('creates heterogeneous entity populations through one physical statement set', async ({ database }) => {
   expect(await database.create('Ticket', [
     {
@@ -498,6 +533,25 @@ e2e('edits abstract targets across concrete descendants', async ({ database }) =
 e2e('changes relationship endpoints and returns ordered identity transitions', async ({ database }) => {
   const beforeKeys = [projects.atlasRoadmap, attachments.diagram, labels.urgent]
   const afterKeys = [projects.atlasRoadmap, attachments.diagram, labels.unused]
+  const beforeAudit = await preparedE2E().database.asOwner(async owner => {
+    const [row] = await owner.sql<{
+      createdAt: string,
+      createdBy: string | null,
+      lastUpdatedAt: string,
+      lastUpdatedBy: string | null,
+    }[]>`
+      SELECT
+        "createdAt"::text AS "createdAt",
+        "createdBy.id" AS "createdBy",
+        "lastUpdatedAt"::text AS "lastUpdatedAt",
+        "lastUpdatedBy.id" AS "lastUpdatedBy"
+      FROM "ProjectAttachment"
+      WHERE "project.id" = ${projects.atlasRoadmap}::text
+        AND "attachment.id" = ${attachments.diagram}::text
+        AND "label.id" = ${labels.urgent}::text
+    `
+    return row
+  })
   const result = await database.edit('ProjectAttachment', [
     {
       changes: { label: labels.unused, note: 'retargeted', quantity: 9 },
@@ -539,6 +593,69 @@ e2e('changes relationship endpoints and returns ordered identity transitions', a
     attachment: attachments.diagram,
     label: labels.urgent,
   }]))
+  const afterAudit = await preparedE2E().database.asOwner(async owner => {
+    const [row] = await owner.sql<{
+      createdAt: string,
+      createdBy: string | null,
+      lastUpdatedAt: string,
+      lastUpdatedBy: string | null,
+    }[]>`
+      SELECT
+        "createdAt"::text AS "createdAt",
+        "createdBy.id" AS "createdBy",
+        "lastUpdatedAt"::text AS "lastUpdatedAt",
+        "lastUpdatedBy.id" AS "lastUpdatedBy"
+      FROM "ProjectAttachment"
+      WHERE "project.id" = ${projects.atlasRoadmap}::text
+        AND "attachment.id" = ${attachments.diagram}::text
+        AND "label.id" = ${labels.unused}::text
+    `
+    return row
+  })
+  expect(afterAudit?.createdAt).toBe(beforeAudit?.createdAt)
+  expect(afterAudit?.createdBy).toBe(beforeAudit?.createdBy)
+  expect(afterAudit?.lastUpdatedBy).toBe(users.alice)
+  expect(afterAudit?.lastUpdatedAt).not.toBe(beforeAudit?.lastUpdatedAt)
+}, { actor: users.alice })
+
+e2e('denies relationship endpoint retargets that violate post-state authorization', async ({ database }) => {
+  const before = await preparedE2E().database.asOwner(async owner => {
+    const [row] = await owner.sql<{
+      lastUpdatedAt: string,
+      note: string | null,
+      quantity: number,
+    }[]>`
+      SELECT "lastUpdatedAt"::text AS "lastUpdatedAt", "note", "quantity"
+      FROM "ProjectAttachment"
+      WHERE "project.id" = ${projects.atlasRoadmap}::text
+        AND "attachment.id" = ${attachments.diagram}::text
+        AND "label.id" = ${labels.urgent}::text
+    `
+    return row
+  })
+  await expect(database.edit('ProjectAttachment', [{
+    changes: { note: 'denied', project: projects.cipherResearch, quantity: 99 },
+    filter: {
+      attachment: attachments.diagram,
+      label: labels.urgent,
+      project: projects.atlasRoadmap,
+    },
+  }])).rejects.toMatchObject({ code: 'authorization' })
+  const after = await preparedE2E().database.asOwner(async owner => {
+    const [row] = await owner.sql<{
+      lastUpdatedAt: string,
+      note: string | null,
+      quantity: number,
+    }[]>`
+      SELECT "lastUpdatedAt"::text AS "lastUpdatedAt", "note", "quantity"
+      FROM "ProjectAttachment"
+      WHERE "project.id" = ${projects.atlasRoadmap}::text
+        AND "attachment.id" = ${attachments.diagram}::text
+        AND "label.id" = ${labels.urgent}::text
+    `
+    return row
+  })
+  expect(after).toEqual(before)
 }, { actor: users.alice })
 
 e2e('reports no-op batch edits without touching unchanged audit rows', async ({ database }) => {
@@ -778,6 +895,264 @@ e2e('validates multiple surviving batch subjects at transaction completion', asy
     { id: tickets.backlog, status: 'Open' },
   ])
 }, { actor: users.alice })
+
+e2e('commits successful heterogeneous edits across parameter chunks', async () => {
+  const ids = Array.from({ length: 100 }, (_value, index) => (
+    `00000000-0000-4000-8000-${String(140_000 + index).padStart(12, '0')}`
+  ))
+  const tags = Array.from({ length: 700 }, (_value, index) => `tag-${index}`)
+  const values = ids.map((id, index) => ({
+    id,
+    name: `Chunked edit ticket ${index}`,
+    owner: users.alice,
+    project: projects.atlasRoadmap,
+    rank: 5,
+    severity: 'Low' as const,
+    title: `Chunked edit ticket ${index}`,
+  }))
+  const measured = await measureTransaction(users.alice, async (database, statements) => {
+    await database.create('Ticket', values)
+    statements.length = 0
+    const result = await database.edit('Ticket', ids.map((id, index) => ({
+      changes: { tags: tags.map(tag => `${index}-${tag}`) },
+      filter: { id, title: `Chunked edit ticket ${index}` },
+    })))
+    const rows = await database.query<{ id: string, tags: readonly string[] }>('Ticket', {
+      fields: ['id', 'tags'],
+      limit: null,
+      orderBy: 'id',
+      where: {
+        field: 'id',
+        operator: Operator.Comparison.In,
+        value: ids,
+      },
+    })
+    return { result, rows }
+  })
+  expect(measured.result.result.edited).toBe(100)
+  expect(measured.result.result.transitions.map(transition => transition.before.keys[0]))
+    .toEqual(ids)
+  expect(measured.result.result.transitions.every(transition => transition.changed)).toBe(true)
+  expect(measured.result.rows).toHaveLength(100)
+  for (const [index, row] of measured.result.rows.entries()) {
+    expect(row.tags).toHaveLength(700)
+    expect(row.tags[0]).toBe(`${index}-tag-0`)
+    expect(row.tags[699]).toBe(`${index}-tag-699`)
+  }
+  const updates = measured.statements.filter(statement => (
+    statement.sql.includes('UPDATE "WorkItem"')
+  ))
+  expect(updates.length).toBeGreaterThan(1)
+  expect(measured.statements.every(statement => statement.parameters <= 65_000)).toBe(true)
+}, { timeout: 30_000 })
+
+e2e('shares common array bindings within the compiled parameter budget', async () => {
+  const firstId = '00000000-0000-4000-8000-000000150001'
+  const secondId = '00000000-0000-4000-8000-000000150002'
+  const large = Array.from({ length: 25_000 }, (_value, index) => `value-${index}`)
+  const values = [firstId, secondId].map((id, index) => ({
+    id,
+    name: `Shared binding ticket ${index}`,
+    owner: users.alice,
+    project: projects.atlasRoadmap,
+    rank: 5,
+    severity: 'Low' as const,
+    title: `Shared binding ticket ${index}`,
+  }))
+  const measured = await measureTransaction(users.alice, async (database, statements) => {
+    await database.create('Ticket', values)
+    statements.length = 0
+    const single = await database.edit('Ticket', { id: firstId }, { tags: large })
+    const singleStatements = [...statements]
+    statements.length = 0
+    const folded = await database.edit('Ticket', [
+      { changes: { tags: large }, filter: { id: firstId } },
+      { changes: { tags: large }, filter: { id: secondId } },
+    ])
+    const foldedStatements = [...statements]
+    let oversized: unknown
+    try {
+      await database.edit('Ticket', { id: firstId }, {
+        tags: Array.from({ length: 65_000 }, (_value, index) => `large-${index}`),
+      })
+    } catch (error) {
+      oversized = error
+    }
+    const rows = await database.query<{ id: string, tags: readonly string[] }>('Ticket', {
+      fields: ['id', 'tags'],
+      orderBy: 'id',
+      where: equalityFilter({ id: secondId }),
+    })
+    return { folded, foldedStatements, oversized, rows, single, singleStatements }
+  })
+  expect(measured.result.single).toMatchObject({ edited: 1 })
+  expect(measured.result.folded.edited).toBe(2)
+  expect(measured.result.folded.transitions.map(transition => transition.changed))
+    .toEqual([false, true])
+  expect(measured.result.oversized).toMatchObject({ code: 'validation' })
+  const singleUpdates = measured.result.singleStatements.filter(statement => (
+    statement.sql.includes('UPDATE "WorkItem"') && statement.sql.includes('"tags"')
+  ))
+  expect(singleUpdates).toHaveLength(1)
+  expect(singleUpdates.every(statement => statement.parameters <= 25_010)).toBe(true)
+  const foldedUpdates = measured.result.foldedStatements.filter(statement => (
+    statement.sql.includes('UPDATE "WorkItem"') && statement.sql.includes('"tags"')
+  ))
+  expect(foldedUpdates).toHaveLength(1)
+  expect(foldedUpdates.every(statement => statement.parameters <= 25_010)).toBe(true)
+  expect(measured.result.rows).toEqual([{
+    id: secondId,
+    tags: large,
+  }])
+  expect(measured.statements.every(statement => statement.parameters <= 65_000)).toBe(true)
+}, { timeout: 30_000 })
+
+e2e('locks restricted READ+DELETE actors and rejects stale inherited and direct guards', async () => {
+  const inheritedId = randomUUID()
+  const directId = randomUUID()
+  const successId = randomUUID()
+  const deniedId = randomUUID()
+  const created: string[] = []
+  try {
+    await independent(users.alice, async database => {
+      for (const [id, title, extra, rank] of [
+        [inheritedId, 'Inherited guard before', { estimate: 5 }, 25],
+        [directId, 'Direct guard row', { estimate: 5, severity: 'Low' as const }, 25],
+        [successId, 'Restricted delete success', { estimate: 3 }, 25],
+      ] as const) {
+        await database.create('Ticket', {
+          ...extra,
+          id,
+          name: title,
+          owner: users.alice,
+          rank,
+          severity: id === directId ? 'Low' : 'Low',
+          title,
+        })
+        created.push(id)
+      }
+    })
+    await independent(users.ada, async database => {
+      await database.create('Ticket', {
+        estimate: 3,
+        id: deniedId,
+        name: 'Rank forty five denied',
+        owner: users.alice,
+        rank: 45,
+        severity: 'Low',
+        title: 'Rank forty five denied',
+      })
+      created.push(deniedId)
+    })
+    const runStaleRace = async (
+      id: string,
+      before: Record<string, unknown>,
+      update: Record<string, unknown>,
+      verify: Record<string, unknown>,
+    ): Promise<void> => {
+      const edited = deferred()
+      const release = deferred()
+      const updater = independent(users.ada, async database => {
+        const result = await database.edit('Ticket', { id }, update)
+        edited.resolve()
+        await release.promise
+        return result
+      })
+      await edited.promise
+      const pidReady = deferred<number>()
+      const deleter = independent(users.alice, async (database, backendPid) => {
+        pidReady.resolve(backendPid)
+        return await database.delete('Ticket', equalityFilter({ id, ...before }))
+      })
+      const backendPid = await pidReady.promise
+      await waitForLockWait(backendPid)
+      release.resolve()
+      expect(await updater).toMatchObject({ edited: 1 })
+      expect(await deleter).toEqual({ deleted: 0 })
+      const rows = await independent(users.ada, async database => (
+        database.query('Ticket', { fields: Object.keys(verify), where: { id } })
+      ))
+      expect(rows).toEqual([verify])
+    }
+    await runStaleRace(
+      inheritedId,
+      { title: 'Inherited guard before' },
+      { title: 'Inherited guard after' },
+      { title: 'Inherited guard after' },
+    )
+    await runStaleRace(
+      directId,
+      { severity: 'Low' },
+      { severity: 'High' },
+      { severity: 'High' },
+    )
+    expect(await independent(users.alice, async database => (
+      database.delete('Ticket', equalityFilter({ id: successId, title: 'Restricted delete success' }))
+    ))).toEqual({ deleted: 1 })
+    expect(await independent(users.ada, async database => (
+      database.query('Ticket', { fields: ['id'], where: { id: successId } })
+    ))).toEqual([])
+    expect(await independent(users.alice, async database => (
+      database.delete('Ticket', equalityFilter({ id: deniedId, title: 'Rank forty five denied' }))
+    ))).toEqual({ deleted: 0 })
+    expect(await independent(users.ada, async database => (
+      database.query('Ticket', { fields: ['id'], where: { id: deniedId } })
+    ))).toEqual([{ id: deniedId }])
+  } finally {
+    for (const id of created) await cleanupTicket(id)
+  }
+}, { timeout: 30_000 })
+
+e2e('upserts recheck stale selectors after locking instead of writing stale rows', async () => {
+  const id = randomUUID()
+  const base = `upsert-race-${id}`
+  await independent(null, async database => {
+    await database.create('Label', { code: base, id, name: 'Upsert race' })
+  })
+  try {
+    const edited = deferred()
+    const release = deferred()
+    const updater = independent(null, async database => {
+      const result = await database.edit('Label', { id }, { code: `${base}-winner` })
+      edited.resolve()
+      await release.promise
+      return result
+    })
+    await edited.promise
+    const pidReady = deferred<number>()
+    const upsert = independent(null, async (database, backendPid) => {
+      pidReady.resolve(backendPid)
+      return await database.upsert('Label', { code: base }, {
+        code: base,
+        name: 'Upsert created after stale selector',
+      })
+    })
+    const backendPid = await pidReady.promise
+    await waitForLockWait(backendPid)
+    release.resolve()
+    await updater
+    expect(await upsert).toMatchObject({
+      created: 1,
+      edited: 0,
+      record: { code: base, name: 'Upsert created after stale selector' },
+    })
+    const rows = await independent(null, async database => (
+      database.query('Label', {
+        fields: ['code', 'id', 'name'],
+        orderBy: 'code',
+        where: equalityFilter({ id }),
+      })
+    ))
+    expect(rows).toEqual([{
+      code: `${base}-winner`,
+      id,
+      name: 'Upsert race',
+    }])
+  } finally {
+    await cleanupLabelWhere(equalityFilter({ code: base }))
+    await cleanupLabelWhere(equalityFilter({ id }))
+  }
+}, { timeout: 30_000 })
 
 e2e('keeps create statement counts bounded across population sizes', async () => {
   const sizes = [1, 10, 100, 500]

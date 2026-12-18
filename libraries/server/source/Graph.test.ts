@@ -636,7 +636,7 @@ describe('Graph', () => {
     const schema = composed.physicalSchema('basis_app', true)
     const helperNames = schema.functions
       .map(fn => fn.name)
-      .filter(name => name.startsWith('policy_'))
+      .filter(name => /^policy_[0-9a-f]{16}$/u.test(name))
     expect(helperNames).toHaveLength(1)
     const policy = schema.policies.find(candidate => (
       candidate.table === 'Workspace' && candidate.command === 'SELECT'
@@ -1206,7 +1206,7 @@ describe('Graph', () => {
     for (const fn of generated) {
       expect(fn.sql).not.toMatch(/\bAS \$\$/u)
       expect(fn.sql).toMatch(/AS \$basis(?:_\d+)?\$/u)
-      expect(fn.body).toContain('$$')
+      if (!fn.name.startsWith('policy_lock_')) expect(fn.body).toContain('$$')
     }
   })
 

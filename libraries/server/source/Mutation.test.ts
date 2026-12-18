@@ -2,7 +2,7 @@ import type { TransactionSQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { toMatchSQL } from '../testing/toMatchSQL'
 import { EntityDefinitions } from './EntityDefinitions'
-import { MutationError, mutationRunner } from './Mutation'
+import { MutationError, mutationRunner, recordTransition, validateTransactionState } from './Mutation'
 
 expect.extend({ toMatchSQL })
 
@@ -93,6 +93,10 @@ class FakeSQL {
   async unsafe(sql: string, values: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
     this.calls.push({ sql, values })
     if (sql.includes('pg_advisory_xact_lock')) return []
+    if (sql.includes('policy_lock_update_') || sql.includes('policy_lock_delete_')) {
+      const payload = JSON.parse(String(values[0] ?? '[]')) as Record<string, unknown>[]
+      return payload.map(entry => ({ ...entry }))
+    }
     if (sql.trimEnd().endsWith('FOR UPDATE')) return []
     if (sql.includes('FROM "leaf_deleted"')) {
       return [...sql.matchAll(/\((\d+), \$(\d+)\)/gu)]
@@ -108,7 +112,12 @@ class FakeSQL {
         [...set.matchAll(/"([^"]+)" = \$(\d+)/gu)]
           .map(match => [match[1] as string, values[Number(match[2]) - 1]] as const),
       )
-      this.lastKeyedRows = [...sql.matchAll(/\((\d+), ((?:\$\d+)(?:, \$\d+)*)\)/gu)]
+      const rowPattern = new RegExp(
+        String.raw`\((\d+), ((?:\$\d+(?:::\w+(?: \w+)?(?:\[\])?)?)` +
+        String.raw`(?:, \$\d+(?:::\w+(?: \w+)?(?:\[\])?)?)*)\)`,
+        'gu',
+      )
+      this.lastKeyedRows = [...sql.matchAll(rowPattern)]
         .map(match => {
           const row: Record<string, unknown> = { ord: Number(match[1]) }
           const parameters = [...(match[2] as string).matchAll(/\$(\d+)/gu)]
@@ -456,6 +465,72 @@ describe('Mutation', () => {
     expect(scalarDeletes.every(call => call.values.length < 65_535)).toBe(true)
   })
 
+  test('tracks overlapping transition survivors by final identity population', async () => {
+    const relationship = definitions.relationship('PetJob')
+    const constraint = {
+      description: 'Pet edge validation.',
+      name: 'petEdgeValid',
+      owner: 'PetJob',
+      type: 'Validation',
+      validator: 'validatePetJob',
+      where: { field: 'note', operator: '$eq', value: 'valid' },
+    }
+    const validationEntities = {
+      entity: () => undefined,
+      relationship: (name: string) => (name === 'PetJob' ? relationship : undefined),
+      validationConstraints: (name: string) => (name === 'PetJob' ? [constraint] : []),
+    } as unknown as Parameters<typeof validateTransactionState>[0]
+    const identity = (pet: string, job: string) => ({ keys: [pet, job], target: 'PetJob' })
+    const a = identity('pet-a', 'job')
+    const b = identity('pet-b', 'job')
+    const c = identity('pet-c', 'job')
+    for (const transitions of [
+      [
+        { after: b, before: a, changed: true },
+        { after: c, before: b, changed: true },
+      ],
+      [
+        { after: c, before: b, changed: true },
+        { after: b, before: a, changed: true },
+      ],
+    ]) {
+      const calls: { readonly sql: string, readonly values: readonly unknown[] }[] = []
+      const sql = {
+        unsafe: async (text: string, values: readonly unknown[]) => {
+          calls.push({ sql: text, values })
+          return Array.from({ length: values.length / 2 }, (_value, ord) => ({ ord, valid: true }))
+        },
+      }
+      recordTransition(sql, transitions)
+      await validateTransactionState(validationEntities, sql as never)
+      expect(calls).toHaveLength(1)
+      const tuples: string[] = []
+      const recordedValues = calls[0]?.values ?? []
+      for (let index = 0; index < recordedValues.length; index += 2) {
+        tuples.push(`${String(recordedValues[index])}:${String(recordedValues[index + 1])}`)
+      }
+      expect(new Set(tuples)).toEqual(new Set(['pet-b:job', 'pet-c:job']))
+      const failing = {
+        unsafe: async (_text: string, values: readonly unknown[]) => (
+          Array.from({ length: values.length / 2 }, (_value, ord) => ({ ord, valid: ord !== 0 }))
+        ),
+      }
+      recordTransition(failing, transitions)
+      await expect(validateTransactionState(validationEntities, failing as never))
+        .rejects.toMatchObject({ code: 'constraint' })
+    }
+    const removalCalls: unknown[][] = []
+    const removalSql = {
+      unsafe: async (_text: string, values: readonly unknown[]) => {
+        removalCalls.push([...values])
+        return Array.from({ length: values.length / 2 }, (_value, ord) => ({ ord, valid: true }))
+      },
+    }
+    recordTransition(removalSql, [{ after: c, before: a, changed: true }])
+    await validateTransactionState(validationEntities, removalSql as never)
+    expect(removalCalls).toEqual([['pet-c', 'job']])
+  })
+
   test('compiles bulk creates as multi-row inserts with DEFAULT for omitted fields', async () => {
     const sql = new FakeSQL()
     const mutations = runner(sql)
@@ -524,16 +599,16 @@ describe('Mutation', () => {
       { id: '00000000-0000-4000-8000-000000000001' },
       { status: 'done' },
     )
-    const jobUpdate = job.calls.find(call => call.sql.includes('SET "status" = $3'))
+    const jobUpdate = job.calls.find(call => call.sql.includes('SET "status" = $2'))
     expect(jobUpdate?.sql).toMatchSQL(`
-WITH "population"("ord", "k0") AS (VALUES (0, $1)), "targeted" AS (
+WITH "population"("ord", "k0") AS (VALUES (0, $1::text)), "targeted" AS (
   SELECT "population"."ord" AS "ord"
   FROM "Job" AS "r"
   JOIN "population" ON "r"."id" = "population"."k0"
   WHERE "r"."status" IS DISTINCT FROM $2
 ), "updated" AS (
-  UPDATE "Job" AS "r" SET "status" = $3 FROM "population"
-  WHERE "r"."id" = "population"."k0" AND ("r"."status" IS DISTINCT FROM $4)
+  UPDATE "Job" AS "r" SET "status" = $2 FROM "population"
+  WHERE "r"."id" = "population"."k0" AND ("r"."status" IS DISTINCT FROM $2)
   RETURNING "population"."ord" AS "ord", "r"."id" AS "id"
 )
 SELECT "population"."ord" AS "ord",
@@ -549,8 +624,6 @@ LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
     expect(jobUpdate?.values).toEqual([
       '00000000-0000-4000-8000-000000000001',
       'done',
-      'done',
-      'done',
     ])
 
     const relationship = new FakeSQL()
@@ -564,22 +637,22 @@ LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
       { pet: '00000000-0000-4000-8000-000000000003' },
     )
     const relationshipUpdate = relationship.calls.find(call => (
-      call.sql.includes('SET "pet.id" = $4')
+      call.sql.includes('SET "pet.id" = $3')
     ))
     expect(relationshipUpdate?.sql).toMatchSQL(`
-WITH "population"("ord", "k0", "k1") AS (VALUES (0, $1, $2)), "targeted" AS (
+WITH "population"("ord", "k0", "k1") AS (VALUES (0, $1::text, $2::text)), "targeted" AS (
   SELECT "population"."ord" AS "ord"
   FROM "PetJob" AS "r"
   JOIN "population" ON "r"."pet.id" = "population"."k0" AND "r"."job.id" = "population"."k1"
   WHERE "r"."pet.id" IS DISTINCT FROM $3
 ), "updated" AS (
   UPDATE "PetJob" AS "r"
-  SET "pet.id" = $4, "lastUpdatedAt" = statement_timestamp(),
+  SET "pet.id" = $3, "lastUpdatedAt" = statement_timestamp(),
     "lastUpdatedBy.id" = (SELECT u."id" FROM "User" u
       WHERE u."id" = nullif(current_setting('actor.id', true), '') LIMIT 1)
   FROM "population"
   WHERE "r"."pet.id" = "population"."k0" AND "r"."job.id" = "population"."k1"
-    AND ("r"."pet.id" IS DISTINCT FROM $5)
+    AND ("r"."pet.id" IS DISTINCT FROM $3)
   RETURNING "population"."ord" AS "ord", "r"."pet.id" AS "pet.id", "r"."job.id" AS "job.id"
 )
 SELECT "population"."ord" AS "ord",
@@ -596,8 +669,6 @@ LEFT JOIN "updated" ON "updated"."ord" = "population"."ord"
     expect(relationshipUpdate?.values).toEqual([
       '00000000-0000-4000-8000-000000000002',
       '00000000-0000-4000-8000-000000000001',
-      '00000000-0000-4000-8000-000000000003',
-      '00000000-0000-4000-8000-000000000003',
       '00000000-0000-4000-8000-000000000003',
     ])
   })
