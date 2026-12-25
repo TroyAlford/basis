@@ -575,9 +575,22 @@ describe('Server graph configuration', () => {
       .start({ hostname: '127.0.0.1', logger: new Logger({ silent: true }), port: 0 })
 
     try {
-      await expect(server.db.connect()).rejects.toThrow('No database is configured for this server')
-      await expect(server.db.tx(async sql => { void sql })).rejects.toThrow('No database is configured for this server')
-      expect(() => server.db.sql).toThrow('No database is configured for this server')
+      const missing = 'No database is configured for this server'
+      const db = server.db
+      const fail = (): never => { throw new Error('Unexpected callback') }
+      for (const operation of [
+        db.connect(),
+        db.asOwner(fail),
+        db.tx(fail),
+        db.query('Label', { fields: ['id'] }),
+        db.create('Label', {}),
+        db.create('Label', []),
+        db.edit('Label', {}, {}),
+        db.edit('Label', []),
+        db.delete('Label', {}),
+        db.upsert('Label', {}, {}),
+      ]) await expect(operation).rejects.toThrow(missing)
+      expect(() => db.sql).toThrow(missing)
     } finally {
       await server.shutdown()
     }

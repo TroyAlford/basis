@@ -382,6 +382,33 @@ e2e('creates batches atomically and preserves transaction usability after failur
   })
 }, { actor: null })
 
+e2e('serializes sibling mutations and expires handles at each savepoint boundary', async ({ database }) => {
+  const result = await database.tx(async sql => {
+    const first = sql.savepoint('first', async nested => {
+      const create = nested.create
+      const values = await nested.savepoint(child => child.create('Label', [
+        { code: 'nested-success', id: savepointSuccess, name: 'Nested success' },
+      ]))
+      return { create, values }
+    })
+    const second = sql.create('Label', { code: 'backend', id: savepointFailure, name: 'Duplicate backend' })
+    const third = sql.create('Label', { code: 'sibling-success', id: savepointLabel, name: 'Sibling success' })
+    const [a, b, c] = await Promise.allSettled([first, second, third])
+    if (a.status !== 'fulfilled') throw a.reason
+    expect(a.value.values).toEqual({ created: 1 })
+    expect(b).toMatchObject({ reason: { code: 'constraint' }, status: 'rejected' })
+    expect(c).toMatchObject({ status: 'fulfilled', value: { id: savepointLabel } })
+    expect(() => a.value.create('Label', { code: 'expired', name: 'Expired' })).toThrow('no longer active')
+    return [savepointSuccess, savepointLabel]
+  })
+  expect(result).toEqual([savepointSuccess, savepointLabel])
+  expect(await database.query('Label', {
+    fields: ['id'],
+    orderBy: 'code',
+    where: { field: 'id', operator: Operator.Comparison.In, value: result },
+  })).toEqual([{ id: savepointSuccess }, { id: savepointLabel }])
+}, { actor: null })
+
 e2e('upserts create and update paths and reject ambiguous or mismatched selectors', async ({ database }) => {
   expect(await database.upsert('Label', { code: 'mutation-upsert' }, {
     code: 'mutation-upsert',

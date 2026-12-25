@@ -1,4 +1,5 @@
 import type { SQL as BunSQL, TransactionSQL } from 'bun'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
 import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
@@ -63,6 +64,11 @@ export class MutationLifecycle {
    */
   get active(): boolean {
     return this.#active
+  }
+
+  /** Recheck the scope when a queued savepoint acquires the native transaction. */
+  enter(): void {
+    this.assertActive()
   }
 
   /** Mark the originating transaction complete. */
@@ -147,7 +153,7 @@ function identityKey(identity: RecordIdentity): string {
  * @param sql - Transaction-scoped SQL client.
  * @returns A restore function for the current tracker state.
  */
-export function snapshotWrittenSubjects(sql: object): () => void {
+function snapshotWrittenSubjects(sql: object): () => void {
   const current = affectedSubjects.get(sql)
   const snapshot = new Map<string, Map<string, WrittenSubject>>()
   if (current) {
@@ -520,36 +526,128 @@ export function mutationRunner(
 ): MutationDatabase {
   const options: MutationOptions = { entities, lifecycle, sql }
   return {
-    create: ((target: string, values: MutationValues | Iterable<MutationValues>) => (
-      create(options, target, values)
-    )) as MutationDatabase['create'],
-    delete: (target, filter, deleteOptions) => remove(options, target, filter, deleteOptions),
-    edit: ((target: string, filterOrEdits: MutationFilter | Iterable<MutationEdit>, ...rest: [MutationValues] | []) => (
-      rest.length === 0
+    create: ((target: string, values: MutationValues | Iterable<MutationValues>) => {
+      lifecycle.assertActive()
+      return create(options, target, values)
+    }) as MutationDatabase['create'],
+    delete: (target, filter, deleteOptions) => {
+      lifecycle.assertActive()
+      return remove(options, target, filter, deleteOptions)
+    },
+    edit: ((target: string, filterOrEdits: MutationFilter | Iterable<MutationEdit>, ...rest: [MutationValues] | []) => {
+      lifecycle.assertActive()
+      return rest.length === 0
         ? editBatch(options, target, filterOrEdits as Iterable<MutationEdit>)
         : edit(options, target, filterOrEdits as MutationFilter, rest[0])
-    )) as MutationDatabase['edit'],
-    upsert: (target, filter, values) => upsert(options, target, filter, values),
+    }) as MutationDatabase['edit'],
+    upsert: (target, filter, values) => {
+      lifecycle.assertActive()
+      return upsert(options, target, filter, values)
+    },
+  }
+}
+
+/** One result value protected from Bun's native array normalization. */
+interface SavepointResult<T> {
+  readonly result: T,
+}
+
+/** Native savepoint overload that accepts the callback before its optional name. */
+type NamedSavepoint = <T>(work: () => Promise<SavepointResult<T>>, name: string) => Promise<SavepointResult<T>>
+
+/** Package-internal lifecycle that follows the serialized native savepoint. */
+interface SavepointLifecycle {
+  /** Run after the scope acquires the transaction and before native work. */
+  enter?: () => void,
+  /** Run after native savepoint settlement and before the next sibling begins. */
+  exit?: () => void,
+}
+
+/** One active savepoint nesting level on a borrowed native transaction. */
+interface SavepointScope {
+  /** Nesting level; sibling savepoints share a depth and run in order. */
+  readonly depth: number,
+  /** Native transaction that owns the savepoints. */
+  readonly transaction: TransactionSQL,
+}
+
+const savepointScope = new AsyncLocalStorage<SavepointScope>()
+const savepointQueues = new WeakMap<object, Promise<void>[]>()
+
+/**
+ * Reject a top-level E2E operation invoked from inside a held native savepoint.
+ * @param transaction - Native transaction whose savepoint scope is active.
+ * @throws {Error} When the caller already holds a savepoint on this transaction.
+ */
+export function assertOutsideSavepoint(transaction: TransactionSQL): void {
+  const active = savepointScope.getStore()
+  if (active?.transaction === transaction) {
+    throw new Error(
+      'Basis: server and browser operations must start outside an active database savepoint',
+    )
   }
 }
 
 /**
- * Run one mutation-local native savepoint with transaction-final subject tracking.
- * @param options - Canonical definitions and transaction client.
- * @param work - Savepoint work.
+ * Run work after earlier savepoints at the same transaction depth settle.
+ *
+ * PostgreSQL releases later savepoints when an earlier sibling is released, so
+ * overlapping siblings on one connection are invalid. Separate native
+ * transactions never share a queue, and a nested savepoint uses the next depth
+ * rather than waiting on its own parent.
+ * @param transaction - Native transaction that owns the savepoint.
+ * @param work - Complete savepoint scope to run.
  * @returns The work result.
  */
-async function mutationSavepoint<T>(
-  options: MutationOptions,
+function serializeSavepoint<T>(
+  transaction: TransactionSQL,
   work: () => Promise<T>,
 ): Promise<T> {
-  const restore = snapshotWrittenSubjects(options.sql)
-  try {
-    return await options.sql.savepoint(work)
-  } catch (error) {
-    restore()
-    throw error
-  }
+  const active = savepointScope.getStore()
+  const depth = active?.transaction === transaction ? active.depth + 1 : 0
+  const queues = savepointQueues.get(transaction) ?? []
+  savepointQueues.set(transaction, queues)
+  const previous = queues[depth] ?? Promise.resolve()
+  const operation = previous.then(() => savepointScope.run(
+    { depth, transaction },
+    work,
+  ))
+  queues[depth] = operation.then(() => undefined, () => undefined)
+  return operation
+}
+
+/**
+ * Run work inside one native savepoint while preserving the caller result.
+ * @param tx - Native transaction client that owns the savepoint.
+ * @param work - Work to run inside the savepoint.
+ * @param name - Optional caller-provided savepoint name.
+ * @param lifecycle - Optional callbacks that bracket the serialized native scope.
+ * @returns The work result after release or rollback.
+ */
+export async function runSavepoint<T>(
+  tx: TransactionSQL,
+  work: () => T | Promise<T>,
+  name?: string,
+  lifecycle: SavepointLifecycle = {},
+): Promise<T> {
+  return serializeSavepoint(tx, async () => {
+    const restore = snapshotWrittenSubjects(tx)
+    let entered = false
+    try {
+      lifecycle.enter?.()
+      entered = true
+      const callback = async (): Promise<SavepointResult<T>> => ({ result: await work() })
+      const outcome = name === undefined
+        ? await tx.savepoint(callback) as SavepointResult<T>
+        : await (tx.savepoint as unknown as NamedSavepoint)(callback, name)
+      return outcome.result
+    } catch (error) {
+      restore()
+      throw error
+    } finally {
+      if (entered) lifecycle.exit?.()
+    }
+  })
 }
 
 /**
@@ -644,17 +742,13 @@ async function createTarget(
   const prepared = values.map((value, index) => (
     prepareTargetCreate(options.entities, target, value, single ? '/values' : `/values/${index}`)
   ))
-  const result = await mutationSavepoint(options, async (): Promise<
-    CreateResult | { readonly item: PreparedRecord, readonly record: MutationRecord }
-  > => {
+  return runSavepoint(options.sql, async () => {
     await insertTarget(options, target, prepared)
-    if (!single) return { created: prepared.length }
+    for (const item of prepared) recordSubject(options.sql, item.identity)
     const [item] = prepared
-    if (item === undefined) return { created: 0 }
-    return { item, record: await readTarget(options, item.identity) }
-  })
-  for (const item of prepared) recordSubject(options.sql, item.identity)
-  return 'record' in result ? result.record : result
+    if (!single || !item) return { created: prepared.length }
+    return readTarget(options, item.identity)
+  }, undefined, options.lifecycle)
 }
 
 /**
@@ -697,20 +791,9 @@ async function editTarget(
   restriction?: MutationFilter,
 ): Promise<EditResult & { readonly records?: readonly MutationRecord[] }> {
   const normalized = prepareTargetChanges(options.entities, target, changes, '/changes')
-  const matches = await selectTarget(options, target, filter, scope, restriction)
-  if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
-  const outcome = await mutationSavepoint(options, async (): Promise<
-    | {
-      readonly mutable: readonly RecordIdentity[],
-      readonly records: readonly MutationRecord[],
-      readonly transitions: readonly IdentityTransition[],
-    }
-    | {
-      readonly mutable: readonly RecordIdentity[],
-      readonly record?: MutationRecord,
-      readonly transitions: readonly IdentityTransition[],
-    }
-  > => {
+  return runSavepoint(options.sql, async () => {
+    const matches = await selectTarget(options, target, filter, scope, restriction)
+    if (matches.length === 0) return collect ? { edited: 0, records: [] } : { edited: 0 }
     const unconditional = unconditionalTargetFilter(filter, scope, restriction)
     const authorized = unconditional
       ? await authorizeTarget(options, target, matches)
@@ -728,27 +811,15 @@ async function editTarget(
     const transitions = applied.transitions
     const written = transitions.map(transition => transition.after)
     await verifyTarget(options, target, written)
+    recordTransition(options.sql, transitions)
     if (collect) {
-      return {
-        mutable,
-        records: snapshotBefore ? before : await snapshotTarget(options, written),
-        transitions,
-      }
+      const records = snapshotBefore ? before : await snapshotTarget(options, written)
+      return { edited: written.length, records }
     }
     const [match] = written
-    return {
-      mutable,
-      ...(written.length === 1 && match !== undefined
-        ? { record: await readTarget(options, match) }
-        : {}),
-      transitions,
-    }
-  })
-  recordTransition(options.sql, outcome.transitions)
-  if ('records' in outcome) return { edited: outcome.transitions.length, records: outcome.records }
-  if (outcome.transitions.length !== 1) return { edited: outcome.transitions.length }
-  if (!outcome.record) throw new MutationError('infrastructure', 'Edit record was not materialized')
-  return { edited: 1, record: outcome.record }
+    if (written.length !== 1 || !match) return { edited: written.length }
+    return { edited: 1, record: await readTarget(options, match) }
+  }, undefined, options.lifecycle)
 }
 
 /** One normalized identity-keyed conditional edit entry. */
@@ -1072,11 +1143,9 @@ async function editBatch(
   }
   if (entries.length === 0) return { edited: 0, transitions: [] }
   const plan = compileBatchEditPlan(options, target, entries)
-  const selected = await executeBatchEditPlan(options, target, plan)
-  const selectedMatches = entries.map(entry => (
-    selected.get(entry.ordinal) as RecordIdentity
-  ))
-  const outcome = await mutationSavepoint(options, async () => {
+  return runSavepoint(options.sql, async () => {
+    const selected = await executeBatchEditPlan(options, target, plan)
+    const selectedMatches = entries.map(entry => selected.get(entry.ordinal) as RecordIdentity)
     const authorized = await authorizeAndLockTarget(options, target, selectedMatches)
     const allowed = new Set(authorized.map(identityKey))
     for (const entry of entries) {
@@ -1111,10 +1180,9 @@ async function editBatch(
     const transitions = applied.transitions
     const written = transitions.map(transition => transition.after)
     await verifyTarget(options, target, written)
-    return { transitions }
-  })
-  recordTransition(options.sql, outcome.transitions)
-  return { edited: outcome.transitions.length, transitions: outcome.transitions }
+    recordTransition(options.sql, transitions)
+    return { edited: transitions.length, transitions }
+  }, undefined, options.lifecycle)
 }
 
 /**
@@ -1162,9 +1230,9 @@ async function removeTarget(
   restriction?: MutationFilter,
   deleteOptions?: DeleteOptions,
 ): Promise<DeleteResult & { readonly records?: readonly MutationRecord[] }> {
-  const matches = await selectTarget(options, target, filter, scope, restriction)
-  if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
-  const outcome = await mutationSavepoint(options, async () => {
+  return runSavepoint(options.sql, async () => {
+    const matches = await selectTarget(options, target, filter, scope, restriction)
+    if (matches.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
     for (const [leaf, identities] of groupByIdentity(matches)) {
       if (options.entities.isA(leaf, 'User')) {
         await authorizeUserDeletion(options, leaf, identities, deleteOptions)
@@ -1182,29 +1250,24 @@ async function removeTarget(
       restriction,
       locked,
     )
-    if (retained.length === 0) return { deleted: [], retained, snapshots: [] as readonly MutationRecord[] }
+    if (retained.length === 0) return collect ? { deleted: 0, records: [] } : { deleted: 0 }
     const snapshots = collect ? await snapshotTarget(options, retained) : []
     const deleted = await deleteTarget(options, target, retained, deleteOptions)
-    return { deleted, retained, snapshots }
-  })
-  for (const transition of outcome.deleted) {
-    recordSubject(
-      options.sql,
-      transition.before,
-      transition.retained === true ? 'written' : 'deleted',
-    )
-  }
-  if (!collect) return { deleted: outcome.deleted.length }
-  const snapshotByKey = new Map(outcome.retained.map((match, index) => (
-    [identityKey(match), outcome.snapshots[index]] as const
-  )))
-  const records = outcome.deleted.flatMap(transition => {
-    const snapshot = snapshotByKey.get(identityKey(transition.before))
-    if (snapshot === undefined) return []
-    retireRecord(snapshot)
-    return [snapshot]
-  })
-  return { deleted: outcome.deleted.length, records }
+    for (const transition of deleted) {
+      recordSubject(options.sql, transition.before, transition.retained === true ? 'written' : 'deleted')
+    }
+    if (!collect) return { deleted: deleted.length }
+    const snapshotByKey = new Map(retained.map((match, index) => (
+      [identityKey(match), snapshots[index]] as const
+    )))
+    const records = deleted.flatMap(transition => {
+      const snapshot = snapshotByKey.get(identityKey(transition.before))
+      if (snapshot === undefined) return []
+      retireRecord(snapshot)
+      return [snapshot]
+    })
+    return { deleted: deleted.length, records }
+  }, undefined, options.lifecycle)
 }
 
 /**
@@ -1238,17 +1301,10 @@ async function upsertTarget(
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  await lockTarget(options.sql, target.name)
-  const matches = await selectTarget(options, target, filter)
-  if (matches.length === 0) return createUpsertTarget(options, target, filter, values)
-  const outcome = await mutationSavepoint(options, async (): Promise<
-    | { readonly create: true }
-    | {
-      readonly mutable: readonly RecordIdentity[],
-      readonly record: MutationRecord,
-      readonly transitions: readonly IdentityTransition[],
-    }
-  > => {
+  return runSavepoint(options.sql, async () => {
+    await lockTarget(options.sql, target.name)
+    const matches = await selectTarget(options, target, filter)
+    if (matches.length === 0) return createUpsertTarget(options, target, filter, values)
     const authorized = await authorizeAndLockTarget(options, target, matches)
     const mutable = await recheckTargetMatches(
       options,
@@ -1258,7 +1314,7 @@ async function upsertTarget(
       undefined,
       authorized,
     )
-    if (mutable.length === 0) return { create: true }
+    if (mutable.length === 0) return createUpsertTarget(options, target, filter, values)
     if (mutable.length > 1) {
       const kind = target.kind === 'entity' ? 'entities' : 'relationships'
       throw new MutationError(
@@ -1271,15 +1327,13 @@ async function upsertTarget(
     const transitions = applied.transitions
     const written = transitions.map(transition => transition.after)
     await verifyTarget(options, target, written)
+    recordTransition(options.sql, transitions)
     const [match] = written
     if (match === undefined) {
       throw new MutationError('infrastructure', 'Upsert edit lost its mutable row')
     }
-    return { mutable, record: await readTarget(options, match), transitions }
-  })
-  if ('create' in outcome) return createUpsertTarget(options, target, filter, values)
-  recordTransition(options.sql, outcome.transitions)
-  return { created: 0, edited: 1, record: outcome.record }
+    return { created: 0, edited: 1, record: await readTarget(options, match) }
+  }, undefined, options.lifecycle)
 }
 
 /**
@@ -1296,20 +1350,17 @@ async function createUpsertTarget(
   filter: MutationFilter,
   values: MutationValues,
 ): Promise<UpsertResult> {
-  const result = await mutationSavepoint(options, async () => {
-    const prepared = prepareTargetCreate(options.entities, target, values, '/values')
-    await insertTarget(options, target, [prepared])
-    const matches = await selectTarget(options, target, filter)
-    if (!matches.some(match => identityKey(match) === identityKey(prepared.identity))) {
-      throw new MutationError(
-        'operation',
-        'Upsert create values do not satisfy the selection filter',
-      )
-    }
-    return { item: prepared, record: await readTarget(options, prepared.identity) }
-  })
-  recordSubject(options.sql, result.item.identity)
-  return { created: 1, edited: 0, record: result.record }
+  const prepared = prepareTargetCreate(options.entities, target, values, '/values')
+  await insertTarget(options, target, [prepared])
+  const matches = await selectTarget(options, target, filter)
+  if (!matches.some(match => identityKey(match) === identityKey(prepared.identity))) {
+    throw new MutationError(
+      'operation',
+      'Upsert create values do not satisfy the selection filter',
+    )
+  }
+  recordSubject(options.sql, prepared.identity)
+  return { created: 1, edited: 0, record: await readTarget(options, prepared.identity) }
 }
 
 /**
@@ -4048,12 +4099,12 @@ async function addToCollection(
   values: readonly unknown[],
 ): Promise<CollectionMutationResult> {
   if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return mutationSavepoint(options, async () => {
+  return runSavepoint(options.sql, async () => {
     const items = collection.kind === 'inverse'
       ? await addReferences(options, collection, ownerId, values)
       : await addRelationships(options, collection, ownerId, values)
     return collectionResult(options, owner, ownerId, collection, items)
-  })
+  }, undefined, options.lifecycle)
 }
 
 /** Prepared add-to-collection descriptor in submitted value order. */
@@ -4311,12 +4362,12 @@ async function removeFromCollection(
   values: readonly unknown[],
 ): Promise<CollectionMutationResult> {
   if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return mutationSavepoint(options, async () => {
+  return runSavepoint(options.sql, async () => {
     const items = collection.kind === 'inverse'
       ? await removeReferences(options, collection, ownerId, values)
       : await removeRelationships(options, collection, ownerId, values)
     return collectionResult(options, owner, ownerId, collection, items)
-  })
+  }, undefined, options.lifecycle)
 }
 
 /**
@@ -4518,7 +4569,7 @@ async function clearCollection(
   ownerId: string,
   collection: DerivedCollectionDefinition,
 ): Promise<CollectionMutationResult> {
-  return mutationSavepoint(options, async () => {
+  return runSavepoint(options.sql, async () => {
     const items: MutationRecord[] = []
     if (collection.kind === 'inverse') {
       const reference = collection.reference
@@ -4549,7 +4600,7 @@ async function clearCollection(
       items.push(...(removed.records ?? []))
     }
     return collectionResult(options, owner, ownerId, collection, items)
-  })
+  }, undefined, options.lifecycle)
 }
 
 /**
