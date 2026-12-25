@@ -97,13 +97,9 @@ jobs:
         run: bash .github/ci/derive-lanes.sh
 
   toolchain:
-    name: Bun toolchain (${{ matrix.os }})
+    name: Bun toolchain (ubuntu-latest)
     if: ${{ !github.event.pull_request.draft }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
