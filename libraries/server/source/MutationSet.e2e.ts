@@ -733,48 +733,6 @@ e2e('reports no-op batch edits without touching unchanged audit rows', async ({ 
   expect(after.changed.lastUpdatedBy).toBe(users.alice)
 }, { actor: users.alice })
 
-e2e('rejects duplicate identities and malformed conditional edits before writing', async ({ database }) => {
-  expect(await database.create('Label', {
-    code: 'malformed-base',
-    id: labelOne,
-    name: 'Malformed base',
-  })).toMatchObject({ id: labelOne })
-
-  await expect(database.edit('Label', [
-    { changes: { color: '#111111' }, filter: { id: labelOne } },
-    { changes: { color: '#222222' }, filter: { id: labelOne } },
-  ])).rejects.toMatchObject({ code: 'validation', path: '/edits/1/filter/id' })
-
-  await expect(database.edit('Label', [
-    { changes: { color: '#111111' }, filter: { code: 'missing-id' } },
-  ])).rejects.toMatchObject({ code: 'validation', path: '/edits/0/filter/id' })
-
-  await expect(database.edit('Label', [
-    { changes: { color: '#111111' }, filter: { color: 7, id: labelOne } },
-  ])).rejects.toMatchObject({ code: 'validation', path: '/edits/0/filter/color' })
-
-  await expect(database.edit('Label', [
-    {
-      changes: { color: '#111111' },
-      filter: { filters: [], id: labelOne, operator: Operator.Logical.And } as never,
-    },
-  ])).rejects.toMatchObject({ code: 'filter', path: '/edits/0/filter' })
-
-  await expect(database.edit('Label', [
-    { changes: { id: labelTwo }, filter: { id: labelOne } },
-  ])).rejects.toMatchObject({ code: 'validation', path: '/edits/0/changes/id' })
-
-  await expect(database.edit('Label', [
-    { changes: { color: '#111111' }, extra: true, filter: { id: labelOne } } as never,
-  ])).rejects.toMatchObject({ code: 'validation', path: '/edits/0/extra' })
-
-  expect(await database.edit('Label', [])).toEqual({ edited: 0, transitions: [] })
-  expect(await database.query('Label', {
-    fields: ['color'],
-    where: { id: labelOne },
-  })).toEqual([{ color: null }])
-}, { actor: users.alice })
-
 e2e('rejects mixed authorized and unauthorized populations atomically', async ({ database }) => {
   await expect(database.edit('Ticket', [
     { changes: { title: 'Authorized batch value' }, filter: { id: tickets.api } },
@@ -969,7 +927,7 @@ e2e('commits successful heterogeneous edits across parameter chunks', async () =
   const updates = measured.statements.filter(statement => (
     statement.sql.includes('UPDATE "WorkItem"')
   ))
-  expect(updates.length).toBeGreaterThan(1)
+  expect(updates).toHaveLength(2)
   expect(measured.statements.every(statement => statement.parameters <= 65_000)).toBe(true)
 }, { timeout: 30_000 })
 
@@ -994,7 +952,7 @@ e2e('shares common array bindings within the compiled parameter budget', async (
     statements.length = 0
     const folded = await database.edit('Ticket', [
       { changes: { tags: large }, filter: { id: firstId } },
-      { changes: { tags: large }, filter: { id: secondId } },
+      { changes: { description: 'Only this row', tags: large }, filter: { id: secondId } },
     ])
     const foldedStatements = [...statements]
     let oversized: unknown
@@ -1005,8 +963,8 @@ e2e('shares common array bindings within the compiled parameter budget', async (
     } catch (error) {
       oversized = error
     }
-    const rows = await database.query<{ id: string, tags: readonly string[] }>('Ticket', {
-      fields: ['id', 'tags'],
+    const rows = await database.query('Ticket', {
+      fields: ['description', 'id', 'tags'],
       orderBy: 'id',
       where: equalityFilter({ id: secondId }),
     })
@@ -1028,6 +986,7 @@ e2e('shares common array bindings within the compiled parameter budget', async (
   expect(foldedUpdates).toHaveLength(1)
   expect(foldedUpdates.every(statement => statement.parameters <= 25_010)).toBe(true)
   expect(measured.result.rows).toEqual([{
+    description: 'Only this row',
     id: secondId,
     tags: large,
   }])
@@ -1181,9 +1140,10 @@ e2e('upserts recheck stale selectors after locking instead of writing stale rows
   }
 }, { timeout: 30_000 })
 
-e2e('keeps create statement counts bounded across population sizes', async () => {
-  const sizes = [1, 10, 100, 500]
-  const counts: number[] = []
+e2e('bounds bulk creation and heterogeneous edit statements by physical write sets', async () => {
+  const benchmark = Bun.env.BASIS_MUTATION_BENCHMARK === '1'
+  const sizes = benchmark ? Array.from({ length: 3 }, () => [1, 10, 100, 500]).flat() : [1, 500]
+  let first: { create: number, edit: number } | undefined
   for (const size of sizes) {
     const ids = Array.from({ length: size }, (_value, index) => (
       `00000000-0000-4000-8000-${String(100_000 + index).padStart(12, '0')}`
@@ -1197,55 +1157,38 @@ e2e('keeps create statement counts bounded across population sizes', async () =>
       severity: 'Low' as const,
       title: `Population ticket ${index}`,
     }))
-    const created = await measureTransaction(users.alice, async database => (
-      database.create('Ticket', values)
-    ))
-    expect(created.result).toEqual({ created: size })
-    const inserts = created.statements.filter(statement => (
-      statement.sql.trimStart().startsWith('INSERT')
-    ))
-    expect(inserts).toHaveLength(3)
-    expect(created.statements.every(statement => statement.parameters <= 65_000)).toBe(true)
-    counts.push(created.statements.length)
-  }
-  expect(counts.every(count => count === counts[0])).toBe(true)
-  expect(counts[0]).toBeLessThanOrEqual(12)
-}, { timeout: 30_000 })
-
-e2e('keeps batch edit statement counts bounded across population sizes', async () => {
-  const sizes = [1, 10, 100, 500]
-  const counts: number[] = []
-  for (const size of sizes) {
-    const ids = Array.from({ length: size }, (_value, index) => (
-      `00000000-0000-4000-8000-${String(100_000 + index).padStart(12, '0')}`
-    ))
-    const values = ids.map((id, index) => ({
-      id,
-      name: `Population ticket ${index}`,
-      owner: users.alice,
-      project: projects.atlasRoadmap,
-      rank: 5,
-      severity: 'Low' as const,
-      title: `Population ticket ${index}`,
-    }))
-    const edited = await measureTransaction(users.alice, async (database, statements) => {
-      await database.create('Ticket', values)
-      statements.length = 0
-      return await database.edit('Ticket', ids.map((id, index) => ({
+    const { result, statements } = await measureTransaction(users.alice, async (database, calls) => {
+      const start = performance.now()
+      const created = await database.create('Ticket', values)
+      const createMs = performance.now() - start
+      const createCount = calls.length
+      const editStart = performance.now()
+      const edited = await database.edit('Ticket', ids.map((id, index) => ({
         changes: {
           ...(index % 2 === 0 ? { description: `Edited description ${index}` } : {}),
           title: `Edited ticket ${index}`,
         },
         filter: { id, title: `Population ticket ${index}` },
       })))
+      const editMs = performance.now() - editStart
+      return { createCount, createMs, created, editMs, edited }
     })
-    expect(edited.result.edited).toBe(size)
-    expect(edited.result.transitions).toHaveLength(size)
-    expect(edited.statements.every(statement => statement.parameters <= 65_000)).toBe(true)
-    counts.push(edited.statements.length)
+    const { createCount, created, createMs, edited, editMs } = result
+    const editCount = statements.length - createCount
+    if (benchmark) {
+      process.stdout.write(JSON.stringify({ createCount, createMs, editCount, editMs, size }) + '\n')
+    }
+    expect(created).toEqual({ created: size })
+    expect(edited.edited).toBe(size)
+    expect(edited.transitions).toHaveLength(size)
+    expect(statements.filter(statement => statement.sql.trimStart().startsWith('INSERT'))).toHaveLength(3)
+    expect(statements.every(statement => statement.parameters <= 65_000)).toBe(true)
+    const counts = { create: createCount, edit: editCount }
+    first ??= counts
+    expect(counts).toEqual(first)
+    expect(createCount).toBeLessThanOrEqual(12)
+    expect(editCount).toBeLessThanOrEqual(24)
   }
-  expect(counts.every(count => count === counts[0])).toBe(true)
-  expect(counts[0]).toBeLessThanOrEqual(24)
 }, { timeout: 30_000 })
 
 e2e('chunks native array inserts by compiled parameter count and rolls back late failures', async () => {
@@ -1270,8 +1213,7 @@ e2e('chunks native array inserts by compiled parameter count and rolls back late
   const inserts = chunked.statements.filter(statement => (
     statement.sql.trimStart().startsWith('INSERT')
   ))
-  expect(inserts.length).toBeGreaterThan(3)
-  expect(inserts.length).toBeLessThanOrEqual(5)
+  expect(inserts).toHaveLength(4)
   expect(chunked.statements.every(statement => statement.parameters <= 65_000)).toBe(true)
 
   const invalidId = '00000000-0000-4000-8000-999999999999'

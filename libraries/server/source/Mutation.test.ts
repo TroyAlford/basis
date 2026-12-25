@@ -635,6 +635,22 @@ describe('Mutation', () => {
     ]))
     expect(unsupported.code).toBe('filter')
     expect(unsupported.path).toBe('/edits/0/filter')
+    const invalid = await failure(() => mutations.edit('Pet', [
+      { changes: { nickname: 'one' }, filter: { id, nickname: 7 } },
+    ]))
+    expect(invalid.code).toBe('validation')
+    expect(invalid.path).toBe('/edits/0/filter/nickname')
+    const readonly = await failure(() => mutations.edit('Pet', [
+      { changes: { id }, filter: { id } },
+    ]))
+    expect(readonly.code).toBe('validation')
+    expect(readonly.path).toBe('/edits/0/changes/id')
+    const extra = await failure(() => mutations.edit('Pet', [
+      { changes: { nickname: 'one' }, extra: true, filter: { id } } as never,
+    ]))
+    expect(extra.code).toBe('validation')
+    expect(extra.path).toBe('/edits/0/extra')
+    expect(await mutations.edit('Pet', [])).toEqual({ edited: 0, transitions: [] })
     const oversized = await failure(() => mutations.edit(
       'Pet',
       Array.from({ length: 1001 }, () => ({ filter: { id } }) as never),

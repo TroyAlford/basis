@@ -4,7 +4,7 @@ Use this before changing server mutation, authorization, identity, database life
 
 ## Mutation ownership
 
-Mutation behavior is implemented by `libraries/server/source/Mutation.ts`. The canonical runtime path is `mutationRunner` -> `applyTarget` -> `writeTargetIdentities` -> `writeKeyedIdentities`. `insertStatement` and `valueFragment` are the existing INSERT and binding owners, and `selectMatches` and `selectRelationshipMatches` delegate selection to the existing polymorphic and relationship-root compilers rather than reimplementing filters.
+Mutation behavior is implemented by `libraries/server/source/Mutation.ts`. The canonical edit path runs from `mutationRunner` through `applyTarget` to `writeKeyedIdentities`. The keyed writer folds shared assignments and uses `keyedPopulation` for the same ordinal correspondence as locks and deletes. `authorizeTarget` probes PostgreSQL through that writer. `insertStatement` and `valueFragment` are the existing INSERT and binding owners, and `selectMatches` and `selectRelationshipMatches` delegate selection to the existing polymorphic and relationship-root compilers rather than reimplementing filters.
 
 A `DatabaseTransaction` produced by `transactionWithMutations` in `libraries/server/source/Database.ts` — the surface `Database.tx` exposes — already carries `create`, `edit`, `delete`, and `upsert`. Inside an already mutation-aware transaction, call `sql.create`, `sql.edit`, `sql.delete`, and `sql.upsert`; do not wrap the managed transaction in another `mutationRunner`. `Mutation.e2e.ts` shows the bound-client example at lines 563-588; the raw-client setup at lines 510-560 is not a pattern for wrapping a managed transaction again.
 
