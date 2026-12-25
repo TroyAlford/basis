@@ -416,6 +416,21 @@ e2e('combines authored and caller filters while preserving matched versus total'
     id: projects.atlasRoadmap,
   })
 
+  const [flat] = await database.query('Project', {
+    fields: [
+      'id',
+      "attachmentEntries[role = 'Editable']{$limit:0}",
+      'attachmentEntries.position',
+      'attachments[projectAttachment.quantity >= 5]{$limit:1}',
+      'attachments.name',
+    ],
+    where: { id: projects.atlasRoadmap },
+  })
+  expect(flat).toMatchObject({
+    attachmentEntries: { $matched: 4, $total: 5, items: [] },
+    attachments: { $matched: 2, $total: 3, items: [expect.objectContaining({ name: expect.any(String) })] },
+  })
+
   const matchingRoots = await database.query<{ id: string, name: string }>('Project', {
     fields: ['id', 'name'],
     orderBy: 'name',

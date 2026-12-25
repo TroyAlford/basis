@@ -547,7 +547,7 @@ The gate covers:
 - two-valued NULL behavior, source diagnostic offsets, the canonical reference-depth limit, and array operand bounds;
 - stable source ordering, pagination, collection-preview bindings, and real PostgreSQL result parity.
 
-`QueryParity.test.ts` owns compiler/error/diagnostic parity; `QueryParity.e2e.ts` owns the real PostgreSQL inherited/abstract, dotted-path, relationship, Array/JSON, NULL, scoped-member, and pagination matrix. Existing stage-specific contract and E2E suites remain the detailed behavior fixtures. Authorization and RLS are deliberately outside this gate; collection `$total` and relational-planning validation are covered by stage 20a, and security deployment by 20b–20e.
+`QueryContract.test.ts` owns compiler/error/diagnostic parity; `Query.e2e.ts` and `Collection.e2e.ts` cover the real PostgreSQL inherited/abstract, dotted-path, relationship, Array/JSON, NULL, scoped-member, and pagination matrix. Existing stage-specific contract and E2E suites remain the detailed behavior fixtures. Authorization and RLS are deliberately outside this gate; collection `$total` and relational-planning validation are covered by stage 20a, and security deployment by 20b–20e.
 
 ## Entity-owned collections (implemented)
 
@@ -649,6 +649,6 @@ Explicit exclusions for this contract:
 
 - `SQL.where` and `compilePolymorphicQuery` share the canonical filter and path-resolution boundaries; collection comparisons compile as correlated `EXISTS`/`NOT EXISTS` inside that same statement, with independent `EXISTS` per bracketed requirement. Array/JSON predicates compile through the same comparison registry with parameterized array elements and opaque JSON values. Scoped `@` members compile as array `unnest` predicates or entity-collection semijoins in the same statement.
 
-- `QueryParity.test.ts` and `QueryParity.e2e.ts` lock source/structured parity across compiler errors, diagnostics, real PostgreSQL results, inherited paths, relationships, Array/JSON, scoped members, and pagination. `QueryPlanning.e2e.ts` measures correlated and CTE count strategies with PostgreSQL plan evidence.
+- `QueryContract.test.ts`, `Query.e2e.ts` and `Collection.e2e.ts` cover source/structured parity across compiler errors, diagnostics, real PostgreSQL results, inherited paths, relationships, Array/JSON, scoped members, and pagination. `CollectionPlanning.test.ts` checks the generated collection SQL.
 
 The target end-state is therefore one grammar, two input spellings, one canonical filter tree, one SQL compiler, and one canonical execution path.

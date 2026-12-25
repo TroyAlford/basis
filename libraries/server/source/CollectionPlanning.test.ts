@@ -126,7 +126,8 @@ describe('collection planning', () => {
       fields: ['id', 'printings[title = \'One\']{$limit:null}', 'printings.card.name'],
     })
     expect(filtered.sql).toContain('flat_selected_')
-    expect(filtered.sql).toContain('__batch_filter_matched')
+    expect(count(filtered.sql, /"__raw_filter"/gu)).toBe(2)
+    expect(filtered.sql).not.toContain('__batch_filter_matched')
     expect(filtered.sql).toContain('"__counts" AS MATERIALIZED')
     expect(filtered.sql).not.toMatch(/SELECT count\(\*\)::int FROM \(/)
   })
@@ -159,7 +160,7 @@ describe('collection planning', () => {
     expect(sql).toContain('"__total"')
     expect(sql).toContain('"__matched"')
     expect(sql).toContain('BETWEEN 1 AND')
-    expect(values).toEqual([25, 0, 'One', 'One', 1, 2])
+    expect(values).toEqual([25, 0, 'One', 1, 2])
   })
 
   test('batches nested counts without expanding nested resources', () => {
@@ -206,7 +207,7 @@ describe('collection planning', () => {
     })
     expect(compiled.sql).toContain('"title"')
     expect(compiled.sql).toContain('"enabled"')
-    expect(compiled.values).toEqual([true, 25, 0, 'A', 'A'])
+    expect(compiled.values).toEqual([true, 25, 0, 'A'])
     expect(countSubqueries(compiled.sql).every(scope => (
       !scope.includes('"Card"') && !scope.includes('"Face"')
     ))).toBe(true)
@@ -293,6 +294,23 @@ describe('flattened collection compilation', () => {
     })
     expect(sql).not.toContain('flat_scope_')
     expect(sql).toContain('LEFT JOIN LATERAL')
+  })
+
+  test('counts filtered identities without projecting nested items for a zero-size page', () => {
+    const { sql, values } = compileEntityQuery(graph.definitions, 'Deck', {
+      fields: ["printings[title = 'One']{$orderBy:title,$limit:0}", 'printings.card.faces.name'],
+    })
+    expect(sql).toContain('LEFT JOIN LATERAL')
+    expect(sql).not.toContain('"__eligible"')
+    expect(sql).toContain('"Face"')
+    expect(values.filter(value => value === 'One')).toHaveLength(2)
+    const counts = countSubqueries(sql)
+    expect(counts).toHaveLength(2)
+    for (const scope of counts) {
+      expect(scope).not.toContain('"Card"')
+      expect(scope).not.toContain('"Face"')
+      expect(scope).not.toContain('json_agg')
+    }
   })
 
   test('shares one relationship source across sibling collections', () => {
@@ -483,6 +501,14 @@ describe('chosen collection compilation', () => {
     expect(record.sql).toContain('flat_base_')
     expect(record.sql).toContain("json_build_object('quantity'")
     expect(record.sql).not.toContain('LEFT JOIN LATERAL')
+
+    const filtered = compileEntityQuery(batchGraph.definitions, 'CollectionRoot', {
+      fields: ['id', 'entries[quantity > 7]{$limit:1}', 'entries.quantity'],
+    })
+    expect(filtered.values).toEqual([25, 0, 7, 0, 1])
+    expect(filtered.sql).toContain('count(*) FILTER (WHERE "__batch_filter" IS TRUE)')
+    expect(filtered.sql).toContain('ORDER BY "root", "item"')
+    expect(filtered.sql).not.toContain('__batch_filter_matched')
   })
 })
 

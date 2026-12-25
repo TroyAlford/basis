@@ -367,6 +367,37 @@ export type DerivedCollectionDefinition =
   | InverseDerivedCollectionDefinition
   | RelationshipDerivedCollectionDefinition
 
+/**
+ * @param collection - Resolved Graph navigation.
+ * @returns Logical identity fields for deduplication, counts and stable ordering.
+ */
+export function collectionIdentity(collection: DerivedCollectionDefinition): readonly string[] {
+  return collection.persistence.kind === 'record' && collection.kind === 'explicit'
+    ? collection.relationship.between.map(endpoint => endpoint.field)
+    : ['id']
+}
+
+/**
+ * @param collection - Resolved Graph navigation.
+ * @param resolve - Entity lookup.
+ * @returns Projected entity or flat relationship record.
+ */
+export function collectionTarget(
+  collection: DerivedCollectionDefinition,
+  resolve: (name: string) => EntityDefinition | undefined,
+): EntityDefinition {
+  const persistence = collection.persistence
+  if (persistence.kind === 'record') {
+    if (collection.kind !== 'explicit') throw new Error('Record Collections require a relationship source')
+    return relationshipView(collection.relationship, 'projection')
+  }
+  const name = persistence.projectedTarget
+  if (name === 'Entity') return identityDefinition()
+  const entity = resolve(name)
+  if (!entity) throw new Error(`Collection target entity "${name}" is not declared`)
+  return entity
+}
+
 /** One effective physical field and its owning entity table. */
 export type EffectiveFieldDefinition =
   Exclude<FieldDefinition, CollectionFieldDefinition | InverseFieldDefinition> & {
@@ -1361,11 +1392,15 @@ function intrinsicAuditFields(owner: string): readonly EffectiveFieldDefinition[
 /**
  * Build the row-shaped entity view used to normalize relationship constraints.
  * @param relationship - Named relationship definition.
+ * @param view - Reference fields for predicates or scalar endpoint IDs for projection.
  * @returns Endpoint and relationship-owned fields as one entity view.
  */
-export function relationshipView(relationship: RelationshipDefinition): EntityDefinition {
+export function relationshipView(
+  relationship: RelationshipDefinition,
+  view: 'field' | 'projection' = 'field',
+): EntityDefinition {
   const fields: EffectiveFieldDefinition[] = relationshipRecordFields(relationship)
-    .map(field => field.field)
+    .map(field => field[view])
   return {
     abstract: false,
     collections: [],
@@ -2559,7 +2594,7 @@ export type LogicalFieldSource =
 export function logicalFieldContract(source: LogicalFieldSource): string {
   if ('kind' in source) {
     if (source.kind === 'inverse-one') return `singular:${source.target}`
-    const resultKind = source.kind === 'explicit' && source.targetEndpoint === undefined
+    const resultKind = source.persistence.kind === 'record'
       ? 'record'
       : 'entity'
     return `collection:${resultKind}:${source.target}`

@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
-import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
 import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, QueryFieldDefinition, RelationshipDefinition } from './EntityDefinitions'
-import { Constraint, EntityDefinitions, FieldType, identityDefinition, isCanonicalUUID } from './EntityDefinitions'
+import { collectionIdentity, Constraint, EntityDefinitions, FieldType, identityDefinition, isCanonicalUUID } from './EntityDefinitions'
 import type { AuthoredDocument, AuthoredEntity, AuthoredEnumSource, AuthoredRelationship, AuthoredSecurity } from './GraphAuthoring'
 import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant } from './PathResolution'
@@ -757,8 +756,9 @@ export class Graph {
    * @returns Target entity definition.
    */
   #collectionTarget(collection: DerivedCollectionDefinition): EntityDefinition {
-    if (collection.target === 'Entity') return identityDefinition()
-    const target = this.#policyEntity(collection.target)
+    const { persistence } = collection
+    const name = persistence.kind === 'record' ? persistence.persistedTarget : persistence.projectedTarget
+    const target = this.#policyEntity(name)
     if (!target) throw new Error(`Graph: unknown collection target "${collection.target}"`)
     return target
   }
@@ -1229,8 +1229,7 @@ export class Graph {
     const relationshipAlias = `__policy_${suffix}_rel`
     const targetAlias = `__policy_${suffix}_target`
     const rootAliasName = `__policy_${suffix}_root`
-    const relation = resolveCollectionRelation(collection, value => this.#policyEntity(value))
-    const sql = collectionSqlRelation(this.definitions, relation, parentId, {
+    const sql = collectionSqlRelation(this.definitions, collection, parentId, {
       relationship: relationshipAlias,
       root: rootAliasName,
       target: targetAlias,
@@ -1265,9 +1264,7 @@ export class Graph {
       true,
       nextPolicyFieldAlias,
     )
-    const recordIdentities = record && 'relationship' in collection
-      ? new Set(collection.relationship.between.map(endpoint => endpoint.field))
-      : new Set<string>()
+    const recordIdentities = record ? new Set(collectionIdentity(collection)) : new Set<string>()
     const expressions = new Map<string, string>()
     const identities = new Set<string>()
     const resolve = (path: string): QueryFieldDefinition => {

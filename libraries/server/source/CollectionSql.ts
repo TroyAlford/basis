@@ -1,8 +1,5 @@
-import type { ResolvedCollectionRelation } from './CollectionRelation'
-import type { EntityDefinitions, QueryFieldDefinition } from './EntityDefinitions'
+import type { DerivedCollectionDefinition, EntityDefinitions, QueryFieldDefinition } from './EntityDefinitions'
 import { FieldType, relationshipView } from './EntityDefinitions'
-import { Operator } from './Operator'
-import type { Filter } from './Predicate'
 import type { QueryScope, SqlFragment, SQLPredicate } from './SQL'
 import { SQL } from './SQL'
 
@@ -39,8 +36,6 @@ export interface CollectionSqlRelation {
   readonly relation: string,
   /** Relationship-table alias, when relationship-backed. */
   readonly relationshipAlias?: string,
-  /** Result shape. */
-  readonly resultType: 'entity' | 'record',
   /** Universal `Entity` root alias, when the result is an entity. */
   readonly rootAlias?: string,
   /** Concrete target alias, when the target is not `Entity`. */
@@ -54,41 +49,37 @@ export interface CollectionSqlRelation {
  * correlation and authored-predicate semantics; only the parent identity
  * expression and aliases differ.
  * @param definitions - Validated entity definitions.
- * @param resolved - Canonical collection relation.
+ * @param collection - Resolved Graph collection.
  * @param parentId - SQL expression for the owning row's universal identity.
  * @param aliases - Aliases reserved by the caller.
  * @returns The relation, its correlated condition and result identity.
  */
 export function collectionSqlRelation(
   definitions: EntityDefinitions,
-  resolved: ResolvedCollectionRelation,
+  collection: DerivedCollectionDefinition,
   parentId: string,
   aliases: CollectionSqlAliases,
 ): CollectionSqlRelation {
-  const predicate = sourcePredicate(definitions, resolved, aliases)
+  const { persistence } = collection
+  const predicate = sourcePredicate(definitions, collection, aliases)
   const predicateEntry = predicate === undefined ? {} : { predicate }
+  const ownerColumn = collection.kind === 'inverse'
+    ? collection.reference.column
+    : `${persistence.ownerField}.id`
 
-  if (resolved.resultType === 'record') {
-    if (resolved.source.kind !== 'relationship' || resolved.identity.kind !== 'record') {
-      throw new Error('Record Collections require a relationship source and composite identity')
-    }
-    const relationship = resolved.source.relationship
+  if (persistence.kind === 'record') {
     const relationshipAlias = aliases.relationship
-    const ownerId = `${quote(relationshipAlias)}.${quote(resolved.owner.column)}`
+    const ownerId = `${quote(relationshipAlias)}.${quote(ownerColumn)}`
     return {
       condition: `${ownerId} = ${parentId}`,
       ownerId,
-      relation: `${quote(relationship.name)} ${quote(relationshipAlias)}`,
+      relation: `${quote(persistence.persistedTarget)} ${quote(relationshipAlias)}`,
       relationshipAlias,
-      resultType: 'record',
       ...predicateEntry,
     }
   }
 
-  if (resolved.target.kind !== 'entity') {
-    throw new Error('Entity Collections require an entity target view')
-  }
-  const targetName = resolved.target.definition.name
+  const targetName = persistence.projectedTarget
   if (aliases.authorized === true) {
     if (targetName === 'Entity' && aliases.rootRelation === undefined) {
       throw new Error('Authorized Entity collections require a root relation')
@@ -97,21 +88,19 @@ export function collectionSqlRelation(
       throw new Error(`Authorized collection target "${targetName}" requires a target relation`)
     }
   }
-  const source = resolved.source
-  if (source.kind === 'inverse') {
+  if (persistence.kind === 'reference') {
     if (targetName === 'Entity') {
       const ownerId = `${quote(aliases.root)}.${quote('id')}`
       return {
         condition: `${ownerId} = ${parentId}`,
         ownerId,
         relation: `${quote(aliases.rootRelation ?? 'Entity')} ${quote(aliases.root)}`,
-        resultType: 'entity',
         rootAlias: aliases.root,
         ...predicateEntry,
       }
     }
     const targetSource = `${quote(aliases.targetRelation ?? targetName)} ${quote(aliases.target)}`
-    const ownerId = `${quote(aliases.target)}.${quote(resolved.owner.column)}`
+    const ownerId = `${quote(aliases.target)}.${quote(ownerColumn)}`
     return {
       condition: `${ownerId} = ${parentId}`,
       ownerId,
@@ -119,22 +108,17 @@ export function collectionSqlRelation(
         ? `${targetSource} JOIN ${quote('Entity')} ${quote(aliases.root)} ` +
           `ON ${quote(aliases.root)}.${quote('id')} = ${quote(aliases.target)}.${quote('id')}`
         : targetSource,
-      resultType: 'entity',
       rootAlias: aliases.targetRelation === undefined ? aliases.root : aliases.target,
       targetAlias: aliases.target,
       ...predicateEntry,
     }
   }
 
-  const relationship = source.relationship
-  const remote = source.remote
-  if (!remote) {
-    throw new Error(`Collection relationship "${relationship.name}" has no related endpoint`)
-  }
+  const remote = persistence.remote
   const remoteColumn = quote(`${remote.field}.id`)
-  const ownerId = `${quote(aliases.relationship)}.${quote(resolved.owner.column)}`
+  const ownerId = `${quote(aliases.relationship)}.${quote(ownerColumn)}`
   const condition = `${ownerId} = ${parentId}`
-  const relationshipSource = `${quote(relationship.name)} ${quote(aliases.relationship)}`
+  const relationshipSource = `${quote(persistence.persistedTarget)} ${quote(aliases.relationship)}`
   const rootId = `${quote(aliases.root)}.${quote('id')}`
   const remoteId = `${quote(aliases.relationship)}.${remoteColumn}`
   if (targetName === 'Entity') {
@@ -144,7 +128,6 @@ export function collectionSqlRelation(
       relation: `${relationshipSource} JOIN ${quote(aliases.rootRelation ?? 'Entity')} ` +
         `${quote(aliases.root)} ON ${rootId} = ${remoteId}`,
       relationshipAlias: aliases.relationship,
-      resultType: 'entity',
       rootAlias: aliases.root,
       ...predicateEntry,
     }
@@ -159,7 +142,6 @@ export function collectionSqlRelation(
       ? `${targetJoin} JOIN ${quote('Entity')} ${quote(aliases.root)} ON ${rootId} = ${targetId}`
       : targetJoin,
     relationshipAlias: aliases.relationship,
-    resultType: 'entity',
     rootAlias: aliases.targetRelation === undefined ? aliases.root : aliases.target,
     targetAlias: aliases.target,
     ...predicateEntry,
@@ -169,21 +151,21 @@ export function collectionSqlRelation(
 /**
  * Lower the authored source predicates for one collection relation.
  * @param definitions - Validated entity definitions.
- * @param resolved - Canonical collection relation.
+ * @param collection - Resolved Graph collection.
  * @param aliases - Aliases reserved by the caller.
  * @returns The predicate SQL and values, or undefined when the relation has none.
  */
 function sourcePredicate(
   definitions: EntityDefinitions,
-  resolved: ResolvedCollectionRelation,
+  collection: DerivedCollectionDefinition,
   aliases: CollectionSqlAliases,
 ): SQLPredicate | undefined {
-  const filters = resolved.predicates.filters
-  if (filters.length === 0) return undefined
-  if (resolved.source.kind !== 'relationship') {
+  const { persistence } = collection
+  if (persistence.kind === 'reference' || persistence.restriction === undefined) return undefined
+  if (collection.kind === 'inverse') {
     throw new Error('Only relationship-backed collections accept authored source predicates')
   }
-  const relationship = resolved.source.relationship
+  const relationship = collection.relationship
   const view = relationshipView(relationship)
   const endpoints = new Map(relationship.between.map(endpoint => [endpoint.field, endpoint]))
   const fields = new Map<string, QueryFieldDefinition>(
@@ -201,10 +183,7 @@ function sourcePredicate(
     },
     field: name => sourceField(name, endpoints, fields),
   }
-  const filter: Filter = filters.length === 1
-    ? filters[0] as Filter
-    : { filters, operator: Operator.Logical.And }
-  const where = SQL.where(definitions, relationship.name, filter, scope)
+  const where = SQL.where(definitions, relationship.name, persistence.restriction, scope)
   const result = { sql: where.predicate ?? '', values: where.values }
   Object.defineProperty(result, 'predicate', { enumerable: false, value: where.predicate })
   Object.defineProperty(result, 'pieces', { enumerable: false, value: (where as SqlFragment).pieces })
