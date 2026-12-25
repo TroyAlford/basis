@@ -97,6 +97,21 @@ describe('Editor', () => {
       expect(instance.current).toBe('updated')
     })
 
+    test('replaces the uncontrolled value without a change notification or new baseline', async () => {
+      const onChange = mock((value: string) => value)
+      const { instance, node, unmount } = await render<TestEditor>(
+        <TestEditor initialValue="original" onChange={onChange} />,
+      )
+      await instance.replaceCurrent('replacement')
+      expect(instance.current).toBe('replacement')
+      expect(node.textContent).toBe('replacement')
+      expect(instance.dirty).toBe(true)
+      await instance.replaceCurrent('original')
+      expect(instance.dirty).toBe(false)
+      expect(onChange).not.toHaveBeenCalled()
+      unmount()
+    })
+
     test('handles field updates', async () => {
       const onChange = mock((value: string) => value)
       const { instance } = await render<TestEditor>(

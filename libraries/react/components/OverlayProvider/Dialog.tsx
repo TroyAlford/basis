@@ -1,6 +1,6 @@
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MutableRefObject, ReactElement, ReactNode, RefObject, SyntheticEvent } from 'react'
-import { cloneElement, createElement, isValidElement } from 'react'
-import { classNames, deepEquals } from '../../../utilities'
+import { cloneElement, createElement, createRef, isValidElement } from 'react'
+import { classNames } from '../../../utilities'
 import { IconBase } from '../../icons/IconBase/IconBase'
 import { Intent as IntentIcon } from '../../icons/Intent'
 import { Intent } from '../../types/Intent'
@@ -11,7 +11,7 @@ import type { editorClassBrand } from '../Editor/Editor'
 import { Editor } from '../Editor/Editor'
 import { dialogDefaultButtonIndex } from './DialogKeyboard.ts'
 import type { OverlayLifecycle } from './OverlayLifecycle'
-import { REQUIRED_MESSAGE } from './REQUIRED_MESSAGE.ts'
+import { requireOverlayProvider } from './REQUIRED_MESSAGE.ts'
 
 import './Dialog.styles.ts'
 
@@ -148,51 +148,16 @@ export type DialogEditorHandle<C extends EditorClass> =
     update(options: DialogEditorUpdate<C>): void,
   }
 
-/** A runtime-only view of the editor state shared by {@link Dialog.editor} and the provider. */
-export class DialogEditorState<Value = unknown> {
-  readonly Component: new (...args: never[]) => { current: Value }
-
-  baseline: Value
-
-  value: Value
-
-  props: Record<string, unknown>
-
-  constructor(
-    EditorComponent: new (...args: never[]) => { current: Value },
-    initialValue: Value,
-    props: Record<string, unknown>,
-  ) {
-    this.Component = EditorComponent
-    this.baseline = initialValue
-    this.value = initialValue
-    this.props = props
-  }
-
-  /**
-   * Whether the working value differs from the editor's original baseline.
-   * @returns Whether the editor has unsaved changes.
-   */
-  get dirty(): boolean {
-    return !deepEquals(this.value, this.baseline)
-  }
-
-  /**
-   * Patch typed editor props. An explicit `value` deliberately replaces the working value.
-   * @param patch - Editor props to merge; omitted props are retained.
-   */
-  updateProps(patch: Record<string, unknown>): void {
-    const { value, ...rest } = patch
-    this.props = { ...this.props, ...rest }
-    if (Object.hasOwn(patch, 'value')) this.value = value as Value
-  }
-}
-
 /** Fully normalized request handed from a dialog helper to {@link OverlayProvider}. */
 export interface DialogRequest<T = unknown> extends DialogOptions<T> {
   buttons: DialogButton<T>[],
   content: ReactNode,
-  editor?: DialogEditorState<T>,
+  editor?: {
+    Component: EditorClass,
+    initialValue: T,
+    props: Record<string, unknown>,
+    ref: RefObject<Editor<unknown> | null>,
+  },
 }
 
 /** Options for the object form of {@link Dialog.confirm}. */
@@ -270,8 +235,7 @@ function openEditorDialog<C extends EditorClass>(
   initialValue: NoInfer<Partial<EditorValueOf<C>>>,
   options: DialogEditorOptions<EditorValueOf<C>, DialogEditorInitialProps<C>> = {},
 ): DialogEditorHandle<C> {
-  if (typeof window === 'undefined' || !window.overlayProvider) throw new Error(REQUIRED_MESSAGE)
-  const provider = window.overlayProvider
+  const provider = requireOverlayProvider()
 
   if (!Editor.isEditor(EditorComponent)) {
     throw new Error('Dialog.editor: expected an Editor subclass constructor')
@@ -279,52 +243,31 @@ function openEditorDialog<C extends EditorClass>(
 
   type Value = EditorValueOf<C>
 
-  const {
-    className,
-    icon,
-    intent = Intent.Primary,
-    onDismissed,
-    onDismissing,
-    onError,
-    onResolved,
-    onResolving,
-    props: initialProps = {} as DialogEditorInitialProps<C>,
-    style,
-    title,
-  } = options
-
-  /*
-   * `initialize` is the editor's explicit completion and validation contract. The base
-   * implementation rejects the value; concrete editors must complete it or throw.
-   */
+  const { intent = Intent.Primary, props = {}, ...shell } = options
   const initialize = (EditorComponent as unknown as {
     initialize: (value: Partial<Value>) => Value,
   }).initialize
-  const baseline = initialize.call(EditorComponent, initialValue)
-
-  const editor = new DialogEditorState<Value>(
-    EditorComponent as unknown as new (...args: never[]) => { current: Value },
-    baseline,
-    initialProps as Record<string, unknown>,
-  )
+  const initial = initialize.call(EditorComponent, initialValue)
+  const editorProps: Record<string, unknown> = { ...props }
+  delete editorProps.value
+  const ref = createRef<Editor<unknown>>()
 
   const handle = provider.openDialog<Value>({
+    ...shell,
     buttons: [
-      { intent, label: 'OK', resolve: () => editor.value },
+      {
+        intent,
+        label: 'OK',
+        resolve: () => {
+          if (!ref.current) throw new Error('Dialog.editor: editor is not mounted')
+          return ref.current.current as Value
+        },
+      },
       { intent: Intent.Default, label: 'Cancel', value: false as Value },
     ],
-    className,
     content: null,
-    editor,
-    icon,
+    editor: { Component: EditorComponent, initialValue: initial, props: editorProps, ref },
     intent,
-    onDismissed,
-    onDismissing,
-    onError,
-    onResolved,
-    onResolving,
-    style,
-    title,
   })
 
   return handle as unknown as DialogEditorHandle<C>
@@ -348,7 +291,7 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
   static open(): DialogHandle<boolean>
   static open<T = boolean>(request: ReactNode | Partial<DialogOptions<T>>): DialogHandle<T>
   static open<T = boolean>(request?: ReactNode | Partial<DialogOptions<T>>): DialogHandle<T> {
-    const provider = Dialog.provider()
+    const provider = requireOverlayProvider()
 
     if (request === undefined) {
       return provider.openDialog<T>({ buttons: defaultButtons<T>(), content: null })
@@ -474,21 +417,6 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
 
   #dialogNode: HTMLDialogElement | null = null
 
-  #escapeKeydownListenerNode: HTMLDialogElement | null = null
-
-  #cancelListenerNode: HTMLDialogElement | null = null
-
-  #clickListenerNode: HTMLDialogElement | null = null
-
-  /**
-   * Resolve the mounted provider or fail with the documented message.
-   * @returns The active overlay provider.
-   */
-  private static provider(): NonNullable<typeof window.overlayProvider> {
-    if (typeof window === 'undefined' || !window.overlayProvider) throw new Error(REQUIRED_MESSAGE)
-    return window.overlayProvider
-  }
-
   /**
    * Attach modal listeners to the native `<dialog>` root only and keep the row's ref current.
    * @param node - The dialog element from the root ref, or null on unmount.
@@ -496,7 +424,10 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
   #setDialogNode(node: HTMLDialogElement | null): void {
     if (node === this.#dialogNode) return
 
-    this.#unbindModalListeners()
+    const previous = this.#dialogNode
+    previous?.removeEventListener('keydown', this.#boundNativeEscapeKeyDown)
+    previous?.removeEventListener('cancel', this.#handleNativeCancel)
+    previous?.removeEventListener('click', this.#handleClick)
     this.#dialogNode = node
 
     if (!node || node.tagName !== 'DIALOG') return
@@ -504,9 +435,6 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
     node.addEventListener('keydown', this.#boundNativeEscapeKeyDown)
     node.addEventListener('cancel', this.#handleNativeCancel)
     node.addEventListener('click', this.#handleClick)
-    this.#escapeKeydownListenerNode = node
-    this.#cancelListenerNode = node
-    this.#clickListenerNode = node
   }
 
   #boundNativeEscapeKeyDown = (event: Event): void => {
@@ -540,21 +468,6 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
     this.props.onRequestDismiss()
   }
 
-  #unbindModalListeners(): void {
-    if (this.#escapeKeydownListenerNode) {
-      this.#escapeKeydownListenerNode.removeEventListener('keydown', this.#boundNativeEscapeKeyDown)
-      this.#escapeKeydownListenerNode = null
-    }
-    if (this.#cancelListenerNode) {
-      this.#cancelListenerNode.removeEventListener('cancel', this.#handleNativeCancel)
-      this.#cancelListenerNode = null
-    }
-    if (this.#clickListenerNode) {
-      this.#clickListenerNode.removeEventListener('click', this.#handleClick)
-      this.#clickListenerNode = null
-    }
-  }
-
   #bindDialogRef = (node: HTMLDialogElement | null): void => {
     const { nodeRef } = this.props
     if (nodeRef) (nodeRef as MutableRefObject<HTMLDialogElement | null>).current = node
@@ -574,8 +487,7 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
 
   componentWillUnmount(): void {
     this.#unmounted = true
-    this.#unbindModalListeners()
-    this.#dialogNode = null
+    this.#setDialogNode(null)
     super.componentWillUnmount()
   }
 

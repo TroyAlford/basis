@@ -140,6 +140,16 @@ export abstract class Editor<
   }
 
   /**
+   * Replace an uncontrolled editor's working value without notifying its change handler.
+   * @param value - Complete replacement value.
+   * @returns A promise resolved after the replacement commits.
+   */
+  async replaceCurrent(value: Value): Promise<void> {
+    if (this.controlled) throw new Error('Controlled editors receive their value through props.')
+    await this.setState({ current: value } as State extends TState<Value> ? State : State & TState<Value>)
+  }
+
+  /**
    * Handles value changes in both controlled and uncontrolled modes
    * @param value - The new value
    */

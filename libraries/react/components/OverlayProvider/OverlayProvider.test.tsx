@@ -80,25 +80,6 @@ describe('OverlayProvider', () => {
       unmount()
     })
 
-    test('Dialog.confirm cancels on Escape when focus is on the confirm button', async () => {
-      const { node, unmount } = await renderOverlayProvider()
-      const result = Dialog.confirm({
-        labelCancel: 'Stay',
-        labelConfirm: 'Discard changes',
-        title: 'Discard unsaved changes?',
-      })
-
-      const discard = await waitFor(() => Array.from(node.querySelectorAll('button'))
-        .find(button => button.textContent === 'Discard changes') as HTMLButtonElement | undefined)
-      discard.focus()
-      await Simulate.pressKey(discard, Keyboard.Escape)
-
-      expect(await result).toBe(false)
-      expect(node.querySelector('dialog')).toBeNull()
-
-      unmount()
-    })
-
     test('Dialog.open renders a native dialog with title and content', async () => {
       const { node, unmount } = await renderOverlayProvider()
 

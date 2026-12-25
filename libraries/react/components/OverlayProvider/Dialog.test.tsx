@@ -239,18 +239,6 @@ describe('Dialog keyboard', () => {
     unmount()
   })
 
-  test('Dialog.confirm cancels on Escape when focus is on the primary button', async () => {
-    const { node, unmount } = await render(<OverlayProvider />)
-    const result = Dialog.confirm({ title: 'Sure?' })
-
-    const ok = await findButton(node, 'OK')
-    ok.focus()
-    await Simulate.pressKey(ok, Keyboard.Escape)
-
-    expect(await result).toBe(false)
-    unmount()
-  })
-
   test('Dialog.editor cancels on Escape key', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
     const result = Dialog.editor(NameSlugEditor, { name: '', slug: '' }, { title: 'New' })
@@ -320,6 +308,7 @@ describe('Dialog keyboard', () => {
   test('Dialog.confirm cancels on Escape when focus is on the confirm button', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
     const result = Dialog.confirm({
+      labelCancel: 'Stay',
       labelConfirm: 'Discard changes',
       title: 'Discard unsaved changes?',
     })
@@ -329,6 +318,7 @@ describe('Dialog keyboard', () => {
     await Simulate.pressKey(discard, Keyboard.Escape)
 
     expect(await result).toBe(false)
+    expect(node.querySelector('dialog')).toBeNull()
     unmount()
   })
 

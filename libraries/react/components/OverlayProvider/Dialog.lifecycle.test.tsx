@@ -556,6 +556,22 @@ describe('modal stacking', () => {
     unmount()
   })
 
+  test('imperative stack operations see the top row before React commits', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const parent = Dialog.open({ title: 'Parent' })
+    const child = Dialog.open({ title: 'Child' })
+    child.update({ title: 'Updated child' })
+    const blocked = parent.dismiss()
+    const resolved = child.resolve(true)
+    expect(await blocked).toBe(false)
+    expect(await resolved).toBe(true)
+    expect(await child).toBe(true)
+    expect(node.querySelectorAll('dialog')).toHaveLength(1)
+    expect(await parent.dismiss()).toBe(true)
+    expect(await parent).toBe(false)
+    unmount()
+  })
+
   test('only the top dialog responds to Escape and non-top programmatic requests return false', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
     const parent = Dialog.open({ content: 'Parent', title: 'Parent' })
@@ -785,25 +801,81 @@ describe('dialog editor lifecycle', () => {
     unmount()
   })
 
-  test('a deliberate value update changes the working value and resolve result without remounting', async () => {
+  test('local edits and explicit replacements share the uncontrolled editor without remounting', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
+    const changes: [Draft, string, unknown][] = []
     const dialog = Dialog.editor(DraftEditor, { id: 1, name: '' }, {
-      props: { label: 'Draft' },
+      props: {
+        field: 'draft',
+        label: 'Draft',
+        onChange: (value, field, instance) => changes.push([value, field, instance]),
+      },
       title: 'Edit',
     })
 
     const input = await findInput(node)
     await Simulate.change(input, 'Local draft')
+    expect(changes).toHaveLength(1)
+    const editor = changes[0][2] as DraftEditor
+    expect(editor).toBeInstanceOf(DraftEditor)
+    expect(editor.controlled).toBe(false)
+    expect(editor.props.value).toBeUndefined()
+    expect(editor.current).toEqual({ id: 1, name: 'Local draft' })
+    expect(editor.dirty).toBe(true)
+    expect(changes).toEqual([[editor.current, 'draft', editor]])
 
-    dialog.update({ props: { value: { id: 2, name: 'External' } } })
-    await waitFor(() => input.value === 'External')
+    const replacement = { id: 7, name: 'Complete' }
+    dialog.update({ props: { label: 'Updated', value: replacement } })
+    await waitFor(() => input.value === 'Complete')
 
-    const retained = node.querySelector('[data-field="name"] input.value, [data-field="name"] .value')
-    expect(retained).toBe<Element | null>(input)
+    expect(await findInput(node)).toBe(input)
+    expect(editor.current).toBe(replacement)
+    expect(editor.props.initialValue).toEqual({ id: 1, name: '' })
+    expect(editor.props.label).toBe('Updated')
+    expect(editor.controlled).toBe(false)
+    expect(editor.dirty).toBe(true)
+    expect(changes).toHaveLength(1)
 
     const ok = await findButton(node, 'OK')
     ok.click()
-    expect(await dialog).toEqual({ id: 2, name: 'External' })
+    expect(await dialog).toEqual(replacement)
+    unmount()
+  })
+
+  test('OK immediately after a replacement resolves the latest value once', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const seen: Draft[] = []
+    const dialog = Dialog.editor(DraftEditor, { id: 1, name: '' }, {
+      onResolving: value => { seen.push(value) },
+      props: { label: 'Draft' },
+    })
+    const ok = await findButton(node, 'OK')
+    const latest = { id: 3, name: 'Latest' }
+    dialog.update({ props: { value: { id: 2, name: 'First' } } })
+    dialog.update({ props: { value: latest } })
+    ok.click()
+    ok.click()
+    expect(await dialog).toEqual(latest)
+    expect(seen).toEqual([latest])
+    unmount()
+  })
+
+  test('immediate dismissal checks a pre-mount replacement and accepts a return to baseline', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const dialog = Dialog.editor(DefaultingDraftEditor, { name: 'Original' }, {
+      props: { label: 'Draft' },
+    })
+    dialog.update({ props: { value: { id: 2, name: 'External' } } })
+    const dismissal = dialog.dismiss()
+    const keep = await findButton(node, 'Keep editing')
+    expect((await findInput(node)).value).toBe('External')
+    keep.click()
+    expect(await dismissal).toBe(false)
+
+    dialog.update({ props: { value: { id: 0, name: 'Original' } } })
+    expect(await dialog.dismiss()).toBe(true)
+    expect(await dialog).toBe(false)
+    expect(node.querySelector('dialog')).toBeNull()
     unmount()
   })
 
@@ -911,28 +983,6 @@ describe('dialog editor lifecycle', () => {
     unmount()
   })
 
-  test('an explicit full value update keeps the mounted instance and resolves a full value', async () => {
-    const { find, node, unmount } = await render(<OverlayProvider />)
-    const dialog = Dialog.editor(DraftEditor, { id: 1, name: 'Partial' }, {
-      props: { label: 'Draft' },
-      title: 'Edit',
-    })
-
-    const editor = await find(DraftEditor)
-    const input = await findInput(node)
-
-    dialog.update({ props: { value: { id: 7, name: 'Complete' } } })
-    await waitFor(() => input.value === 'Complete')
-
-    expect(await find(DraftEditor)).toBe(editor)
-
-    const ok = await findButton(node, 'OK')
-    ok.click()
-
-    expect(await dialog).toEqual({ id: 7, name: 'Complete' })
-    unmount()
-  })
-
   test('chrome and value updates retain editor focus', async () => {
     const target = document.createElement('div')
     document.body.append(target)
@@ -961,13 +1011,12 @@ describe('dialog editor lifecycle', () => {
   })
 
   test('unsafe editor updates cannot replace content, constructor, or baseline', async () => {
-    const { find, node, unmount } = await render(<OverlayProvider />)
+    const { node, unmount } = await render(<OverlayProvider />)
     const dialog = Dialog.editor(DraftEditor, { id: 1, name: 'Draft' }, {
       props: { label: 'Draft' },
       title: 'Edit',
     })
 
-    const editor = await find(DraftEditor)
     const input = await findInput(node)
     await Simulate.change(input, 'Unsaved')
 
@@ -977,7 +1026,7 @@ describe('dialog editor lifecycle', () => {
     unsafeUpdate({ props: { initialValue: { id: 99, name: 'Reset' } } })
     await new Promise<void>(resolve => setImmediate(resolve))
 
-    expect(await find(DraftEditor)).toBe(editor)
+    expect(await findInput(node)).toBe(input)
     expect(node.querySelector('[data-testid="replacement"]')).toBeNull()
     expect(input.value).toBe('Unsaved')
 
