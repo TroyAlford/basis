@@ -635,7 +635,7 @@ void access
     try {
       await writeFile(join(directory, 'types.ts'), generateTypes(new Graph({ entities: mutationDocument })))
       await writeFile(join(directory, 'consumer.ts'), `
-import type { Database } from 'basis/server'
+import type { BatchEditResult, CreateResult, Database, MutationRecord, OwnerDatabase } from 'basis/server'
 import type { Reference } from './types'
 import './types'
 
@@ -645,6 +645,20 @@ async function main(): Promise<void> {
   const detached = await db.create('Child', { name: 'Detached', title: 'Detached', parent: null })
   const detachedTitle: string = detached.title
   const detachedParent: Reference | null = detached.parent
+
+  await db.asOwner(async (owner: OwnerDatabase) => {
+    const created: CreateResult = await owner.create('Child', [])
+    const edited: BatchEditResult = await owner.edit('Parent', [])
+    const record = await owner.upsert('Parent', { title: 'Parent' }, { title: 'Parent' })
+    const title: string = record.record.title
+    const generic = await db.create<MutationRecord & { marker: string }>('Child', {})
+    const marker: string = generic.marker
+    // @ts-expect-error owner scopes cannot elevate or control the pool
+    owner.asOwner
+    // @ts-expect-error borrowed scopes cannot close the pool
+    owner.close()
+    void [created, edited, title, marker]
+  })
 
   await db.tx(async sql => {
     const parent = await sql.create('Parent', { name: 'Parent', title: 'Parent' })

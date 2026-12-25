@@ -8,8 +8,9 @@ import type { EntityDefinitions } from './EntityDefinitions'
 import type { ExecutionAssociation } from './ExecutionAssociation'
 import { currentExecution, ExecutionAssociationError, registerExecution, removeExecution, runInExecution } from './ExecutionAssociation'
 import { ManagedPostgresService } from './ManagedPostgresService'
-import type { BatchEditResult, CreateResult, DeleteOptions, DeleteResult, EditResult, MutationDatabase, MutationEdit, MutationFilter, MutationRecord, MutationTargetRecord, MutationValues, UpsertResult } from './Mutation'
-import { MutationLifecycle, mutationRunner, snapshotWrittenSubjects, validateTransactionState } from './Mutation'
+import type { MutationDatabase } from './Mutation'
+import { assertOutsideSavepoint, MutationLifecycle, mutationRunner, runSavepoint, validateTransactionState } from './Mutation'
+export { runSavepoint } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 import type { Filter } from './Predicate'
 export { managedDatabaseIdentity } from './ManagedPostgresService'
@@ -217,11 +218,7 @@ export function databaseOperations(database: DatabaseOperationContract): Databas
   return {
     create: database.create.bind(database) as DatabaseOperationContract['create'],
     delete: database.delete.bind(database),
-    edit: ((target: string, filterOrEdits: MutationFilter | Iterable<MutationEdit>, ...rest: [MutationValues] | []) => (
-      rest.length === 0
-        ? database.edit(target, filterOrEdits as Iterable<MutationEdit>)
-        : database.edit(target, filterOrEdits as MutationFilter, rest[0])
-    )) as DatabaseOperationContract['edit'],
+    edit: database.edit.bind(database) as DatabaseOperationContract['edit'],
     query: database.query.bind(database),
     get sql() {
       return database.sql
@@ -241,46 +238,6 @@ export interface Database extends MutationDatabase {
   readonly closed: boolean,
   /** Establishes the database pool's connection. */
   connect(): Promise<void>,
-  /**
-   * Creates one entity, named relationship, or a finite batch atomically.
-   * @param target - Exact concrete entity or relationship name.
-   * @param values - One value object or finite iterable.
-   * @returns The hydrated record for one object, or the created count for a batch.
-   */
-  create<Target extends string>(
-    target: Target,
-    values: MutationValues,
-  ): Promise<MutationTargetRecord<Target>>,
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues,
-  ): Promise<RecordShape>,
-  create(target: string, values: Iterable<MutationValues>): Promise<CreateResult>,
-  /**
-   * Deletes every actor-authorized match.
-   * @param entity - Entity or abstract ancestor name.
-   * @param filter - Existing filter form.
-   * @returns The deleted count.
-   */
-  delete(
-    entity: string,
-    filter: MutationFilter,
-    options?: DeleteOptions,
-  ): Promise<DeleteResult>,
-  /**
-   * Patches every actor-authorized match.
-   * @param target - Entity, abstract ancestor, or relationship name.
-   * @param filter - Existing filter form.
-   * @param changes - Field values to patch.
-   * @returns The edited count, plus the record when exactly one row matched.
-   */
-  edit<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    changes: MutationValues,
-  ): Promise<EditResult<MutationTargetRecord<Target>>>,
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>,
-  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>,
   /** Projects effective scalar and singular reference paths from one canonical entity. */
   query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]>,
   /** The pooled Bun SQL tagged-template API. */
@@ -291,19 +248,6 @@ export interface Database extends MutationDatabase {
    * @returns The callback result after commit.
    */
   tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T>,
-  /**
-   * Edits exactly one authorized match or creates one.
-   * @param target - Exact concrete entity or relationship name.
-   * @param filter - Existing filter form.
-   * @param values - Values used by either branch.
-   * @returns Which branch ran and the hydrated created or edited record.
-   */
-  upsert<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    values: MutationValues,
-  ): Promise<UpsertResult<MutationTargetRecord<Target>>>,
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult>,
 }
 
 /** One borrowed native transaction whose owner keeps its connection lifecycle. */
@@ -333,33 +277,38 @@ export class PostgresDatabase implements OwnerDatabase {
   readonly #entities: EntityDefinitions | undefined
   #guard: (() => void) | undefined
   #nativeTransaction: TransactionSQL | null = null
-  #ownsPool: boolean
-  #sql: SQL
+  #sql: SQL | null = null
   #activeTransaction: DatabaseTransaction | null = null
   #activeLifecycle: MutationLifecycle | null = null
 
   /**
    * Create one canonical database over a pool URL or an already-active native
    * transaction.
-   * @param source - Pool URL or active native transaction.
+   * @param source - Pool URL, active native transaction, or undefined until managed startup.
    * @param entities - Canonical definitions used for entity queries.
    */
-  constructor(source: PostgresDatabaseSource, entities?: EntityDefinitions) {
+  constructor(source: PostgresDatabaseSource | undefined, entities?: EntityDefinitions) {
+    if (source === undefined) {
+      this.#entities = entities
+      return
+    }
     if (typeof source === 'string' || source instanceof URL) {
       this.#entities = entities
-      this.#ownsPool = true
       this.#sql = new SQL({ ...POOL_DEFAULTS, url: source })
       return
     }
-    this.#ownsPool = false
     this.#entities = source.entities ?? entities
-    this.#guard = source.guard
-    this.#nativeTransaction = source.transaction
+    const parent = nativeTransactions.get(source.transaction)
+    this.#guard = parent ? () => {
+      parent.lifecycle.assertActive()
+      source.guard?.()
+    } : source.guard
+    this.#nativeTransaction = parent?.native ?? source.transaction
     this.#sql = source.transaction
     this.#activeLifecycle = new MutationLifecycle(this.#guard)
     this.#activeTransaction = transactionWithMutations(
       this.#entities,
-      source.transaction,
+      this.#nativeTransaction,
       this.#activeLifecycle,
     )
   }
@@ -381,11 +330,22 @@ export class PostgresDatabase implements OwnerDatabase {
   }
 
   /**
+   * Resolve any active execution for the transaction boundary.
+   * @returns Undefined for directly configured and borrowed connections.
+   */
+  protected get execution(): ExecutionAssociation | undefined {
+    return undefined
+  }
+
+  /**
    * The pooled Bun SQL API or the active Graph transaction capability.
    * @returns The underlying SQL capability.
    */
   get sql(): SQL {
     this.#assertUsable()
+    const execution = this.execution
+    if (execution) return execution.serverDatabase.sql
+    if (!this.#sql) throw new Error('Managed database is not connected')
     return this.#activeTransaction ?? this.#sql
   }
 
@@ -400,7 +360,25 @@ export class PostgresDatabase implements OwnerDatabase {
       await this.#bindActor()
       return
     }
+    if (!this.#sql) throw new Error('Managed database is not connected')
     await this.#sql.connect()
+  }
+
+  /**
+   * Connect a deferred managed pool and publish it only once ready.
+   * @param url - The application or owner URL selected by the managed service.
+   */
+  protected async connectPool(url: string): Promise<void> {
+    this.#assertOpen()
+    const pool = new SQL({ ...POOL_DEFAULTS, url })
+    try {
+      await pool.connect()
+      this.#assertOpen()
+      this.#sql = pool
+    } catch (error) {
+      await pool.close().catch(() => undefined)
+      throw error
+    }
   }
 
   /**
@@ -420,72 +398,26 @@ export class PostgresDatabase implements OwnerDatabase {
     if (!this.#closing) {
       this.#closed = true
       this.#activeLifecycle?.close()
-      this.#closing = this.#ownsPool ? this.#sql.close() : Promise.resolve()
+      this.#closing = this.disconnect()
     }
     return this.#closing
   }
 
-  /**
-   * Create one entity, named relationship, or a finite batch atomically.
-   * @param target - Exact concrete entity or relationship name.
-   * @param values - One value object or finite iterable.
-   * @returns The hydrated record for one object, or the created count for a batch.
-   */
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues | Iterable<MutationValues>,
-  ): Promise<RecordShape | CreateResult> {
-    return this.tx(transaction => (
-      transaction.create(target, values as MutationValues)
-    )) as Promise<RecordShape | CreateResult>
+  /** Close only a pool owned by this instance. */
+  protected async disconnect(): Promise<void> {
+    if (!this.#nativeTransaction) await this.#sql?.close()
+    this.#sql = null
   }
 
   /**
-   * Delete every actor-authorized match.
-   * @param entity - Entity or abstract ancestor name.
-   * @param filter - Existing filter form.
-   * @param options - Identity deletion mode.
-   * @returns The deleted count.
+   * Forward each complete argument list to the transaction's mutation runner.
+   * @param args - The original arguments of the selected overload.
+   * @returns The committed mutation result.
    */
-  delete(
-    entity: string,
-    filter: MutationFilter,
-    options?: DeleteOptions,
-  ): Promise<DeleteResult> {
-    return this.tx(transaction => transaction.delete(entity, filter, options))
-  }
-
-  /**
-   * Patch every actor-authorized match.
-   * @param entity - Entity or abstract ancestor name.
-   * @param filter - Existing filter form.
-   * @param changes - Field values to patch.
-   * @returns The edited count.
-   */
-  edit<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    changes: MutationValues,
-  ): Promise<EditResult<MutationTargetRecord<Target>>>
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
-  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>
-  edit(
-    entity: string,
-    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
-    ...rest: [MutationValues] | []
-  ): Promise<EditResult | BatchEditResult> {
-    if (rest.length === 0) {
-      return this.tx(transaction => transaction.edit(
-        entity,
-        filterOrEdits as Iterable<MutationEdit>,
-      ))
-    }
-    return this.tx(transaction => transaction.edit(
-      entity,
-      filterOrEdits as MutationFilter,
-      rest[0],
-    ))
-  }
+  create: MutationDatabase['create'] = (...args: unknown[]) => this.tx(sql => Reflect.apply(sql.create, sql, args))
+  delete: MutationDatabase['delete'] = (...args) => this.tx(sql => sql.delete(...args))
+  edit: MutationDatabase['edit'] = (...args: unknown[]) => this.tx(sql => Reflect.apply(sql.edit, sql, args))
+  upsert: MutationDatabase['upsert'] = (...args: unknown[]) => this.tx(sql => Reflect.apply(sql.upsert, sql, args))
 
   /**
    * Project effective scalar and singular reference paths from one entity.
@@ -507,6 +439,9 @@ export class PostgresDatabase implements OwnerDatabase {
    */
   tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
     this.#assertUsable()
+    const execution = this.execution
+    if (execution) return execution.serverDatabase.tx(callback)
+    if (!this.#sql) return Promise.reject(new Error('Managed database is not connected'))
     const execute = async (
       transaction: DatabaseTransaction,
       native: TransactionSQL,
@@ -525,7 +460,7 @@ export class PostgresDatabase implements OwnerDatabase {
         return execute(child, native)
       })
     } else {
-      operation = (this.#sql as SQL).begin(async transaction => {
+      operation = this.#sql.begin(async transaction => {
         const lifecycle = new MutationLifecycle(this.#guard)
         try {
           await this.#bindActor(transaction)
@@ -544,17 +479,6 @@ export class PostgresDatabase implements OwnerDatabase {
       if (error instanceof RollbackSignal) return error.value as T
       throw error
     })
-  }
-
-  /**
-   * Edit exactly one authorized match or create one.
-   * @param entity - Exact concrete entity name.
-   * @param filter - Existing filter form.
-   * @param values - Values used by either branch.
-   * @returns Which branch ran.
-   */
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    return this.tx(transaction => transaction.upsert(entity, filter, values))
   }
 
   /** Fail unless this capability is open and its borrowed scope is live. */
@@ -583,122 +507,11 @@ export class PostgresDatabase implements OwnerDatabase {
   }
 }
 
-/** One result value protected from Bun's native array normalization. */
-interface SavepointResult<T> {
-  readonly result: T,
-}
-
-/** Native savepoint overload that accepts the callback before its optional name. */
-type NamedSavepoint = <T>(work: () => Promise<SavepointResult<T>>, name: string) => Promise<SavepointResult<T>>
-
-/** Package-internal lifecycle that follows the serialized native savepoint. */
-interface SavepointLifecycle {
-  /** Run after the scope acquires the transaction and before native work. */
-  enter?: () => void,
-  /** Run after native savepoint settlement and before the next sibling begins. */
-  exit?: () => void,
-}
-
-/** One active savepoint nesting level on a borrowed native transaction. */
-interface SavepointScope {
-  /** Nesting level; sibling savepoints share a depth and run in order. */
-  readonly depth: number,
-  /** Native transaction that owns the savepoints. */
-  readonly transaction: TransactionSQL,
-}
-
-const savepointScope = new AsyncLocalStorage<SavepointScope>()
-const savepointQueues = new WeakMap<object, Promise<void>[]>()
-
-/**
- * Reject a top-level E2E operation invoked from inside a held native savepoint.
- * @param transaction - Native transaction whose savepoint scope is active.
- * @throws {Error} When the caller already holds a savepoint on this transaction.
+/*
+ * Borrowing a decorated transaction must reuse its native queue and subject tracker
+ * while retaining the originating scope's guard.
  */
-function assertOutsideSavepoint(transaction: TransactionSQL): void {
-  const active = savepointScope.getStore()
-  if (active?.transaction === transaction) {
-    throw new Error(
-      'Basis: server and browser operations must start outside an active database savepoint',
-    )
-  }
-}
-
-/**
- * Run work after earlier savepoints at the same transaction depth settle.
- *
- * PostgreSQL releases later savepoints when an earlier sibling is released, so
- * overlapping siblings on one connection are invalid. Separate native
- * transactions never share a queue, and a nested savepoint uses the next depth
- * rather than waiting on its own parent.
- * @param transaction - Native transaction that owns the savepoint.
- * @param work - Complete savepoint scope to run.
- * @returns The work result.
- */
-function serializeSavepoint<T>(
-  transaction: TransactionSQL,
-  work: () => Promise<T>,
-): Promise<T> {
-  const active = savepointScope.getStore()
-  const depth = active?.transaction === transaction ? active.depth + 1 : 0
-  const queues = savepointQueues.get(transaction) ?? []
-  savepointQueues.set(transaction, queues)
-  const previous = queues[depth] ?? Promise.resolve()
-  const operation = previous.then(() => savepointScope.run(
-    { depth, transaction },
-    work,
-  ))
-  queues[depth] = operation.then(() => undefined, () => undefined)
-  return operation
-}
-
-/**
- * Run work inside one native savepoint while preserving the caller result.
- * @param tx - Native transaction client that owns the savepoint.
- * @param work - Work to run inside the savepoint.
- * @param name - Optional caller-provided savepoint name.
- * @param lifecycle - Optional callbacks that bracket the serialized native scope.
- * @returns The work result after release or rollback.
- */
-export async function runSavepoint<T>(
-  tx: TransactionSQL,
-  work: () => T | Promise<T>,
-  name?: string,
-  lifecycle: SavepointLifecycle = {},
-): Promise<T> {
-  return serializeSavepoint(tx, async () => {
-    const restore = snapshotWrittenSubjects(tx)
-    let entered = false
-    try {
-      lifecycle.enter?.()
-      entered = true
-      const callback = async (): Promise<SavepointResult<T>> => ({ result: await work() })
-      const outcome = name === undefined
-        ? await tx.savepoint(callback) as SavepointResult<T>
-        : await (tx.savepoint as unknown as NamedSavepoint)(callback, name)
-      return outcome.result
-    } catch (error) {
-      restore()
-      throw error
-    } finally {
-      if (entered) lifecycle.exit?.()
-    }
-  })
-}
-
-const nativeTransactions = new WeakMap<object, TransactionSQL>()
-
-/**
- * Read the native transaction behind one canonical mutation-decorated client.
- *
- * This is package-internal transaction identity. Consumers keep the public
- * one-argument `Database.tx` contract and never receive the raw client.
- * @param transaction - Canonical transaction capability.
- * @returns The native transaction, or undefined for an unregistered client.
- */
-function nativeTransactionFor(transaction: DatabaseTransaction): TransactionSQL | undefined {
-  return nativeTransactions.get(transaction)
-}
+const nativeTransactions = new WeakMap<object, { lifecycle: MutationLifecycle, native: TransactionSQL }>()
 
 /**
  * Attach the Graph mutation vocabulary to one native Bun transaction client.
@@ -712,36 +525,13 @@ export function transactionWithMutations(
   tx: TransactionSQL,
   lifecycle: MutationLifecycle = new MutationLifecycle(),
 ): DatabaseTransaction {
-  const missing = (): Promise<never> => (
-    Promise.reject(new Error('No entity definitions are configured for this database'))
-  )
-  const mutations = entities ? mutationRunner(entities, tx, lifecycle) : undefined
-  const create = ((target: string, values: MutationValues | Iterable<MutationValues>) => {
+  const missing = (): Promise<never> => {
     lifecycle.assertActive()
-    if (!mutations) return missing()
-    return mutations.create(target, values as MutationValues)
-  }) as DatabaseTransaction['create']
-  const remove = ((target: string, filter: MutationFilter, deleteOptions?: DeleteOptions) => {
-    lifecycle.assertActive()
-    if (!mutations) return missing()
-    return mutations.delete(target, filter, deleteOptions)
-  }) as DatabaseTransaction['delete']
-  const edit = ((
-    target: string,
-    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
-    ...rest: [MutationValues] | []
-  ) => {
-    lifecycle.assertActive()
-    if (!mutations) return missing()
-    return rest.length === 0
-      ? mutations.edit(target, filterOrEdits as Iterable<MutationEdit>)
-      : mutations.edit(target, filterOrEdits as MutationFilter, rest[0])
-  }) as DatabaseTransaction['edit']
-  const upsert = ((target: string, filter: MutationFilter, values: MutationValues) => {
-    lifecycle.assertActive()
-    if (!mutations) return missing()
-    return mutations.upsert(target, filter, values)
-  }) as DatabaseTransaction['upsert']
+    return Promise.reject(new Error('No entity definitions are configured for this database'))
+  }
+  const mutations: MutationDatabase = entities
+    ? mutationRunner(entities, tx, lifecycle)
+    : { create: missing, delete: missing, edit: missing, upsert: missing }
   const query = <T = Record<string, unknown>>(
     entity: string,
     options: QueryOptions,
@@ -768,6 +558,7 @@ export function transactionWithMutations(
       if (!work) throw new Error('Savepoint requires a callback')
       const name = typeof nameOrWork === 'string' ? nameOrWork : undefined
       return runSavepoint(tx, async () => {
+        lifecycle.assertActive()
         const childLifecycle = new MutationLifecycle(() => lifecycle.assertActive())
         const child = transactionWithMutations(entities, tx, childLifecycle)
         try {
@@ -790,10 +581,7 @@ export function transactionWithMutations(
     },
     get: (target, property) => {
       lifecycle.assertActive()
-      if (property === 'create') return create
-      if (property === 'delete') return remove
-      if (property === 'edit') return edit
-      if (property === 'upsert') return upsert
+      if (Object.hasOwn(mutations, property)) return Reflect.get(mutations, property)
       if (property === 'query') return query
       if (property === 'rollback' || property === 'savepoint' || property === 'test') {
         return control[property]
@@ -807,7 +595,7 @@ export function transactionWithMutations(
     },
   }) as DatabaseTransaction
   self = proxy
-  nativeTransactions.set(proxy, tx)
+  nativeTransactions.set(proxy, { lifecycle, native: tx })
   return proxy
 }
 
@@ -920,7 +708,7 @@ export async function withExecutionTransaction<T>(
 ): Promise<T> {
   const token = randomUUID()
   return await ownerDatabase.tx(async transaction => {
-    const native = nativeTransactionFor(transaction)
+    const native = nativeTransactions.get(transaction)?.native
     if (!native) throw new Error('Basis: E2E execution requires a native transaction')
     return await transaction.test(async () => {
       await native.unsafe(
@@ -1074,6 +862,16 @@ export async function withExecutionTransaction<T>(
   })
 }
 
+/**
+ * Describe the missing server configuration.
+ * @returns A fresh error for the attempted operation.
+ */
+function missingDatabase(): Error {
+  return new Error('No database is configured for this server')
+}
+
+const rejectMissingDatabase = (): Promise<never> => Promise.reject(missingDatabase())
+
 /** The database capability used when a server has no database configured. */
 export class NullDatabase implements Database {
   #closed = false
@@ -1091,16 +889,18 @@ export class NullDatabase implements Database {
    * @throws {Error} Always, naming the missing configuration.
    */
   get sql(): SQL {
-    throw new Error('No database is configured for this server')
+    throw missingDatabase()
   }
 
-  /**
-   * Rejects because no database is configured.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  connect(): Promise<void> {
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
+  /** Reject unsupported operations without invoking their callbacks. */
+  asOwner: Database['asOwner'] = rejectMissingDatabase
+  connect: Database['connect'] = rejectMissingDatabase
+  create: Database['create'] = rejectMissingDatabase
+  delete: Database['delete'] = rejectMissingDatabase
+  edit: Database['edit'] = rejectMissingDatabase
+  query: Database['query'] = rejectMissingDatabase
+  tx: Database['tx'] = rejectMissingDatabase
+  upsert: Database['upsert'] = rejectMissingDatabase
 
   /**
    * Marks the capability closed.
@@ -1109,114 +909,6 @@ export class NullDatabase implements Database {
   close(): Promise<void> {
     this.#closed = true
     return Promise.resolve()
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param work - Owner connection work.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
-    void work
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param target - Entity or relationship name; unused without a database.
-   * @param values - Mutation values; unused without a database.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues | Iterable<MutationValues>,
-  ): Promise<RecordShape | CreateResult> {
-    void target
-    void values
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param entity - Entity name; unused without a database.
-   * @param filter - Mutation filter; unused without a database.
-   * @param options - Identity deletion mode; unused without a database.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  delete(
-    entity: string,
-    filter: MutationFilter,
-    options?: DeleteOptions,
-  ): Promise<DeleteResult> {
-    void entity
-    void filter
-    void options
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param entity - Entity name; unused without a database.
-   * @param filter - Mutation filter; unused without a database.
-   * @param changes - Mutation changes; unused without a database.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  edit<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    changes: MutationValues,
-  ): Promise<EditResult<MutationTargetRecord<Target>>>
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
-  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>
-  edit(
-    entity: string,
-    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
-    ...rest: [MutationValues] | []
-  ): Promise<EditResult | BatchEditResult> {
-    void entity
-    void filterOrEdits
-    void rest
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param entity - Entity name; unused without a database.
-   * @param options - Query options; unused without a database.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    void entity
-    void options
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param callback - Transaction-scoped work; unused without a database.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    void callback
-    return Promise.reject(new Error('No database is configured for this server'))
-  }
-
-  /**
-   * Rejects because no database is configured.
-   * @param entity - Entity name; unused without a database.
-   * @param filter - Mutation filter; unused without a database.
-   * @param values - Mutation values; unused without a database.
-   * @returns A rejected promise naming the missing configuration.
-   */
-  upsert(
-    entity: string,
-    filter: MutationFilter,
-    values: MutationValues,
-  ): Promise<UpsertResult> {
-    void entity
-    void filter
-    void values
-    return Promise.reject(new Error('No database is configured for this server'))
   }
 }
 
@@ -1227,13 +919,9 @@ export class NullDatabase implements Database {
  * independently of the web server process: this capability only owns the Bun
  * pool, never the database service lifecycle.
  */
-class ManagedDatabase implements Database {
-  #closed = false
-  #closing: Promise<void> | null = null
+class ManagedDatabase extends PostgresDatabase implements Database {
   #connecting: Promise<void> | null = null
   #authorization: boolean
-  #database: PostgresDatabase | null = null
-  readonly #entities: EntityDefinitions | undefined
   #ownerUrl: string | null = null
   readonly #schema: string | undefined
   #service: ManagedPostgresService
@@ -1253,143 +941,24 @@ class ManagedDatabase implements Database {
     service?: ManagedPostgresService,
     schema?: string,
   ) {
+    super(undefined, entities)
     this.#authorization = authorization
-    this.#entities = entities
     this.#schema = schema
     this.#service = service ?? new ManagedPostgresService({ image })
   }
 
   /**
-   * Whether the pool has been closed.
-   * @returns `true` once {@link close} has started.
+   * Resolve associated server work only for this managed database.
+   * @returns The owned execution or undefined outside E2E.
    */
-  get closed(): boolean {
-    return this.#closed
-  }
-
-  /**
-   * The capability ordinary operations resolve to at this instant.
-   * @returns The active execution database, the managed pool, or null.
-   */
-  #capability(): OwnerDatabase | null {
+  protected override get execution(): ExecutionAssociation | undefined {
     const execution = currentExecution()
-    if (execution) {
-      if (execution.owner !== this) {
-        throw new ExecutionAssociationError(
-          'Basis: transactional E2E execution association belongs to another database',
-        )
-      }
-      return execution.serverDatabase
+    if (execution && execution.owner !== this) {
+      throw new ExecutionAssociationError(
+        'Basis: transactional E2E execution association belongs to another database',
+      )
     }
-    return this.#database
-  }
-
-  /**
-   * The pooled Bun SQL tagged-template API.
-   * @returns The connected pool's Bun SQL instance or the active borrowed transaction.
-   * @throws {Error} Before the managed database is connected or after close.
-   */
-  get sql(): SQL {
-    const database = this.#capability()
-    if (!database) throw new Error('Managed database is not connected')
-    return database.sql
-  }
-
-  /**
-   * Create one entity, named relationship, or a finite batch atomically.
-   * @param target - Exact concrete entity or relationship name.
-   * @param values - One value object or finite iterable.
-   * @returns The hydrated record for one object, or the created count for a batch.
-   */
-  create<RecordShape extends MutationRecord = MutationRecord>(
-    target: string,
-    values: MutationValues | Iterable<MutationValues>,
-  ): Promise<RecordShape | CreateResult> {
-    const database = this.#capability()
-    if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    return database.create(target, values as MutationValues) as Promise<RecordShape | CreateResult>
-  }
-
-  /**
-   * Delete every actor-authorized match.
-   * @param entity - Entity or abstract ancestor name.
-   * @param filter - Existing filter form.
-   * @param options - Identity deletion mode.
-   * @returns The deleted count.
-   */
-  delete(
-    entity: string,
-    filter: MutationFilter,
-    options?: DeleteOptions,
-  ): Promise<DeleteResult> {
-    const database = this.#capability()
-    if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    return database.delete(entity, filter, options)
-  }
-
-  /**
-   * Patch every actor-authorized match.
-   * @param entity - Entity or abstract ancestor name.
-   * @param filter - Existing filter form.
-   * @param changes - Field values to patch.
-   * @returns The edited count.
-   */
-  edit<Target extends string>(
-    target: Target,
-    filter: MutationFilter,
-    changes: MutationValues,
-  ): Promise<EditResult<MutationTargetRecord<Target>>>
-  edit(entity: string, filter: MutationFilter, changes: MutationValues): Promise<EditResult>
-  edit(target: string, edits: Iterable<MutationEdit>): Promise<BatchEditResult>
-  edit(
-    entity: string,
-    filterOrEdits: MutationFilter | Iterable<MutationEdit>,
-    ...rest: [MutationValues] | []
-  ): Promise<EditResult | BatchEditResult> {
-    const database = this.#capability()
-    if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    if (rest.length === 0) {
-      return database.edit(entity, filterOrEdits as Iterable<MutationEdit>)
-    }
-    return database.edit(entity, filterOrEdits as MutationFilter, rest[0])
-  }
-
-  /**
-   * Project effective scalar and singular reference paths from one entity.
-   * @param entity - Exact canonical entity name.
-   * @param options - Scalar fields and singular reference paths to project.
-   * @returns The selected rows.
-   * @throws {Error} When the managed pool is not connected or the query is invalid.
-   */
-  query<T = Record<string, unknown>>(entity: string, options: QueryOptions): Promise<T[]> {
-    const database = this.#capability()
-    if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    return database.query<T>(entity, options)
-  }
-
-  /**
-   * Runs a callback inside a pooled Bun transaction.
-   * @param callback - Transaction-scoped work with native SQL and mutation verbs.
-   * @returns The callback result after commit.
-   * @throws {Error} When the managed pool is not connected or the callback fails.
-   */
-  tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
-    const database = this.#capability()
-    if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    return database.tx(callback)
-  }
-
-  /**
-   * Edit exactly one authorized match or create one.
-   * @param entity - Exact concrete entity name.
-   * @param filter - Existing filter form.
-   * @param values - Values used by either branch.
-   * @returns Which branch ran.
-   */
-  upsert(entity: string, filter: MutationFilter, values: MutationValues): Promise<UpsertResult> {
-    const database = this.#capability()
-    if (!database) return Promise.reject(new Error('Managed database is not connected'))
-    return database.upsert(entity, filter, values)
+    return execution
   }
 
   /**
@@ -1397,8 +966,8 @@ class ManagedDatabase implements Database {
    * @returns A promise that resolves once PostgreSQL is ready.
    * @throws {Error} When Docker is missing, the service fails, or the pool closes.
    */
-  connect(): Promise<void> {
-    if (this.#closed) return Promise.reject(new Error('Database is closed'))
+  override connect(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('Database is closed'))
     if (!this.#connecting) {
       const connecting = this.#start()
       this.#connecting = connecting
@@ -1410,15 +979,13 @@ class ManagedDatabase implements Database {
   }
 
   /**
-   * Closes only this process's pool. The managed service and its data persist.
-   * @returns A promise that resolves when teardown finishes.
+   * Reject work after managed shutdown through the same promise as an unconnected pool.
+   * @param callback - Transaction-scoped work.
+   * @returns The transaction result or a rejected promise when disconnected.
    */
-  close(): Promise<void> {
-    if (!this.#closing) {
-      this.#closed = true
-      this.#closing = this.#stop()
-    }
-    return this.#closing
+  override tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('Managed database is not connected'))
+    return super.tx(callback)
   }
 
   /**
@@ -1427,22 +994,13 @@ class ManagedDatabase implements Database {
    * @returns The callback result.
    */
   async asOwner<T>(work: (owner: OwnerDatabase) => Promise<T>): Promise<T> {
-    const execution = currentExecution()
-    if (execution) {
-      if (execution.owner !== this) {
-        throw new ExecutionAssociationError(
-          'Basis: transactional E2E execution association belongs to another database',
-        )
-      }
-      return await execution.asOwner(work)
-    }
-    if (!this.#database || this.#ownerUrl === null) {
-      throw new Error('Managed database is not connected')
-    }
-    const owner = new PostgresDatabase(this.#ownerUrl, this.#entities)
+    const execution = this.execution
+    if (execution) return execution.asOwner(work)
+    if (this.closed || this.#ownerUrl === null) throw new Error('Managed database is not connected')
+    const owner = new PostgresDatabase(this.#ownerUrl, this.entities)
     try {
       await owner.connect()
-      return await work(owner)
+      return await work(databaseOperations(owner))
     } finally {
       await owner.close()
     }
@@ -1451,24 +1009,23 @@ class ManagedDatabase implements Database {
   /** Reconciles the service, discovers its port, and connects the pool. */
   async #start(): Promise<void> {
     const { appUrl, ownerUrl } = await this.#service.ensure(this.#authorization, this.#schema)
+    await this.#connectWhenReady(this.#authorization ? appUrl as string : ownerUrl)
     this.#ownerUrl = ownerUrl
     ADMIN_CONNECTIONS.set(this, async () => {
-      const execution = currentExecution()
-      if (execution) {
-        if (execution.owner !== this) {
-          throw new ExecutionAssociationError(
-            'Basis: transactional E2E execution association belongs to another database',
-          )
-        }
+      if (this.execution) {
         throw new ExecutionAssociationError(
           'Basis: trusted admin work during transactional E2E must use database.asOwner',
         )
       }
       const pool = new PostgresDatabase(ownerUrl)
-      await pool.connect()
-      return { close: () => pool.close(), sql: pool.sql }
+      try {
+        await pool.connect()
+        return { close: () => pool.close(), sql: pool.sql }
+      } catch (error) {
+        await pool.close()
+        throw error
+      }
     })
-    await this.#connectWhenReady(this.#authorization ? appUrl as string : ownerUrl)
   }
 
   /**
@@ -1480,22 +1037,13 @@ class ManagedDatabase implements Database {
     let lastError: Error | null = null
 
     while (Date.now() < deadline) {
-      if (this.#closed) throw new Error('Database is closed')
-
-      const database = new PostgresDatabase(url, this.#entities)
+      if (this.closed) throw new Error('Database is closed')
       try {
-        await database.connect()
-        if (this.#closed) {
-          await database.close()
-          throw new Error('Database is closed')
-        }
-        this.#database = database
+        await this.connectPool(url)
         return
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error))
-        await database.close().catch(() => undefined)
       }
-
       await Bun.sleep(READY_POLL_MS)
     }
 
@@ -1507,10 +1055,9 @@ class ManagedDatabase implements Database {
   }
 
   /** Waits for in-flight startup, then closes only this process's pool. */
-  async #stop(): Promise<void> {
+  protected override async disconnect(): Promise<void> {
     await this.#connecting?.catch(() => undefined)
-    await this.#database?.close()
-    this.#database = null
+    await super.disconnect()
   }
 }
 

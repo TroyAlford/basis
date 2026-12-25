@@ -230,12 +230,18 @@ e2e.serial('recovers from failed owner SQL and restores restricted access', asyn
   server,
 }) => {
   const environment = preparedE2E()
-  await environment.database.asOwner(async owner => {
+  const expired = await environment.database.asOwner(async owner => {
+    for (const capability of [database, owner]) {
+      for (const key of ['asOwner', 'close', 'closed', 'connect']) expect(key in capability).toBe(false)
+    }
     await owner.create('Label', {
       code: recoveryCode,
       name: 'Recovery label',
     })
+    return owner
   })
+  expect(() => expired.sql).toThrow('no longer active')
+  expect(() => expired.query('Label', { fields: ['id'] })).toThrow('no longer active')
 
   await expect(environment.database.asOwner(async owner => {
     await owner.sql.unsafe('select * from "MissingOwnerTable"')
@@ -507,6 +513,21 @@ test('commits and rolls back through independent owner transactions', async () =
         FROM ${sql(schema)}.${sql(probe)}
       `
     ))).toEqual([{ value: 'committed' }])
+
+    expect(await environment.ownerDatabase.tx(sql => sql.test(async nested => {
+      await nested`
+        INSERT INTO ${nested(schema)}.${nested(probe)}
+        VALUES (${'tested'})
+      `
+      return ['tested']
+    }))).toEqual(['tested'])
+    expect(await environment.ownerDatabase.tx(async sql => {
+      await sql`
+        INSERT INTO ${sql(schema)}.${sql(probe)}
+        VALUES (${'aborted'})
+      `
+      sql.rollback()
+    })).toBeUndefined()
 
     await expect(environment.ownerDatabase.tx(async sql => {
       await sql`

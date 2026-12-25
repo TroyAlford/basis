@@ -250,13 +250,13 @@ e2e('validates closed work items and document revision invariants at final state
 
   const sentinel = new Error('rollback nested delete')
   await expect(database.tx(async sql => {
-    await sql.edit('Ticket', { id: tickets.backlog }, { status: 'Closed' })
-    await sql.savepoint(async nested => {
+    const edit = sql.edit('Ticket', { id: tickets.backlog }, { status: 'Closed' })
+    const rolledBack = sql.savepoint('nested_delete', async nested => {
       expect(await nested.delete('Ticket', { id: tickets.backlog })).toEqual({ deleted: 1 })
       throw sentinel
-    }).catch(error => {
-      if (error !== sentinel) throw error
     })
+    expect(await edit).toMatchObject({ edited: 1 })
+    await expect(rolledBack).rejects.toBe(sentinel)
   })).rejects.toThrow(/closedWorkItemInactive/u)
   expect(await database.query('Ticket', {
     fields: ['active', 'status', 'title'],

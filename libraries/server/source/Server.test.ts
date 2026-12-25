@@ -9,7 +9,7 @@ import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
 import { Builder } from './Builder'
 import type { Database } from './Database'
-import { NullDatabase } from './Database'
+import { createDatabase, NullDatabase } from './Database'
 import type { ExecutionAssociation } from './ExecutionAssociation'
 import { EXECUTION_HEADER, registerExecution, removeExecution } from './ExecutionAssociation'
 import { Graph } from './Graph'
@@ -570,14 +570,35 @@ describe('Server graph configuration', () => {
     } as never)).toThrow('unsupported database option')
   })
 
+  test('rejects managed operations through their promises after shutdown', async () => {
+    const db = createDatabase()
+    await db.close()
+    const operation = db.query('Label', { fields: ['id'] })
+    await expect(operation).rejects.toThrow('Managed database is not connected')
+    expect(() => db.sql).toThrow('Database is closed')
+  })
+
   test('uses a null capability when no database is configured', async () => {
     const server = new Server()
       .start({ hostname: '127.0.0.1', logger: new Logger({ silent: true }), port: 0 })
 
     try {
-      await expect(server.db.connect()).rejects.toThrow('No database is configured for this server')
-      await expect(server.db.tx(async sql => { void sql })).rejects.toThrow('No database is configured for this server')
-      expect(() => server.db.sql).toThrow('No database is configured for this server')
+      const missing = 'No database is configured for this server'
+      const db = server.db
+      const fail = (): never => { throw new Error('Unexpected callback') }
+      for (const operation of [
+        db.connect(),
+        db.asOwner(fail),
+        db.tx(fail),
+        db.query('Label', { fields: ['id'] }),
+        db.create('Label', {}),
+        db.create('Label', []),
+        db.edit('Label', {}, {}),
+        db.edit('Label', []),
+        db.delete('Label', {}),
+        db.upsert('Label', {}, {}),
+      ]) await expect(operation).rejects.toThrow(missing)
+      expect(() => db.sql).toThrow(missing)
     } finally {
       await server.shutdown()
     }

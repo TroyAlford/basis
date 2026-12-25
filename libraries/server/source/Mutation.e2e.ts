@@ -382,6 +382,33 @@ e2e('creates batches atomically and preserves transaction usability after failur
   })
 }, { actor: null })
 
+e2e('serializes sibling mutations and expires handles at each savepoint boundary', async ({ database }) => {
+  const result = await database.tx(async sql => {
+    const first = sql.savepoint('first', async nested => {
+      const create = nested.create
+      const values = await nested.savepoint(child => child.create('Label', [
+        { code: 'nested-success', id: savepointSuccess, name: 'Nested success' },
+      ]))
+      return { create, values }
+    })
+    const second = sql.create('Label', { code: 'backend', id: savepointFailure, name: 'Duplicate backend' })
+    const third = sql.create('Label', { code: 'sibling-success', id: savepointLabel, name: 'Sibling success' })
+    const [a, b, c] = await Promise.allSettled([first, second, third])
+    if (a.status !== 'fulfilled') throw a.reason
+    expect(a.value.values).toEqual({ created: 1 })
+    expect(b).toMatchObject({ reason: { code: 'constraint' }, status: 'rejected' })
+    expect(c).toMatchObject({ status: 'fulfilled', value: { id: savepointLabel } })
+    expect(() => a.value.create('Label', { code: 'expired', name: 'Expired' })).toThrow('no longer active')
+    return [savepointSuccess, savepointLabel]
+  })
+  expect(result).toEqual([savepointSuccess, savepointLabel])
+  expect(await database.query('Label', {
+    fields: ['id'],
+    orderBy: 'code',
+    where: { field: 'id', operator: Operator.Comparison.In, value: result },
+  })).toEqual([{ id: savepointSuccess }, { id: savepointLabel }])
+}, { actor: null })
+
 e2e('upserts create and update paths and reject ambiguous or mismatched selectors', async ({ database }) => {
   expect(await database.upsert('Label', { code: 'mutation-upsert' }, {
     code: 'mutation-upsert',
@@ -688,23 +715,43 @@ e2e('mutates a relationship-backed collection through its navigator', async ({ d
       items: atlasRoadmapEdges,
     })
 
-    const added = await project.attachmentEntries.add(newEdge)
+    const entries = project.attachmentEntries
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const rollback = new Error('discard temporary edge')
+    const held = sql.savepoint(async nested => {
+      await nested.create('ProjectAttachment', { ...newEdge, project: projects.atlasRoadmap })
+      entered.resolve(undefined)
+      await release.promise
+      throw rollback
+    })
+    await Promise.race([entered.promise, held])
+    const empty = Promise.all([entries.add(), entries.remove()])
+    release.resolve(undefined)
+    await expect(held).rejects.toBe(rollback)
+    expect(await empty).toEqual([
+      { $matched: 0, $total: 5, items: [] },
+      { $matched: 0, $total: 5, items: [] },
+    ])
+
+    const added = await entries.add(newEdge)
     expect(added).toMatchObject({
       $matched: 1,
       $total: 6,
       items: [newEdge],
     })
-    const edited = await project.attachmentEntries.edit(
-      { attachment: attachments.unattachedImage },
-      { quantity: 9 },
-    )
+    const [edited, sibling] = await Promise.all([
+      entries.edit({ attachment: attachments.unattachedImage }, { quantity: 9 }),
+      entries.add(secondEdge),
+    ])
     expect(edited).toMatchObject({
       $matched: 1,
       $total: 6,
       items: [{ ...newEdge, quantity: 9 }],
     })
-    expect(await project.attachmentEntries.remove(added.items[0]))
-      .toMatchObject({ $matched: 1, $total: 5 })
+    expect(sibling).toMatchObject({ $matched: 1, $total: 7, items: [secondEdge] })
+    expect(await entries.remove(added.items[0], sibling.items[0]))
+      .toMatchObject({ $matched: 2, $total: 5 })
 
     const batch = await project.attachmentEntries.add(newEdge, secondEdge)
     expect(batch).toMatchObject({
