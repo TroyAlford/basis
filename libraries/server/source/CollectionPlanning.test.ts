@@ -294,11 +294,23 @@ describe('flattened collection compilation', () => {
     })
     expect(sql).not.toContain('flat_scope_')
     expect(sql).toContain('LEFT JOIN LATERAL')
-    const filtered = compileEntityQuery(graph.definitions, 'Deck', {
-      fields: ['id', "printings[title = 'One']{$orderBy:title}", 'printings.title'],
+  })
+
+  test('counts filtered identities without projecting nested items for a zero-size page', () => {
+    const { sql, values } = compileEntityQuery(graph.definitions, 'Deck', {
+      fields: ["printings[title = 'One']{$orderBy:title,$limit:0}", 'printings.card.faces.name'],
     })
-    expect(filtered.values.filter(value => value === 'One')).toHaveLength(1)
-    expect(filtered.sql).toContain('"__eligible" AS MATERIALIZED')
+    expect(sql).toContain('LEFT JOIN LATERAL')
+    expect(sql).not.toContain('"__eligible"')
+    expect(sql).toContain('"Face"')
+    expect(values.filter(value => value === 'One')).toHaveLength(2)
+    const counts = countSubqueries(sql)
+    expect(counts).toHaveLength(2)
+    for (const scope of counts) {
+      expect(scope).not.toContain('"Card"')
+      expect(scope).not.toContain('"Face"')
+      expect(scope).not.toContain('json_agg')
+    }
   })
 
   test('shares one relationship source across sibling collections', () => {

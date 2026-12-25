@@ -3185,10 +3185,11 @@ class QueryProjection {
     const orderings = collectionOrderings(plan, effective.orderBy, adapter)
     const matched = adapter.compile(filter)
     const total = this.#collectionCountMember(plan, key)
-    const eligible = filter === undefined ? matched : sqlText('SELECT * FROM "__eligible"')
     const totalCount = collectionIdentityCount(total)
-    const matchedCount = filter === undefined ? totalCount : collectionIdentityCount(eligible)
-    const page = collectionIdentityPage(eligible, orderings, limit, offset)
+    const matchedCount = filter === undefined
+      ? totalCount
+      : collectionIdentityCount(this.#collectionCountMember(plan, key, filter))
+    const page = collectionIdentityPage(matched, orderings, limit, offset)
     const items = sqlConcat(['SELECT ', collectionItems(orderings), ' FROM (', page, ') AS "__item"'])
     const alias = columnAlias(node.path, spec.collection.name)
     const matchedAlias = `${alias}__matched`
@@ -3196,7 +3197,6 @@ class QueryProjection {
     const lateralAlias = this.#nextAlias('pc')
     const lateral = sqlConcat([
       'LEFT JOIN LATERAL (',
-      filter === undefined ? undefined : sqlConcat(['WITH "__eligible" AS MATERIALIZED (', matched, ') ']),
       'SELECT (', items, ') AS "__items", (', matchedCount,
       ') AS "__matched"',
       filter === undefined ? undefined : sqlConcat([', (', totalCount, ') AS "__total"']),
