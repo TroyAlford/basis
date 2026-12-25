@@ -1,9 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
 import { compileEntityQuery } from './Database'
-import { EntityDefinitions } from './EntityDefinitions'
-import { Operator } from './Operator'
+import { collectionIdentity, collectionTarget, EntityDefinitions } from './EntityDefinitions'
 
 const definitions = EntityDefinitions.load(JSON.stringify({
   entities: [
@@ -88,7 +86,7 @@ if (!deck) throw new Error('missing Deck entity')
 function relation(name: string) {
   const collection = deck?.collections.find(candidate => candidate.name === name)
   if (!collection) throw new Error(`missing collection "${name}"`)
-  return resolveCollectionRelation(collection, value => definitions.entity(value))
+  return collection
 }
 
 describe('CollectionRelation', () => {
@@ -106,95 +104,20 @@ describe('CollectionRelation', () => {
     expect(names).toHaveLength(7)
   })
 
-  test('resolves a relationship-record collection to composite identity', () => {
+  test('uses the complete endpoint tuple for records and entity ids for projected targets', () => {
     const entries = relation('entries')
-    expect(entries.resultType).toBe('record')
-    expect(entries.identity).toEqual({
-      columns: ['deck.id', 'card.id', 'printing.id'],
-      kind: 'record',
-    })
-    expect(entries.owner).toEqual({
-      column: 'deck.id',
-      endpoint: expect.objectContaining({ field: 'deck', target: 'Deck' }),
-    })
-    expect(entries.source).toEqual({
-      kind: 'relationship',
-      relationship: expect.objectContaining({ name: 'DeckCardPrinting' }),
-    })
-    expect(entries.target).toEqual({
-      definition: expect.objectContaining({ name: 'DeckCardPrinting' }),
-      kind: 'record',
-      relationship: expect.objectContaining({ name: 'DeckCardPrinting' }),
-    })
-    expect(entries.predicates.filters).toEqual([])
-  })
-
-  test('resolves a projected entity collection with its authored predicates', () => {
-    const cards = relation('cards')
-    expect(cards.resultType).toBe('entity')
-    expect(cards.identity).toEqual({ kind: 'entity' })
-    expect(cards.owner).toEqual({
-      column: 'deck.id',
-      endpoint: expect.objectContaining({ field: 'deck', target: 'Deck' }),
-    })
-    expect(cards.source).toEqual({
-      kind: 'relationship',
-      relationship: expect.objectContaining({ name: 'DeckCardPrinting' }),
-      remote: expect.objectContaining({ field: 'card', target: 'Card' }),
-    })
-    expect(cards.target).toEqual({
-      definition: expect.objectContaining({ name: 'Card' }),
-      kind: 'entity',
-    })
-    expect(cards.predicates.filters).toEqual([
-      { field: 'quantity', operator: Operator.Comparison.GreaterThan, value: 3 },
-    ])
-  })
-
-  test('resolves an inherited via projection through the canonical path parser', () => {
-    const printings = relation('printings')
-    expect(printings.resultType).toBe('entity')
-    expect(printings.owner).toEqual({
-      column: 'deck.id',
-      endpoint: expect.objectContaining({ field: 'deck', target: 'Deck' }),
-    })
-    expect(printings.source).toEqual({
-      kind: 'relationship',
-      relationship: expect.objectContaining({ name: 'DeckCardPrinting' }),
-      remote: expect.objectContaining({ field: 'printing', target: 'Printing' }),
-    })
-    expect(printings.target).toEqual({
-      definition: expect.objectContaining({ name: 'Printing' }),
-      kind: 'entity',
-    })
-    expect(printings.predicates.filters).toEqual([])
-  })
-
-  test('normalizes inverse and relationship-derived source adapters', () => {
-    const inverse = relation('cardsByDeck')
-    expect(inverse.source).toEqual({
-      kind: 'inverse',
-      reference: expect.objectContaining({ name: 'deck' }),
-    })
-    expect(inverse.owner).toEqual({ column: 'deck.id' })
-    expect(inverse.identity).toEqual({ kind: 'entity' })
-    expect(inverse.target).toEqual({
-      definition: expect.objectContaining({ name: 'Card' }),
-      kind: 'entity',
-    })
-
-    const derived = relation('memberRecords')
-    expect(derived.source).toEqual({
-      kind: 'relationship',
-      relationship: expect.objectContaining({ name: 'DeckMember' }),
-      remote: expect.objectContaining({ field: 'card', target: 'Card' }),
-    })
-    expect(derived.owner).toEqual({
-      column: 'deck.id',
-      endpoint: expect.objectContaining({ field: 'deck', target: 'Deck' }),
-    })
-    expect(derived.identity).toEqual({ kind: 'entity' })
-    expect(derived.predicates.filters).toEqual([])
+    expect(collectionIdentity(entries)).toEqual(['deck', 'card', 'printing'])
+    expect(collectionTarget(entries, name => definitions.entity(name)).name).toBe('DeckCardPrinting')
+    for (const [name, target] of [
+      ['cards', 'Card'],
+      ['printings', 'Printing'],
+      ['cardsByDeck', 'Card'],
+      ['memberRecords', 'Card'],
+    ] as const) {
+      const collection = relation(name)
+      expect(collectionIdentity(collection)).toEqual(['id'])
+      expect(collectionTarget(collection, value => definitions.entity(value)).name).toBe(target)
+    }
   })
 
   test('lowers a relationship-derived relation through the shared SQL adapter', () => {
@@ -209,7 +132,6 @@ describe('CollectionRelation', () => {
       relation: '"DeckMember" "edge" JOIN "Card" "card" ' +
         'ON "card"."id" = "edge"."card.id" JOIN "Entity" "root" ON "root"."id" = "card"."id"',
       relationshipAlias: 'edge',
-      resultType: 'entity',
       rootAlias: 'root',
       targetAlias: 'card',
     })
@@ -228,7 +150,6 @@ describe('CollectionRelation', () => {
       relation: '"DeckCardPrinting" "edge" JOIN "Card" "card" ' +
         'ON "card"."id" = "edge"."card.id" JOIN "Entity" "root" ON "root"."id" = "card"."id"',
       relationshipAlias: 'edge',
-      resultType: 'entity',
       rootAlias: 'root',
       targetAlias: 'card',
     })
@@ -246,7 +167,6 @@ describe('CollectionRelation', () => {
       predicate: { sql: 'COALESCE("edge"."quantity" > $1, FALSE)', values: [3] },
       relation: '"DeckCardPrinting" "edge"',
       relationshipAlias: 'edge',
-      resultType: 'record',
     })
   })
 
@@ -261,7 +181,6 @@ describe('CollectionRelation', () => {
       ownerId: '"edge"."deck.id"',
       relation: '"DeckCardPrinting" "edge"',
       relationshipAlias: 'edge',
-      resultType: 'record',
     })
   })
 

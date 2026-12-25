@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { resolveCollectionRelation } from './CollectionRelation'
 import { collectionSqlRelation } from './CollectionSql'
 import { compileEntityQuery } from './Database'
 import { Action, Graph, Security } from './Graph'
@@ -151,8 +150,7 @@ test('fails closed when a compiler collection relation is not authorized', () =>
   })
   const collection = collectionGraph.definitions.collections('Shelf')[0]
   if (!collection) throw new Error('Shelf collection missing')
-  const resolved = resolveCollectionRelation(collection, name => collectionGraph.definitions.entity(name))
-  expect(() => collectionSqlRelation(collectionGraph.definitions, resolved, '"shelf"."id"', {
+  expect(() => collectionSqlRelation(collectionGraph.definitions, collection, '"shelf"."id"', {
     authorized: true,
     relationship: '',
     root: 'root',

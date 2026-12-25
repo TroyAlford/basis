@@ -5,6 +5,7 @@ import { Operator } from './Operator'
 import type { Filter } from './Predicate'
 import { Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
+import { QueryParser } from './QueryParser'
 import { SQL } from './SQL'
 
 const definitions = EntityDefinitions.load(JSON.stringify({
@@ -12,6 +13,10 @@ const definitions = EntityDefinitions.load(JSON.stringify({
     {
       fields: [
         { field: 'active', type: 'Boolean' },
+        { field: 'favoriteIds', items: { format: 'UUID', type: 'ID' }, type: 'Array' },
+        { field: 'tags', items: { type: 'String' }, type: 'Array' },
+        { field: 'scores', items: { type: 'Number' }, type: 'Array' },
+        { field: 'payload', type: 'JSON' },
         { field: 'publishedAt', type: 'Timestamp' },
         { field: 'dueOn', type: 'Date' },
         { field: 'id', format: 'UUID' },
@@ -57,6 +62,69 @@ const definitions = EntityDefinitions.load(JSON.stringify({
     },
   ],
 }))
+
+const eligibilityEntities = [
+  {
+    fields: [
+      { field: 'id', format: 'UUID' },
+      { field: 'label', type: 'String' },
+    ],
+    name: 'A',
+  },
+  {
+    extends: 'A',
+    fields: [
+      { field: 'foo', nullable: true, type: 'Number' },
+      { field: 'scores', items: { type: 'Number' }, type: 'Array' },
+      { cardinality: 'Many', field: 'items', inverse: 'ownerB', target: 'Item', type: 'Inverse' },
+    ],
+    name: 'B',
+  },
+  {
+    extends: 'A',
+    fields: [
+      { field: 'foo', nullable: true, type: 'Number' },
+      { cardinality: 'Many', field: 'items', inverse: 'ownerC', target: 'Item', type: 'Inverse' },
+    ],
+    name: 'C',
+  },
+  { extends: 'A', fields: [], name: 'D' },
+  {
+    fields: [
+      { field: 'id', format: 'UUID' },
+      { field: 'title', type: 'String' },
+      { field: 'ownerB', inverse: 'items', target: 'B', type: 'Entity' },
+      { field: 'ownerC', inverse: 'items', target: 'C', type: 'Entity' },
+    ],
+    name: 'Item',
+  },
+]
+const eligibilityDefinitions = EntityDefinitions.load(JSON.stringify({ entities: eligibilityEntities }))
+const eligibilityDefinitionsReversed = EntityDefinitions.load(JSON.stringify({
+  entities: [
+    eligibilityEntities[0],
+    eligibilityEntities[2],
+    eligibilityEntities[1],
+    ...eligibilityEntities.slice(3),
+  ],
+}))
+
+const identity = '00000000-0000-4000-8000-000000000001'
+const excessive = Array.from({ length: 129 }, (_, index) => `tag-${index}`)
+
+/**
+ * @param entity - Query target.
+ * @param where - Structured or source filter.
+ * @param extra - Additional query options.
+ * @returns Compiled query for the shared projection and pagination.
+ */
+function compile(
+  entity: string,
+  where: string | Readonly<Record<string, unknown>>,
+  extra: Record<string, unknown> = {},
+) {
+  return compileEntityQuery(definitions, entity, { fields: ['id'], ...extra, where })
+}
 
 const note = definitions.entity('Note')
 if (!note) throw new Error('missing Note entity')
@@ -274,6 +342,333 @@ describe('Query contract', () => {
     }
   })
 
+  test('matches source and structured scalar $in predicates', () => {
+    const sourceQuery = compile('Note', "title $in ['A', 'B']")
+    const structuredQuery = compile('Note', {
+      field: 'title',
+      operator: Operator.Comparison.In,
+      value: ['A', 'B'],
+    })
+    expect(sourceQuery).toEqual(structuredQuery)
+    expect(sourceQuery.values).toEqual(['A', 'B', 25, 0])
+    expect(compile('Note', 'score $in [10, 20, 30]')).toEqual(
+      compile('Note', {
+        field: 'score',
+        operator: Operator.Comparison.In,
+        value: [10, 20, 30],
+      }),
+    )
+  })
+
+  test('lowers field-backed $in membership into native-array containment', () => {
+    expect(QueryNormalizer.normalize(note, 'id $in favoriteIds')).toEqual(
+      Predicate.normalize(note, {
+        field: 'favoriteIds',
+        operator: Operator.Comparison.Contains,
+        value: { $field: 'id' },
+      }),
+    )
+    expect(QueryNormalizer.normalize(note, '$me $in favoriteIds')).toEqual(
+      Predicate.normalize(note, {
+        field: 'favoriteIds',
+        operator: Operator.Comparison.Contains,
+        value: '$me',
+      }),
+    )
+    expect(QueryNormalizer.normalize(note, '$me $in favoriteIds')).toEqual({
+      field: 'favoriteIds',
+      operator: Operator.Comparison.Contains,
+      value: ['$me'],
+    })
+    expect(QueryNormalizer.normalize(note, 'title $in tags')).toEqual(
+      Predicate.normalize(note, {
+        field: 'tags',
+        operator: Operator.Comparison.Contains,
+        value: { $field: 'title' },
+      }),
+    )
+    expect(QueryNormalizer.normalize(note, 'tags $contains title')).toEqual(
+      QueryNormalizer.normalize(note, 'title $in tags'),
+    )
+    expect(QueryNormalizer.normalize(note, 'favoriteIds $contains id')).toEqual(
+      QueryNormalizer.normalize(note, 'id $in favoriteIds'),
+    )
+    expect(QueryNormalizer.normalize(note, 'favoriteIds $contains $me')).toEqual(
+      QueryNormalizer.normalize(note, '$me $in favoriteIds'),
+    )
+    expect(compile('Note', 'id $in favoriteIds')).toEqual(compile('Note', {
+      field: 'id',
+      operator: Operator.Comparison.In,
+      value: { $field: 'favoriteIds' },
+    }))
+    expect(compile('Note', '$me $in favoriteIds')).toEqual(compile('Note', {
+      field: '$me',
+      operator: Operator.Comparison.In,
+      value: { $field: 'favoriteIds' },
+    }))
+    expect(compile('Note', 'title $in tags')).toEqual(compile('Note', {
+      field: 'title',
+      operator: Operator.Comparison.In,
+      value: { $field: 'tags' },
+    }))
+  })
+
+  test('rejects incompatible or non-array field-backed membership', () => {
+    const invalid = [
+      {
+        message: 'not comparable with native array',
+        source: 'id $in tags',
+        structured: { field: 'id', operator: Operator.Comparison.In, value: { $field: 'tags' } },
+      },
+      {
+        message: 'not comparable with native array',
+        source: 'title $in favoriteIds',
+        structured: {
+          field: 'title',
+          operator: Operator.Comparison.In,
+          value: { $field: 'favoriteIds' },
+        },
+      },
+      {
+        message: 'not a native array',
+        source: 'id $in title',
+        structured: { field: 'id', operator: Operator.Comparison.In, value: { $field: 'title' } },
+      },
+      {
+        message: 'not a native array',
+        source: 'id $in missing',
+        structured: { field: 'id', operator: Operator.Comparison.In, value: { $field: 'missing' } },
+      },
+      {
+        message: 'must compare actor presence with null',
+        source: `$me $in ['${identity}']`,
+        structured: {
+          field: '$me',
+          operator: Operator.Comparison.In,
+          value: [identity],
+        },
+      },
+    ] as const
+    for (const queryCase of invalid) {
+      expect(() => compile('Note', queryCase.source)).toThrow(queryCase.message)
+      expect(() => compile('Note', queryCase.structured)).toThrow(queryCase.message)
+    }
+  })
+
+  test('rejects the actor sentinel outside native-array containment', () => {
+    const invalid = [
+      {
+        source: "favoriteIds == ['$me']",
+        structured: { field: 'favoriteIds', operator: Operator.Comparison.Equal, value: ['$me'] },
+      },
+      {
+        source: "favoriteIds $overlaps ['$me']",
+        structured: {
+          field: 'favoriteIds',
+          operator: Operator.Comparison.Overlaps,
+          value: ['$me'],
+        },
+      },
+      {
+        source: "favoriteIds $sequenceEqual ['$me']",
+        structured: {
+          field: 'favoriteIds',
+          operator: Operator.Comparison.SequenceEqual,
+          value: ['$me'],
+        },
+      },
+    ] as const
+    for (const queryCase of invalid) {
+      expect(() => compile('Note', queryCase.source)).toThrow('native-array containment')
+      expect(() => compile('Note', queryCase.structured)).toThrow('native-array containment')
+    }
+  })
+
+  test('rejects malformed scalar $in predicates in both forms', () => {
+    const invalid = [
+      {
+        message: 'non-empty',
+        source: 'title $in []',
+        structured: { field: 'title', operator: Operator.Comparison.In, value: [] },
+      },
+      {
+        message: 'cannot contain null',
+        source: 'title $in [null]',
+        structured: { field: 'title', operator: Operator.Comparison.In, value: [null] },
+      },
+      {
+        message: 'scalar',
+        source: "title $in [['A']]",
+        structured: { field: 'title', operator: Operator.Comparison.In, value: [['A']] },
+      },
+      {
+        message: 'not a valid string value',
+        source: "title $in ['A', 7]",
+        structured: { field: 'title', operator: Operator.Comparison.In, value: ['A', 7] },
+      },
+      {
+        message: 'not valid for field',
+        source: "tags $in ['a']",
+        structured: { field: 'tags', operator: Operator.Comparison.In, value: ['a'] },
+      },
+      {
+        message: 'not valid for field',
+        source: "payload $in ['a']",
+        structured: { field: 'payload', operator: Operator.Comparison.In, value: ['a'] },
+      },
+      {
+        message: 'maximum of 128 elements',
+        source: `title $in [${excessive.map(value => `'${value}'`).join(', ')}]`,
+        structured: {
+          field: 'title',
+          operator: Operator.Comparison.In,
+          value: excessive,
+        },
+      },
+    ] as const
+    for (const queryCase of invalid) {
+      expect(() => compile('Note', queryCase.source)).toThrow(queryCase.message)
+      expect(() => compile('Note', queryCase.structured)).toThrow(queryCase.message)
+    }
+    expect(() => compile('User', 'id $in pets')).toThrow('not a native array')
+    expect(() => compile('User', {
+      field: 'id',
+      operator: Operator.Comparison.In,
+      value: { $field: 'pets' },
+    })).toThrow('not a native array')
+  })
+
+  test('preserves source diagnostics with exact offsets', () => {
+    expect(() => QueryNormalizer.normalize(note, "title = 'unterminated")).toThrow('at 8')
+    const result = QueryParser.parse("title = 'unterminated")
+    expect(result.expression).toBeNull()
+    expect(result.diagnostics).toEqual([
+      { end: 21, message: 'Unterminated string literal', start: 8 },
+    ])
+  })
+
+  test('preserves order, pagination, and binding parity', () => {
+    const options = {
+      limit: 2,
+      offset: 1,
+      orderBy: [
+        { direction: 'desc', field: 'title' },
+        { direction: 'asc', field: 'score' },
+      ],
+    }
+    const sourceQuery = compile('Note', "title $contains 'a' $or score >= 5", options)
+    const structuredQuery = compile('Note', {
+      filters: [
+        { field: 'title', operator: Operator.Comparison.Contains, value: 'a' },
+        { field: 'score', operator: Operator.Comparison.GreaterThanOrEqual, value: 5 },
+      ],
+      operator: Operator.Logical.Or,
+    }, options)
+    expect(sourceQuery).toEqual(structuredQuery)
+    expect(sourceQuery.values.slice(-2)).toEqual([2, 1])
+  })
+
+  test('supports count paths in predicates, projections, and ordering', () => {
+    expect(compile('Note', 'scores.$total >= 2')).toEqual(
+      compile('Note', {
+        field: 'scores.$total',
+        operator: Operator.Comparison.GreaterThanOrEqual,
+        value: 2,
+      }),
+    )
+    expect(compile('User', 'pets.$total > 0')).toMatchObject({
+      sql: expect.stringContaining('EXISTS (SELECT 1 FROM ('),
+    })
+    expect(compile('User', 'pets.$total = 0')).toMatchObject({
+      sql: expect.stringContaining('NOT EXISTS (SELECT 1 FROM ('),
+    })
+    expect(compile('Note', 'scores.$total = 0').sql).toContain('COALESCE(cardinality')
+    expect(compile('Note', 'scores.$total = 0', { fields: ['id', 'scores.$total'] }).sql)
+      .toContain('AS "scores.$total"')
+    expect(compile('User', 'pets.$total >= 1', { orderBy: 'pets.$total' }).sql)
+      .toContain('ORDER BY (SELECT count')
+    expect(() => compile('Note', 'title.$total > 0')).toThrow('requires a collection or native array field')
+    expect(() => compile('Pet', 'owner.$total > 0')).toThrow('requires a collection or native array field')
+    expect(() => compile('Note', 'tags.$total.foo > 0')).toThrow('traverses non-reference field')
+  })
+
+  test('supports filtered matched counts in predicates', () => {
+    const normalize = (query: ReturnType<typeof compile>) => ({
+      sql: query.sql.replace(/\bcm\d+\b/gu, 'cm'),
+      values: query.values,
+    })
+    const sourceQuery = compile('User', 'pets[age > 1].$matched >= 2')
+    const structuredQuery = compile('User', {
+      field: 'pets[age > 1].$matched',
+      operator: Operator.Comparison.GreaterThanOrEqual,
+      value: 2,
+    })
+    expect(normalize(sourceQuery)).toEqual(normalize(structuredQuery))
+    expect(sourceQuery.sql).toContain('count(*)::int')
+    expect(sourceQuery.values).toEqual([1, 2, 25, 0])
+    expect(normalize(compile('User', 'pets[age > 1].$total >= 2'))).toEqual(
+      normalize(compile('User', {
+        field: 'pets[age > 1].$total',
+        operator: Operator.Comparison.GreaterThanOrEqual,
+        value: 2,
+      })),
+    )
+    expect(normalize(compile('User', 'pets.$matched >= 2'))).toEqual(normalize(compile('User', 'pets.$total >= 2')))
+    expect(compile('User', 'pets[owner.id = $me].$matched >= 2').sql).toContain('actor.id')
+    expect(compile('User', "pets[owner.name = 'Ada'].$matched >= 2").sql).toContain('owner')
+    expect(() => compile('Note', 'title.$matched > 0'))
+      .toThrow('requires a collection or native array field')
+    expect(() => compile('User', {
+      field: 'pets{$limit:2}.$matched',
+      operator: Operator.Comparison.GreaterThan,
+      value: 0,
+    })).toThrow('does not accept limit, offset, or orderBy directives')
+    expect(() => compile('User', 'pets{$limit:2}.$matched > 0'))
+      .toThrow('does not accept limit, offset, or orderBy directives')
+    expect(() => compile('User', 'pets{$offset:1}.$total > 0'))
+      .toThrow('does not accept limit, offset, or orderBy directives')
+  })
+
+  test('compiles descendant eligibility guards for ordinary predicates', () => {
+    const compileDescendant = (
+      where: string,
+      model = eligibilityDefinitions,
+    ) => compileEntityQuery(model, 'A', { fields: ['id'], limit: null, where })
+
+    const equality = compileDescendant('foo = 7')
+    expect(equality.values).toEqual(['B', 'C', 7])
+    expect(equality.sql).toContain('"entity" IN ($1, $2)')
+    expect(compileDescendant('foo = null').values).toEqual(['B', 'C'])
+    expect(compileDescendant('NOT(foo = 7)').values).toEqual(['B', 'C', 7])
+    expect(compileDescendant("foo = 7 OR label = 'd'").values).toEqual(['B', 'C', 7, 'd'])
+    expect(() => compileDescendant('missing = 1')).toThrow('Unknown field')
+
+    const contains = compileDescendant("items $contains (title = 'match')")
+    expect(contains.values).toEqual(['B', 'C', 'match', 'match'])
+    expect(contains.sql).toContain('"ownerB.id"')
+    expect(contains.sql).toContain('"ownerC.id"')
+    expect(compileDescendant('items.$total = 0').values).toEqual(['B', 'C'])
+    expect(compileDescendant("items[title = 'match'].$matched >= 1").values)
+      .toEqual(['B', 'C', 'match', 'match', 1])
+
+    const scores = compileDescendant('scores.$total = 0')
+    expect(scores.values).toEqual(['B'])
+    expect(scores.sql).toContain('cardinality')
+    expect(compileDescendant('NOT(scores.$total > 0)').values).toEqual(['B'])
+    expect(compileDescendant('scores.$total = 0')).toEqual(compileEntityQuery(
+      eligibilityDefinitions,
+      'A',
+      {
+        fields: ['id'],
+        limit: null,
+        where: { field: 'scores.$total', operator: Operator.Comparison.Equal, value: 0 },
+      },
+    ))
+
+    const reversed = compileDescendant('foo = 7', eligibilityDefinitionsReversed)
+    expect([...reversed.values.slice(0, 2)].sort()).toEqual(['B', 'C'])
+    expect(reversed.sql).toContain('"entity" IN')
+  })
   test('keeps distinct timestamp operands through eligibility lowering', () => {
     const first = new Date('2026-01-01T00:00:00.000Z')
     const second = new Date('2026-02-01T00:00:00.000Z')
@@ -350,7 +745,6 @@ describe('Query contract', () => {
     expect(abstract.sql).toContain('"entity" IN (\'SystemUser\')')
     expect(abstract.sql).not.toContain('"entity" IN (\'User\'')
 
-    const identity = '00000000-0000-4000-8000-000000000001'
     expect(compileEntityQuery(definitions, 'Pet', {
       fields: ['id'],
       where: { owner: identity },
@@ -377,7 +771,6 @@ describe('Query contract', () => {
   })
 
   test('keys terminal reference identities independently', () => {
-    const identity = '00000000-0000-4000-8000-000000000001'
     const second = '00000000-0000-4000-8000-000000000002'
     const two = compileEntityQuery(definitions, 'Pet', {
       fields: ['id'],
@@ -507,6 +900,10 @@ describe('Query contract', () => {
     expect(() => compileEntityQuery(treeDefinitions, 'TreeNode', {
       fields: ['id'],
       where: `${eight} = 'x'`,
+    })).not.toThrow()
+    expect(() => compileEntityQuery(treeDefinitions, 'TreeNode', {
+      fields: ['id'],
+      where: { [eight]: 'x' },
     })).not.toThrow()
     expect(() => compileEntityQuery(treeDefinitions, 'TreeNode', {
       fields: ['id'],
@@ -723,11 +1120,12 @@ describe('Query contract', () => {
       fields: ['id'],
       where: { field: 'tags', operator: Operator.Comparison.Contains, value: moderate },
     })).not.toThrow()
-    const excessive = Array.from({ length: 129 }, (_, index) => `tag-${index}`)
     expect(() => compileEntityQuery(definitions, 'Pet', {
       fields: ['id'],
       where: { field: 'tags', operator: Operator.Comparison.Contains, value: excessive },
     })).toThrow('maximum of 128 elements')
+    expect(() => compile('Pet', `tags $contains [${excessive.map(value => `'${value}'`).join(', ')}]`))
+      .toThrow('maximum of 128 elements')
     expect(() => compileEntityQuery(definitions, 'Pet', {
       fields: ['id'],
       where: 'payload $contains {account: 9007199254740993}',
@@ -1007,6 +1405,18 @@ describe('Query contract', () => {
   })
 
   test('rejects invalid collection predicates without changing the SQL path', () => {
+    const invalidMember = [
+      { entity: 'Pet', field: 'scores', message: 'Unknown scoped member field', path: '@.bad' },
+      { entity: 'User', field: 'pets', message: 'Unknown field', path: 'missing' },
+    ]
+    for (const { entity, field, message, path } of invalidMember) {
+      expect(() => compile(entity, `${field} $contains (${path} > 1)`)).toThrow(message)
+      expect(() => compile(entity, {
+        field,
+        filters: [{ field: path, operator: Operator.Comparison.GreaterThan, value: 1 }],
+        operator: Operator.Comparison.Contains,
+      })).toThrow(message)
+    }
     expect(() => compileEntityQuery(relationshipDefinitions, 'User', {
       fields: ['id'],
       where: { field: 'pets', filters: [], operator: Operator.Comparison.Contains },
@@ -1121,11 +1531,6 @@ describe('Query contract', () => {
       value: 'unexpected',
     })).toThrow()
     expect(() => QueryNormalizer.normalize(note, 'score $between [1]')).toThrow()
-    expect(() => QueryNormalizer.normalize(note, "title = 'unterminated")).toThrow()
-  })
-
-  test('preserves the source diagnostic offset for malformed string input', () => {
-    expect(() => QueryNormalizer.normalize(note, "title = 'unterminated")).toThrow('at 8')
   })
 
   test('compiles nested collections and composed reference plus collection paths', () => {

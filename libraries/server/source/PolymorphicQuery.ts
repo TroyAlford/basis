@@ -1,7 +1,7 @@
-import { resolveCollectionRelation } from './CollectionRelation'
+import type { CollectionSqlRelation } from './CollectionSql'
 import { collectionSqlRelation } from './CollectionSql'
-import type { AssociationDefinition, DerivedCollectionDefinition, DerivedSingularDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, QueryFieldDefinition, RelationshipDefinition, RelationshipEndpointDefinition } from './EntityDefinitions'
-import { Constraint, FieldType, identityDefinition, logicalFieldContract, relationshipRecordFields, relationshipView } from './EntityDefinitions'
+import type { AssociationDefinition, DerivedCollectionDefinition, DerivedSingularDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, QueryFieldDefinition, RelationshipDefinition } from './EntityDefinitions'
+import { collectionIdentity, collectionTarget, Constraint, FieldType, identityDefinition, logicalFieldContract, relationshipRecordFields, relationshipView } from './EntityDefinitions'
 import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant, ResolvedPredicatePath } from './PathResolution'
 import { MAX_GRAPH_PATH_DEPTH, resolvePredicatePath } from './PathResolution'
@@ -10,8 +10,8 @@ import type { Filter } from './Predicate'
 import { arrayItemField, Predicate } from './Predicate'
 import { PredicateEligibility } from './PredicateEligibility'
 import { QueryNormalizer } from './QueryNormalizer'
-import type { ArrayScope, BoundScalar, CollectionScope, CountScope, OrderBy, QueryScope, SqlFragment, SQLPredicate } from './SQL'
-import { SQL, sqlConcat, sqlFragment, sqlParameter, sqlText, sqlValue } from './SQL'
+import type { ArrayScope, BoundScalar, CollectionScope, CountScope, OrderBy, QueryScope, SqlFragment } from './SQL'
+import { SQL, sqlConcat, sqlFragment, sqlText, sqlValue } from './SQL'
 
 /** Options accepted by a polymorphic entity query. */
 export interface PolymorphicQueryOptions {
@@ -220,110 +220,14 @@ interface EntityContext {
   readonly singularNavigations: ReadonlyMap<string, DerivedSingularDefinition>,
 }
 
-/**
- * Canonical collection semantics shared by every physical adapter.
- *
- * The semantic rules for identity counting, paging, and item aggregation live
- * here; physical strategies only supply their member query.
- */
-class CollectionSemantics {
-  /** Requested filter expression, before it is compiled against a member adapter. */
-  readonly filter?: string
-  /** Result identity aliases. */
-  readonly identity: readonly string[]
-  /** Effective page size. */
-  readonly limit: number | null
-  /** Effective page offset. */
-  readonly offset: number
-  /** Effective item ordering. */
-  readonly orderBy?: OrderBy
-
-  /**
-   * Create one canonical collection contract.
-   * @param options - Resolved collection inputs.
-   * @param options.filter - Requested filter expression.
-   * @param options.identity - Result identity aliases.
-   * @param options.limit - Effective page size.
-   * @param options.offset - Effective page offset.
-   * @param options.orderBy - Effective item ordering.
-   */
-  constructor(options: {
-    readonly filter?: string,
-    readonly identity: readonly string[],
-    readonly limit: number | null,
-    readonly offset: number,
-    readonly orderBy?: OrderBy,
-  }) {
-    this.filter = options.filter
-    this.identity = options.identity
-    this.limit = options.limit
-    this.offset = options.offset
-    this.orderBy = options.orderBy
-  }
-
-  /**
-   * Count member identities under this contract.
-   * @param member - Member query.
-   * @returns Count fragment.
-   */
-  count(member: SqlFragment): SqlFragment {
-    return collectionIdentityCount(member)
-  }
-
-  /**
-   * Order and page member identities under this contract.
-   * @param member - Member query.
-   * @param orderings - Requested and stable ordering.
-   * @returns Paged identity query.
-   */
-  page(member: SqlFragment, orderings: readonly CollectionOrdering[]): SqlFragment {
-    return collectionIdentityPage(
-      member,
-      orderings,
-      this.limit,
-      this.offset,
-    )
-  }
-
-  /**
-   * Aggregate paged identities into one JSON item array.
-   * @param page - Paged identity query.
-   * @param orderings - Requested and stable ordering.
-   * @returns Item aggregation fragment.
-   */
-  items(page: SqlFragment, orderings: readonly CollectionOrdering[]): SqlFragment {
-    return collectionItems(page, orderings)
-  }
-}
-
-/** One reusable collection relation and its correlated condition. */
-interface CollectionRelationPlan {
-  /** Collection navigation being planned. */
+/** SQL for one collection occurrence and the Graph definitions used to compile it. */
+interface CollectionRelationPlan extends CollectionSqlRelation {
+  /** Resolved Graph navigation. */
   readonly collection: DerivedCollectionDefinition,
-  /** Correlated condition against the owning occurrence, including authored predicates. */
-  readonly condition: string,
-  /** SQL expression for the owning parent identity. */
-  readonly ownerId?: string,
   /** Alias of the owning occurrence. */
   readonly parentAlias: string,
-  /** Authored source predicate, when the collection declares one. */
-  readonly predicate?: SQLPredicate,
-  /** Base SQL relation containing target rows. */
-  readonly relation: string,
-  /** Named relationship providing source rows, when relationship-backed. */
-  readonly relationship?: RelationshipDefinition,
-  /** Relationship table alias for relationship-owned fields. */
-  readonly relationshipAlias?: string,
-  /** Whether the result is an entity or a relationship record. */
-  readonly resultType: 'entity' | 'record',
-  /** Target universal-root alias, when the result is an entity. */
-  readonly rootAlias?: string,
-  /** Projection target: an entity, or the relationship record view. */
+  /** Projection scope for the target fields. */
   readonly target: EntityDefinition,
-  /** Physical target table alias, absent for the universal root. */
-  readonly targetAlias?: string,
-  /** Relationship endpoint identifying the projected target. */
-  readonly targetEndpoint?: RelationshipEndpointDefinition,
 }
 
 /** One physical member query for a collection projection. */
@@ -336,8 +240,6 @@ interface CollectionMemberQuery extends SqlFragment {
 interface CollectionMemberAdapter {
   /** Compile one member query, optionally filtered. */
   readonly compile: (filter?: string) => CollectionMemberQuery,
-  /** Output aliases forming the result identity. */
-  readonly identity: readonly string[],
   /** Output aliases available for ordering. */
   readonly orderable: ReadonlySet<string>,
 }
@@ -1085,9 +987,8 @@ class QueryProjection {
     collection: DerivedCollectionDefinition,
     fields: ReadonlySet<string>,
   ): void {
-    const resolved = resolveCollectionRelation(collection, value => this.#entities.entity(value))
-    if (resolved.target.kind === 'record') return
-    const target = resolved.target.definition
+    if (collection.persistence.kind === 'record') return
+    const target = collectionTarget(collection, value => this.#entities.entity(value))
     this.#relations.exclude(target.name)
     this.#excludeNestedTargets(
       targetContext(this.#entities, target, 'target', 'target'),
@@ -1107,12 +1008,8 @@ class QueryProjection {
         const name = parseCollectionDirectives(raw).name
         const collection = current.collections.get(name)
         if (collection) {
-          const resolved = resolveCollectionRelation(
-            collection,
-            value => this.#entities.entity(value),
-          )
-          if (resolved.target.kind === 'record') break
-          const target = resolved.target.definition
+          if (collection.persistence.kind === 'record') break
+          const target = collectionTarget(collection, value => this.#entities.entity(value))
           this.#relations.exclude(target.name)
           current = targetContext(this.#entities, target, 'target', 'target')
           continue
@@ -1178,8 +1075,18 @@ class QueryProjection {
     for (const node of nodes) {
       for (const spec of node.projectedSpecs.values()) {
         this.#validateCollectionProjection(spec)
-        if (!this.#canBatchCollection(node, spec) || !this.#addFlatCollection(node, spec)) {
-          this.#addProjectedCollection(node, spec)
+        const key = collectionKey(node.path, spec.collection.name)
+        const plan = this.#collectionPlan(spec.collection, node.context.baseAlias, key)
+        const options = collectionOptions(spec)
+        const { limit, offset, orderBy } = options
+        if (limit !== null && (!Number.isInteger(limit) || limit < 0)) {
+          throw new Error(`Collection "${key}" $limit must be a non-negative integer or null`)
+        }
+        if (!Number.isInteger(offset) || offset < 0) {
+          throw new Error(`Collection "${key}" $offset must be a non-negative integer`)
+        }
+        if (orderBy !== undefined || !this.#addFlatCollection(node, spec, plan, options)) {
+          this.#addProjectedCollection(node, spec, plan, key, options)
         }
       }
     }
@@ -1221,16 +1128,14 @@ class QueryProjection {
     parentSource: SqlFragment | string,
     parentAlias: string,
   ): string {
-    const relationship = plan.relationship
     const relationshipAlias = plan.relationshipAlias
-    if (relationship === undefined || relationshipAlias === undefined || plan.ownerId === undefined) {
+    if (plan.collection.kind === 'inverse' || relationshipAlias === undefined || plan.ownerId === undefined) {
       throw new Error(`Collection "${plan.collection.name}" has no relationship source`)
     }
     const sourceSql = typeof parentSource === 'string' ? parentSource : parentSource.sql
     const collection = plan.collection
-    const owner = collection.persistence.ownerField
-    const key = `${sourceSql}\u0000${relationship.name}\u0000${owner}\u0000` +
-      `${plan.predicate?.sql ?? ''}`
+    const { ownerField, persistedTarget } = collection.persistence
+    const key = JSON.stringify([sourceSql, persistedTarget, ownerField, plan.predicate])
     const cached = this.#shared.sources.get(key)
     if (cached !== undefined) return cached
     const name = this.#nextBatchCte('source')
@@ -1239,7 +1144,7 @@ class QueryProjection {
       sqlText(`${name} AS MATERIALIZED (`),
       sqlText(`SELECT ${plan.ownerId} AS ${quote('__parent_id')}, ` +
         `${quote(relationshipAlias)}.* `),
-      sqlText(`FROM ${quote(relationship.name)} ${quote(relationshipAlias)} `),
+      sqlText(`FROM ${quote(persistedTarget)} ${quote(relationshipAlias)} `),
       sqlText(`JOIN ${parentSource} ${quote(parentAlias)} ON TRUE `),
       sqlText(`WHERE ${plan.condition}`),
       plan.predicate === undefined
@@ -1879,23 +1784,22 @@ class QueryProjection {
     const planKey = `${key}\u0000${parentAlias}`
     const cached = this.#collectionPlans.get(planKey)
     if (cached) return cached
-    const resolved = resolveCollectionRelation(collection, value => this.#entities.entity(value))
-    const targetName = resolved.target.kind === 'entity' ? resolved.target.definition.name : undefined
-    const targetAlias = resolved.resultType === 'entity' && targetName !== 'Entity'
+    const { persistence } = collection
+    const target = collectionTarget(collection, value => this.#entities.entity(value))
+    const targetName = persistence.kind === 'record' ? undefined : target.name
+    const targetAlias = targetName !== undefined && targetName !== 'Entity'
       ? this.#nextAlias('ct')
       : undefined
-    const rootAlias = resolved.resultType === 'entity' ? this.#nextAlias('cr') : undefined
-    const relationshipAlias = resolved.source.kind === 'relationship' ? this.#nextAlias('cj') : undefined
-    const relationName = resolved.resultType === 'entity' && targetName !== undefined
-      ? this.#relations.relationName(targetName)
-      : undefined
+    const rootAlias = targetName === undefined ? undefined : this.#nextAlias('cr')
+    const relationshipAlias = persistence.kind === 'reference' ? undefined : this.#nextAlias('cj')
+    const relationName = targetName === undefined ? undefined : this.#relations.relationName(targetName)
     if (targetName !== undefined) {
       this.#relations.registerAlias(targetName, 'id')
-      this.#relations.registerAlias(targetName, resolved.owner.column)
+      if (collection.kind === 'inverse') this.#relations.registerAlias(targetName, collection.reference.column)
     }
     const sql = collectionSqlRelation(
       this.#entities,
-      resolved,
+      collection,
       `"${parentAlias}".${quote('id')}`,
       {
         authorized: true,
@@ -1907,26 +1811,7 @@ class QueryProjection {
         }),
       },
     )
-    const relationship = resolved.source.kind === 'relationship' ? resolved.source.relationship : undefined
-    const targetEndpoint = resolved.source.kind === 'relationship' ? resolved.source.remote : undefined
-    const target = resolved.target.kind === 'record'
-      ? recordProjectionView(resolved.target.relationship)
-      : resolved.target.definition
-    const plan: CollectionRelationPlan = {
-      collection,
-      condition: sql.condition,
-      ownerId: sql.ownerId,
-      parentAlias,
-      relation: sql.relation,
-      resultType: sql.resultType,
-      target,
-      ...(sql.predicate === undefined ? {} : { predicate: sql.predicate }),
-      ...(relationship === undefined ? {} : { relationship }),
-      ...(relationshipAlias === undefined ? {} : { relationshipAlias }),
-      ...(sql.rootAlias === undefined ? {} : { rootAlias: sql.rootAlias }),
-      ...(sql.targetAlias === undefined ? {} : { targetAlias: sql.targetAlias }),
-      ...(targetEndpoint === undefined ? {} : { targetEndpoint }),
-    }
+    const plan = { ...sql, collection, parentAlias, target }
     this.#collectionPlans.set(planKey, plan)
     return plan
   }
@@ -1968,37 +1853,9 @@ class QueryProjection {
     filter: string,
     alias: string,
   ): SqlFragment {
-    const scope = this.#scopeForCollection(
-      { collection: plan.collection, parentAlias: plan.parentAlias },
-      key,
-    )
-    const normalized = QueryNormalizer.normalize(
-      plan.target,
-      filter,
-      scope.field,
-      scope.collection,
-      scope.array,
-    ) ?? undefined
-    const relationshipPrefix = plan.relationship === undefined
-      ? undefined
-      : `${lowerFirst(plan.relationship.name)}.`
-    let lowered: Filter | undefined
-    if (normalized !== undefined) {
-      lowered = PredicateEligibility.lowerMember(
-        this.#entities,
-        plan.target,
-        normalized,
-        relationshipPrefix,
-        plan.relationship?.fields.map(field => field.name),
-      )
-    }
-    const predicate = lowered === undefined
-      ? { predicate: '', sql: '', values: [] }
-      : SQL.whereFilter(this.#entities, plan.target.name, lowered, scope)
+    const scope = this.#scopeForCollection(plan, key)
+    const filterFragment = this.#collectionFilterPredicate(plan, filter, scope)
     const identity = scope.expression(scope.field('id'))
-    const filterFragment = predicate.sql === ''
-      ? undefined
-      : predicate as SqlFragment
     return sqlConcat([
       'EXISTS (SELECT 1 FROM ', scope.relation, ' WHERE ', scope.condition,
       scope.predicate === undefined ? undefined : sqlConcat([' AND (', scope.predicate, ')']),
@@ -2008,23 +1865,17 @@ class QueryProjection {
   }
 
   /**
-   * Compile one collection member filter against the edge and target aliases
-   * already present in the batch rows. This keeps the filtered and unfiltered
-   * projections on one child query instead of compiling the child tree twice.
+   * Lower one member filter against the aliases of the current collection scope.
    * @param plan - Collection relation plan.
-   * @param key - Stable logical collection path.
    * @param filter - Collection member predicate.
+   * @param scope - Physical aliases and field resolvers.
    * @returns Filter SQL fragment, or undefined when the filter is empty.
    */
   #collectionFilterPredicate(
     plan: CollectionRelationPlan,
-    key: string,
     filter: string,
+    scope: CollectionScope,
   ): SqlFragment | undefined {
-    const scope = this.#scopeForCollection(
-      { collection: plan.collection, parentAlias: plan.parentAlias },
-      key,
-    )
     const normalized = QueryNormalizer.normalize(
       plan.target,
       filter,
@@ -2032,9 +1883,10 @@ class QueryProjection {
       scope.collection,
       scope.array,
     ) ?? undefined
-    const relationshipPrefix = plan.relationship === undefined
+    const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
+    const relationshipPrefix = relationship === undefined
       ? undefined
-      : `${lowerFirst(plan.relationship.name)}.`
+      : `${lowerFirst(relationship.name)}.`
     let lowered: Filter | undefined
     if (normalized !== undefined) {
       lowered = PredicateEligibility.lowerMember(
@@ -2042,12 +1894,33 @@ class QueryProjection {
         plan.target,
         normalized,
         relationshipPrefix,
-        plan.relationship?.fields.map(field => field.name),
+        relationship?.fields.map(field => field.name),
       )
     }
     if (lowered === undefined) return undefined
     const predicate = SQL.whereFilter(this.#entities, plan.target.name, lowered, scope)
     return predicate.sql === '' ? undefined : predicate as SqlFragment
+  }
+
+  /**
+   * @param plan - Collection occurrence.
+   * @param key - Physical collection path.
+   * @param filter - Optional member filter.
+   * @returns Only the authorized identities needed for counts and existence checks.
+   */
+  #collectionCountMember(plan: CollectionRelationPlan, key: string, filter?: string): CollectionMemberQuery {
+    const spec: ProjectedCollectionSpec = {
+      collection: plan.collection,
+      depth: 0,
+      directivesSeen: true,
+      edgeFields: new Set(),
+      fields: new Set(),
+      filters: new Set(),
+    }
+    const adapter = plan.collection.persistence.kind === 'record'
+      ? this.#recordMember(plan, spec, true)
+      : this.#entityMember(plan, spec, key, true)
+    return adapter.compile(filter)
   }
 
   /**
@@ -2060,18 +1933,7 @@ class QueryProjection {
     plan: CollectionRelationPlan,
     filter: string,
   ): (bind: (value: BoundScalar) => SqlFragment) => SqlFragment {
-    const spec: ProjectedCollectionSpec = {
-      collection: plan.collection,
-      depth: 0,
-      directivesSeen: true,
-      edgeFields: new Set(),
-      fields: new Set(),
-      filters: new Set(),
-    }
-    const adapter = plan.resultType === 'record'
-      ? this.#recordMember(plan, spec, true)
-      : this.#entityMember(plan, spec, plan.collection.name, true)
-    const member = adapter.compile(filter)
+    const member = this.#collectionCountMember(plan, plan.collection.name, filter)
     const count = collectionIdentityCount(member)
     return _bind => {
       void _bind
@@ -2086,7 +1948,7 @@ class QueryProjection {
    */
   #recordScope(plan: CollectionRelationPlan): QueryScope {
     const definition = plan.target
-    const relationship = plan.relationship
+    const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
     const alias = plan.relationshipAlias
     if (relationship === undefined || alias === undefined) {
       throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
@@ -2197,12 +2059,12 @@ class QueryProjection {
     name: string,
   ): CollectionScope {
     const plan = this.#collectionPlan(resolved.collection, resolved.parentAlias, name)
-    const relationship = plan.relationship
+    const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
     const relationshipAlias = plan.relationshipAlias
     const condition = plan.condition
-    if (plan.resultType === 'record') {
+    if (plan.collection.persistence.kind === 'record') {
       const recordScope = this.#recordScope(plan)
-      const endpoints = new Set(plan.relationship?.between.map(endpoint => endpoint.field) ?? [])
+      const endpoints = new Set(collectionIdentity(plan.collection))
       return {
         array: nested => {
           const field = recordScope.field(nested)
@@ -2353,18 +2215,7 @@ class QueryProjection {
     const cacheKey = `${key}\u0000${plan.parentAlias}`
     const cached = this.#countScopes.get(cacheKey)
     if (cached) return cached
-    const spec: ProjectedCollectionSpec = {
-      collection: plan.collection,
-      depth: 0,
-      directivesSeen: true,
-      edgeFields: new Set(),
-      fields: new Set(),
-      filters: new Set(),
-    }
-    const adapter = plan.resultType === 'record'
-      ? this.#recordMember(plan, spec, true)
-      : this.#entityMember(plan, spec, key, true)
-    const member = adapter.compile(undefined)
+    const member = this.#collectionCountMember(plan, key)
     const count = collectionIdentityCount(member)
     const exists = sqlConcat(['EXISTS (SELECT 1 FROM (', member, ') AS "__member")'])
     const empty = sqlConcat(['NOT EXISTS (SELECT 1 FROM (', member, ') AS "__member")'])
@@ -2897,65 +2748,6 @@ class QueryProjection {
   }
 
   /**
-   * Resolve the effective collection directives shared by batch and fallback paths.
-   * @param spec - Requested collection projection.
-   * @param plan - Canonical collection relation plan.
-   * @returns Effective limit, offset, and ordering.
-   */
-  #collectionOptions(
-    spec: ProjectedCollectionSpec,
-    plan: CollectionRelationPlan,
-  ): { readonly limit: number | null, readonly offset: number, readonly orderBy?: OrderBy } {
-    const authored = plan.collection.kind === 'explicit' ? plan.collection : undefined
-    return {
-      limit: spec.limit !== undefined
-        ? spec.limit
-        : authored?.viaLimit !== undefined ? authored.viaLimit : 3,
-      offset: spec.offset !== undefined
-        ? spec.offset
-        : authored?.viaOffset !== undefined ? authored.viaOffset : 0,
-      ...(spec.orderBy ?? authored?.viaOrderBy) === undefined
-        ? {}
-        : { orderBy: spec.orderBy ?? authored?.viaOrderBy },
-    }
-  }
-
-  /**
-   * Resolve the canonical semantic contract for one collection.
-   *
-   * Every physical adapter consumes these inputs. Adapters may assemble
-   * different SQL shapes, but they must not independently decide the filter
-   * expression, identity, ordering, limit, or offset.
-   * @param spec - Requested collection projection.
-   * @param plan - Canonical collection relation plan.
-   * @returns The shared collection semantics.
-   */
-  #collectionSemantics(
-    spec: ProjectedCollectionSpec,
-    plan: CollectionRelationPlan,
-  ): CollectionSemantics {
-    const options = this.#collectionOptions(spec, plan)
-    return new CollectionSemantics({
-      ...options,
-      filter: spec.filters.size === 0
-        ? undefined
-        : [...spec.filters].map(value => `(${value})`).join(' $and '),
-      identity: this.#collectionIdentity(plan),
-    })
-  }
-
-  /**
-   * Resolve the canonical result identity for one collection relation.
-   * @param plan - Canonical collection relation plan.
-   * @returns Entity identity or relationship-record endpoint fields.
-   */
-  #collectionIdentity(plan: CollectionRelationPlan): readonly string[] {
-    return plan.resultType === 'record'
-      ? plan.relationship?.between.map(endpoint => endpoint.field) ?? []
-      : ['id']
-  }
-
-  /**
    * Validate relationship-owned projection before choosing physical SQL.
    * @param spec - Requested collection projection.
    * @throws {Error} When an ambiguous edge property is projected.
@@ -2963,7 +2755,9 @@ class QueryProjection {
   #validateCollectionProjection(spec: ProjectedCollectionSpec): void {
     const collection = spec.collection
     if (collection.kind !== 'explicit') return
-    const target = this.#entities.entity(collection.target)
+    const target = collection.persistence.kind === 'record'
+      ? undefined
+      : this.#entities.entity(collection.persistence.projectedTarget)
     if (target !== undefined) {
       for (const field of spec.fields) {
         const name = splitFieldPath(field)[0]
@@ -3007,39 +2801,6 @@ class QueryProjection {
   }
 
   /**
-   * Whether one root collection can use the set-oriented batch plan.
-   *
-   * This remains conservative: it rejects explicit ordering and unsupported
-   * relationship shapes. Filters, pagination, nested target projections,
-   * edge fields, and record collections use the batch path when their
-   * canonical Graph relation supports it.
-   * @param node - Projection occurrence owning the collection.
-   * @param spec - Requested target fields.
-   * @returns `true` when the collection has the proven simple batch shape.
-   */
-  #canBatchCollection(node: ProjectionNode, spec: ProjectedCollectionSpec): boolean {
-    const plan = this.#collectionPlan(
-      spec.collection,
-      node.context.baseAlias,
-      collectionKey(node.path, spec.collection.name),
-    )
-    const semantics = this.#collectionSemantics(spec, plan)
-    if (semantics.orderBy !== undefined) return false
-    if (plan.resultType === 'record') {
-      return plan.collection.kind === 'explicit'
-        && plan.relationshipAlias !== undefined
-        && spec.edgeFields.size === 0
-    }
-    return plan.resultType === 'entity'
-      && plan.ownerId !== undefined
-      && plan.targetAlias !== undefined
-      && !plan.target.abstract
-      && plan.target.name !== 'Entity'
-      && (spec.edgeFields.size === 0
-        || (plan.collection.kind === 'explicit' && this.#edgeProjectionAllowed(plan)))
-  }
-
-  /**
    * Add one collection as a flattened base/aggregate CTE chain.
    *
    * The collection relation is materialized once per selected parent identity.
@@ -3048,34 +2809,48 @@ class QueryProjection {
    * sibling and nested collections on one shared identity graph.
    * @param node - Projection occurrence owning the collection.
    * @param spec - Requested target fields.
+   * @param plan - SQL relation for the collection occurrence.
+   * @param options - Effective collection directives.
    * @returns Whether the flattened plan was emitted.
    */
-  #addFlatCollection(node: ProjectionNode, spec: ProjectedCollectionSpec): boolean {
-    const key = collectionKey(node.path, spec.collection.name)
-    const plan = this.#collectionPlan(spec.collection, node.context.baseAlias, key)
-    if (plan.resultType === 'record') return this.#addFlatRecordCollection(node, spec, plan)
-    if (plan.ownerId === undefined || plan.targetAlias === undefined) return false
-    const semantics = this.#collectionSemantics(spec, plan)
-    const { filter, limit, offset } = semantics
-    if (limit !== null && (!Number.isInteger(limit) || limit < 0)) return false
-    if (!Number.isInteger(offset) || offset < 0) return false
-    let filterPredicate: SqlFragment | undefined
-    let filterMatched: SqlFragment | undefined
-    if (filter !== undefined) {
-      try {
-        filterPredicate = this.#collectionFilterPredicate(plan, key, filter)
-        filterMatched = this.#collectionFilterPredicate(plan, key, filter)
-      } catch {
+  #addFlatCollection(
+    node: ProjectionNode,
+    spec: ProjectedCollectionSpec,
+    plan: CollectionRelationPlan,
+    options: ReturnType<typeof collectionOptions>,
+  ): boolean {
+    const record = plan.collection.persistence.kind === 'record'
+    if (plan.ownerId === undefined) return false
+    if (record) {
+      if (plan.collection.kind !== 'explicit' || plan.relationshipAlias === undefined || spec.edgeFields.size > 0) {
         return false
       }
+    } else if (plan.targetAlias === undefined || plan.target.abstract || plan.target.name === 'Entity'
+      || (spec.edgeFields.size > 0 && (plan.collection.kind !== 'explicit'
+        || !this.#edgeProjectionAllowedCollection(plan.collection)))) {
+      return false
     }
-    const fields = [...new Set(['id', 'name', 'entity', ...spec.fields])]
-    const edgeFields = [...spec.edgeFields]
+    const { filter, limit, offset } = options
+    let filterPredicate: SqlFragment | undefined
+    let fields: readonly string[]
     let edge: SqlFragment | undefined
     try {
-      edge = edgeFields.length === 0
-        ? undefined
-        : this.#edgeProjection(plan, edgeFields, quote(plan.targetAlias))
+      if (record) {
+        fields = recordFields(plan, spec.fields)
+        if (filter !== undefined) {
+          const predicate = this.#recordPredicate(plan, filter)
+          if (predicate.sql !== '') filterPredicate = predicate as SqlFragment
+        }
+      } else {
+        fields = [...new Set(['id', 'name', 'entity', ...spec.fields])]
+        if (filter !== undefined) {
+          const scope = this.#scopeForCollection(plan, collectionKey(node.path, spec.collection.name))
+          filterPredicate = this.#collectionFilterPredicate(plan, filter, scope)
+        }
+        if (spec.edgeFields.size > 0 && plan.targetAlias !== undefined) {
+          edge = this.#edgeProjection(plan, [...spec.edgeFields], quote(plan.targetAlias))
+        }
+      }
     } catch {
       return false
     }
@@ -3086,7 +2861,7 @@ class QueryProjection {
       ? roots
       : this.#ensureBatchParentSelection(node, roots)
     this.#flushReachable()
-    const suffix = this.#nextAlias('fb')
+    const suffix = this.#nextAlias(record ? 'fr' : 'fb')
     const baseCte = quote(`flat_base_${suffix}`)
     const itemsCte = quote(`flat_items_${suffix}`)
     const parentAlias = node.context.baseAlias
@@ -3094,29 +2869,33 @@ class QueryProjection {
     const collectionPredicate = plan.predicate === undefined
       ? undefined
       : sqlConcat([' AND (', plan.predicate as SqlFragment, ')'])
-    let filterProjection: SqlFragment | undefined
-    if (filterPredicate !== undefined) {
-      filterProjection = sqlConcat([
-        sqlText(', (CASE WHEN ('),
-        filterPredicate,
-        sqlText(`) THEN TRUE ELSE FALSE END) AS ${quote('__raw_filter')}, `),
-        sqlText('(CASE WHEN ('),
-        filterMatched,
-        sqlText(`) THEN TRUE ELSE FALSE END) AS ${quote('__raw_filter_matched')}`),
-      ], '')
-    }
+    const filterColumn = record ? '__batch_filter' : '__raw_filter'
+    const filterExpression = sqlText(`) THEN TRUE ELSE FALSE END) AS ${quote(filterColumn)}`)
+    const filterProjection = filterPredicate === undefined
+      ? undefined
+      : sqlConcat([sqlText(', (CASE WHEN ('), filterPredicate, filterExpression], '')
     const edgeProjection = edge === undefined
       ? undefined
       : sqlConcat([sqlText(', '), edge, sqlText(` AS ${quote('__edge')}`)], '')
     const relationshipAlias = plan.relationshipAlias
-    const remote = plan.targetEndpoint
-    const splitTarget = relationshipAlias !== undefined
-      && plan.relationship !== undefined
-      && remote !== undefined
+    const remote = plan.collection.persistence.kind === 'relationship' ? plan.collection.persistence.remote : undefined
+    let baseQuery: SqlFragment
+    if (record) {
+      if (relationshipAlias === undefined) return false
+      const sourceCte = this.#ensureFlatSource(plan, parentSource, parentAlias)
+      const selected = [...new Set([...fields, ...collectionIdentity(plan.collection)])]
+        .map(name => `${recordColumn(plan, name)} AS ${quote(name)}`)
+        .join(', ')
+      baseQuery = sqlConcat([
+        sqlText(`SELECT ${quote('__parent_id')}, ${selected}`),
+        filterProjection,
+        sqlText(` FROM ${sourceCte} AS ${quote(relationshipAlias)}`),
+      ], '')
+    } else if (
+      relationshipAlias !== undefined && remote !== undefined && plan.targetAlias !== undefined
       && spec.edgeFields.size === 0
       && (filterPredicate === undefined || !filterPredicate.sql.includes(quote(relationshipAlias)))
-    let baseQuery: SqlFragment
-    if (splitTarget && relationshipAlias !== undefined && plan.relationship !== undefined && remote !== undefined) {
+    ) {
       /*
        * Materialize the owned edges once, then authorize each distinct target
        * once. A many-to-one edge set (for example, many rows pointing at one
@@ -3144,10 +2923,12 @@ class QueryProjection {
           `ON ${targetAlias}.${quote('id')} = ${quote('__edge_row')}.${quote(`${remote.field}.id`)}`),
       ], '')
     } else {
+      const targetAlias = plan.targetAlias
+      if (targetAlias === undefined) return false
       baseQuery = sqlConcat([
         sqlText(`SELECT ${parentId} AS ${quote('__parent_id')}, `),
-        sqlText(`${quote(plan.targetAlias)}.${quote('id')} AS ${quote('__item_id')}, `),
-        sqlText(`${quote(plan.targetAlias)}.*`),
+        sqlText(`${quote(targetAlias)}.${quote('id')} AS ${quote('__item_id')}, `),
+        sqlText(`${quote(targetAlias)}.*`),
         edgeProjection,
         filterProjection,
         sqlText(` FROM ${plan.relation} `),
@@ -3156,62 +2937,32 @@ class QueryProjection {
         collectionPredicate,
       ], '')
     }
-    const selectedPath = plan.resultType === 'entity'
-      && plan.ownerId !== undefined
-      && plan.targetAlias !== undefined
-      && (filterPredicate !== undefined || limit !== null || offset > 0)
-    if (!selectedPath) {
-      this.#batchDefinitions.push(sqlConcat([
-        sqlText(`${baseCte} AS MATERIALIZED (`),
-        baseQuery,
-        sqlText(')'),
-      ], ''))
-      this.#markAvailable(baseCte)
-    }
+    const filtered = filterPredicate !== undefined
+    const selectedPath = filtered || limit !== null || offset > 0
+    const population = selectedPath && !record ? quote(`flat_unique_${suffix}`) : baseCte
+    this.#batchDefinitions.push(selectedPath && !record
+      ? this.#dedupeRowsDefinition(population, baseQuery, filtered)
+      : sqlConcat([sqlText(`${population} AS MATERIALIZED (`), baseQuery, sqlText(')')], ''))
+    this.#markAvailable(population)
     this.#flushReachable()
-    const selectedCte = quote(`flat_selected_${suffix}`)
-    const uniqueBaseCte = quote(`flat_unique_${suffix}`)
-    const pageOffset = offset > 0 || limit !== null ? sqlParameter(offset) : undefined
-    const pageLimit = limit === null ? undefined : sqlParameter(limit)
-    const selectedBase = selectedPath ? selectedCte : baseCte
-    const rowsBase = selectedBase
+
+    const itemOrder = record ? parseCollectionOrder(plan) : [{ direction: 'ASC' as const, name: '__item_id' }]
+    const eligible = sqlText(`SELECT * FROM ${population}` +
+      (filtered ? ` WHERE ${quote('__batch_filter')} IS TRUE` : ''))
+    const page = collectionIdentityPage(eligible, itemOrder, limit, offset, '__parent_id')
+    const countSource = selectedPath ? population : undefined
+    if (record) {
+      const itemFields = fields.map(name => `${quoteLiteral(name)}, ${quote('__item')}.${quote(name)}`).join(', ')
+      const builder = `json_build_object(${itemFields})`
+      const aggregate = this.#flatAggregateDefinitions(itemsCte, page, itemOrder, countSource, filtered, builder)
+      this.#batchDefinitions.push(aggregate)
+      this.#projectFlatEnvelope(node, spec, itemsCte)
+      return true
+    }
+    const selectedBase = selectedPath ? quote(`flat_selected_${suffix}`) : population
     if (selectedPath) {
-      this.#batchDefinitions.push(this.#dedupeRowsDefinition(
-        uniqueBaseCte,
-        baseQuery,
-        filterPredicate !== undefined,
-      ))
-      this.#markAvailable(uniqueBaseCte)
-      const selectedSource: SqlFragment = filterPredicate === undefined
-        ? sqlConcat([sqlText(`SELECT * FROM ${uniqueBaseCte}`)])
-        : sqlConcat([sqlText(`SELECT * FROM ${uniqueBaseCte} ` +
-          `WHERE ${quote('__batch_filter')} IS TRUE`)])
-      let selectedQuery: SqlFragment
-      if (limit === null && offset === 0) {
-        selectedQuery = selectedSource
-      } else {
-        let selectedPage: SqlFragment
-        if (limit === null) {
-          selectedPage = sqlConcat([sqlText(`${quote('__selected_ordinal')} > `), pageOffset as SqlFragment])
-        } else {
-          selectedPage = sqlConcat([
-            sqlText(`${quote('__selected_ordinal')} - `), pageOffset as SqlFragment,
-            sqlText(' BETWEEN 1 AND '), pageLimit as SqlFragment,
-          ])
-        }
-        selectedQuery = sqlConcat([
-          sqlText(`SELECT * FROM (SELECT ${quote('__selected_source')}.*, `),
-          sqlText(`row_number() OVER (PARTITION BY ${quote('__parent_id')} ` +
-            `ORDER BY ${quote('__item_id')}) AS ${quote('__selected_ordinal')} `),
-          sqlText(`FROM (${selectedSource.sql}) AS ${quote('__selected_source')}) ` +
-            `AS ${quote('__selected')} WHERE `),
-          selectedPage,
-        ])
-      }
-      this.#batchDefinitions.push(
-        sqlConcat([sqlText(`${selectedCte} AS MATERIALIZED (`), selectedQuery, sqlText(')')], ''),
-      )
-      this.#markAvailable(selectedCte)
+      this.#batchDefinitions.push(sqlConcat([sqlText(`${selectedBase} AS MATERIALIZED (`), page, sqlText(')')], ''))
+      this.#markAvailable(selectedBase)
     }
     const childRoot = this.#nextAlias('fi')
     const child = new QueryProjection(
@@ -3238,336 +2989,72 @@ class QueryProjection {
         : sqlText(`SELECT DISTINCT ON (${quote(childRoot)}.${quote('__parent_id')}, ` +
           `${quote(childRoot)}.${quote('__item_id')}) `),
       rowColumns,
-      sqlText(` FROM ${rowsBase} ${quote(childRoot)} `),
+      sqlText(` FROM ${selectedBase} ${quote(childRoot)} `),
       ...child.joins,
     ])
-    const aggregate = this.#flatAggregateDefinitions({
-      baseCte,
-      countsRowsCte: selectedPath ? uniqueBaseCte : undefined,
-      itemQuery,
-      itemsCte,
-      limit,
-      matchedQuery: filterPredicate === undefined
-        ? undefined
-        : sqlConcat([sqlText(`SELECT * FROM ${uniqueBaseCte} WHERE ` +
-          `${quote('__batch_filter_matched')} IS TRUE`)]),
-      matchedRowsSource: selectedPath && filterPredicate === undefined ? uniqueBaseCte : undefined,
-      offset,
-      pageLimit,
-      pageOffset,
-      prePaged: selectedPath,
-    })
-    this.#batchDefinitions.push(...aggregate.definitions)
-    this.#projectFlatEnvelope(node, spec, { hydrateItem, itemsCte })
+    const aggregate = this.#flatAggregateDefinitions(itemsCte, itemQuery, itemOrder, countSource, filtered)
+    this.#batchDefinitions.push(aggregate)
+    this.#projectFlatEnvelope(node, spec, itemsCte, hydrateItem)
     return true
   }
 
   /**
-   * Add one relationship-record collection as a flattened base/aggregate chain.
-   * @param node - Projection occurrence owning the collection.
-   * @param spec - Requested record fields.
-   * @param plan - Collection relation plan.
-   * @returns Whether the flattened record plan was emitted.
+   * Aggregate one item page per parent. A filtered or paged collection counts
+   * its complete identity population in one pass, including parents with no items.
+   * @param itemsCte - Output relation.
+   * @param items - Selected item projection.
+   * @param orderings - Stable identity order.
+   * @param population - Complete population when the items are a subset.
+   * @param filtered - Whether the population carries a match flag.
+   * @param builder - Record projection excluding ordering-only endpoints.
+   * @returns Materialized collection envelope.
    */
-  #addFlatRecordCollection(
-    node: ProjectionNode,
-    spec: ProjectedCollectionSpec,
-    plan: CollectionRelationPlan,
-  ): boolean {
-    if (plan.collection.kind !== 'explicit'
-      || plan.relationship === undefined
-      || plan.relationshipAlias === undefined
-      || plan.ownerId === undefined) return false
-    const semantics = this.#collectionSemantics(spec, plan)
-    const { filter: filterText, limit, offset } = semantics
-    if (limit !== null && (!Number.isInteger(limit) || limit < 0)) return false
-    if (!Number.isInteger(offset) || offset < 0) return false
-    let fields: readonly string[]
-    const identity = semantics.identity
-    let filter: ReturnType<typeof SQL.where> | undefined
-    let filterMatched: ReturnType<typeof SQL.where> | undefined
-    try {
-      fields = recordFields(plan, spec.fields)
-      filter = filterText === undefined ? undefined : this.#recordPredicate(plan, filterText)
-      filterMatched = filterText === undefined ? undefined : this.#recordPredicate(plan, filterText)
-    } catch {
-      return false
-    }
-    this.#relations.materialize([this.root.definition.name, plan.target.name])
-    const selectedNames = [...new Set([...fields, ...identity])]
-    const selected = selectedNames
-      .map(name => `${recordColumn(plan, name)} AS ${quote(name)}`)
-      .join(', ')
-    const roots = this.#ensureBatchRootSelection()
-    this.#flushReachable()
-    const parentSource = node.path.length === 0
-      ? roots
-      : this.#ensureBatchParentSelection(node, roots)
-    this.#flushReachable()
-    const suffix = this.#nextAlias('fr')
-    const baseCte = quote(`flat_base_${suffix}`)
-    const itemsCte = quote(`flat_items_${suffix}`)
-    const filterPredicate = filter === undefined || filter.sql === ''
-      ? undefined
-      : filter as SqlFragment
-    const matchedPredicate = filterMatched === undefined || filterMatched.sql === ''
-      ? undefined
-      : filterMatched as SqlFragment
-    let filterProjection: SqlFragment | undefined
-    if (filterPredicate !== undefined) {
-      filterProjection = sqlConcat([
-        sqlText(', (CASE WHEN ('),
-        filterPredicate,
-        sqlText(`) THEN TRUE ELSE FALSE END) AS ${quote('__batch_filter')}, `),
-        sqlText('(CASE WHEN ('),
-        matchedPredicate,
-        sqlText(`) THEN TRUE ELSE FALSE END) AS ${quote('__batch_filter_matched')}`),
-      ], '')
-    }
-    const sourceCte = this.#ensureFlatSource(plan, parentSource, node.context.baseAlias)
-    this.#batchDefinitions.push(sqlConcat([
-      sqlText(`${baseCte} AS MATERIALIZED (`),
-      sqlText(`SELECT ${quote('__parent_id')}, ${selected}`),
-      filterProjection,
-      sqlText(` FROM ${sourceCte} AS ${quote(plan.relationshipAlias)}`),
-      sqlText(')'),
-    ], ''))
-    this.#markAvailable(baseCte)
-    const itemFields = fields
-      .map(name => `${quoteLiteral(name)}, ${quote('__item')}.${quote(name)}`)
-      .join(', ')
-    const itemOrder = identity.map(name => `${quote('__child')}.${quote(name)}`).join(', ')
-    let rowsSource = baseCte
-    let matchedQuery: SqlFragment | undefined
-    let selectedPath = false
-    if (filterPredicate !== undefined) {
-      selectedPath = true
-      const selectedCte = quote(`flat_selected_${suffix}`)
-      const selectedSource = sqlConcat([
-        sqlText(`SELECT * FROM ${baseCte} WHERE ${quote('__batch_filter')} IS TRUE`),
-      ])
-      const offsetSlot = sqlValue(offset)
-      const limitSlot = limit === null ? undefined : sqlValue(limit)
-      let selectedQuery: SqlFragment
-      if (limit === null && offset === 0) {
-        selectedQuery = selectedSource
-      } else {
-        let selectedPage: SqlFragment
-        if (limit === null) {
-          selectedPage = sqlConcat([sqlText(`${quote('__selected_ordinal')} > `), offsetSlot])
-        } else {
-          selectedPage = sqlConcat([
-            sqlText(`${quote('__selected_ordinal')} - `), offsetSlot,
-            sqlText(' BETWEEN 1 AND '), limitSlot as SqlFragment,
-          ])
-        }
-        selectedQuery = sqlConcat([
-          sqlText(`SELECT * FROM (SELECT ${quote('__selected_source')}.*, `),
-          sqlText(`row_number() OVER (PARTITION BY ${quote('__parent_id')} ` +
-            `ORDER BY ${itemOrder.replaceAll(quote('__child'), quote('__selected_source'))}) ` +
-            `AS ${quote('__selected_ordinal')} `),
-          sqlText(`FROM (${selectedSource.sql}) AS ${quote('__selected_source')}) ` +
-            `AS ${quote('__selected')} WHERE `),
-          selectedPage,
-        ])
-      }
-      this.#batchDefinitions.push(
-        sqlConcat([sqlText(`${selectedCte} AS MATERIALIZED (`), selectedQuery, sqlText(')')], ''),
-      )
-      this.#markAvailable(selectedCte)
-      matchedQuery = sqlText(
-        `SELECT * FROM ${baseCte} WHERE ${quote('__batch_filter_matched')} IS TRUE`,
-      )
-      rowsSource = selectedCte
-    }
-    const aggregate = this.#flatAggregateDefinitions({
-      baseCte,
-      countsRowsCte: baseCte,
-      itemBuilder: `json_build_object(${itemFields})`,
-      itemOrder,
-      itemQuery: sqlConcat([sqlText(`SELECT * FROM ${rowsSource}`)]),
-      itemsCte,
-      limit,
-      matchedQuery,
-      offset,
-      prePaged: selectedPath,
-    })
-    this.#batchDefinitions.push(...aggregate.definitions)
-    this.#projectFlatEnvelope(node, spec, { itemsCte })
-    return true
-  }
-
-  /**
-   * Emit one flat collection item envelope, including its counts.
-   *
-   * The item row query is inlined into the envelope so PostgreSQL sees one
-   * materialized aggregate per collection instead of separate rows, counts,
-   * matched, and item CTEs. Filtered and matched domains still read their own
-   * sources when they differ from the item page.
-   * @param options - Item query, count domains, and paging scope.
-   * @param options.baseCte - Unfiltered base identity relation.
-   * @param options.countsRowsCte - Optional source rows for the total count.
-   * @param options.itemBuilder - Optional JSON object field list for record rows.
-   * @param options.itemOrder - Optional item ordering expression for record rows.
-   * @param options.itemQuery - Complete item row query without paging.
-   * @param options.itemsCte - JSON item CTE name.
-   * @param options.limit - Page size.
-   * @param options.matchedQuery - Optional matched-row query fragment.
-   * @param options.matchedRowsSource - Optional precomputed matched-row CTE.
-   * @param options.offset - Page offset.
-   * @param options.pageLimit - Optional shared bound limit slot.
-   * @param options.pageOffset - Optional shared bound offset slot.
-   * @param options.prePaged - Whether the item query is already filtered and paged.
-   * @returns The items CTE definition.
-   */
-  #flatAggregateDefinitions(options: {
-    readonly baseCte: string,
-    readonly countsRowsCte?: string,
-    readonly itemBuilder?: string,
-    readonly itemOrder?: string,
-    readonly itemQuery: SqlFragment,
-    readonly itemsCte: string,
-    readonly limit: number | null,
-    readonly matchedQuery?: SqlFragment,
-    readonly matchedRowsSource?: string,
-    readonly offset: number,
-    readonly pageLimit?: SqlFragment,
-    readonly pageOffset?: SqlFragment,
-    readonly prePaged?: boolean,
-  }): { readonly definitions: SqlFragment[] } {
-    const {
-      baseCte,
-      countsRowsCte,
-      itemBuilder,
-      itemOrder,
-      itemQuery,
-      itemsCte,
-      limit,
-      matchedQuery,
-      matchedRowsSource,
-      offset,
-      pageLimit,
-      pageOffset,
-      prePaged,
-    } = options
-    const unpaged = limit === null && offset === 0
-    const directRows = unpaged || prePaged === true
-    const offsetSlot = pageOffset ?? sqlValue(offset)
-    const limitSlot = pageLimit ?? (limit === null ? undefined : sqlValue(limit))
-    const ordered = itemOrder ?? `${quote('__child')}.${quote('__item_id')}`
-    const built = itemBuilder ?? `row_to_json(${quote('__item')})`
-    const itemOrderExpression = ordered.replaceAll(quote('__child'), quote('__item'))
+  #flatAggregateDefinitions(
+    itemsCte: string,
+    items: SqlFragment,
+    orderings: readonly CollectionOrdering[],
+    population: string | undefined,
+    filtered: boolean,
+    builder = 'row_to_json("__item")',
+  ): SqlFragment {
+    const parent = quote('__parent_id')
     const itemGroup = quote('__item_group')
     const counts = quote('__counts')
-    const matched = quote('__matched')
-    const local: SqlFragment[] = []
-    const itemRows: SqlFragment = sqlConcat([sqlText('('), itemQuery, sqlText(')')])
-    const matchedRows: SqlFragment = matchedQuery === undefined
-      ? matchedRowsSource === undefined ? itemRows : sqlText(matchedRowsSource)
-      : sqlConcat([sqlText('('), matchedQuery, sqlText(')')])
-    const countsFromItems = unpaged
-      && matchedQuery === undefined
-      && matchedRowsSource === undefined
-      && (countsRowsCte === undefined || countsRowsCte === baseCte)
-    if (!countsFromItems) {
-      local.push(
-        sqlConcat([
-          sqlText(`${counts} AS MATERIALIZED (SELECT ${quote('__parent_id')}, ` +
-            `count(*)::int AS ${quote('__total')} FROM ${countsRowsCte ?? baseCte} ` +
-            `GROUP BY ${quote('__parent_id')})`),
-        ]),
-        sqlConcat([
-          sqlText(`${matched} AS MATERIALIZED (SELECT ${quote('__parent_id')}, ` +
-            `count(*)::int AS ${quote('__matched')} FROM `),
-          matchedRows,
-          sqlText(` GROUP BY ${quote('__parent_id')})`),
-        ]),
-      )
-    }
-    let aggregate: SqlFragment
-    if (directRows) {
-      aggregate = sqlConcat([
-        sqlText(`${quote('__parent_id')}, COALESCE(json_agg(${built} ` +
-          `ORDER BY ${itemOrderExpression}), '[]'::json) AS ${quote('__items')}`),
-        countsFromItems
-          ? sqlText(`, count(*)::int AS ${quote('__total')}, ` +
-            `count(*)::int AS ${quote('__matched')}`)
-          : undefined,
-        sqlText(' FROM '),
-        itemRows,
-        sqlText(` AS ${quote('__item')} GROUP BY ${quote('__parent_id')}`),
-      ])
-    } else {
-      const pageParts: SqlFragment[] = [
-        sqlText(`${quote('__ordinal')} - `),
-        offsetSlot,
-        sqlText(' BETWEEN 1 AND '),
-        limitSlot as SqlFragment,
-      ]
-      const page = limit === null
-        ? sqlConcat([sqlText(`${quote('__ordinal')} > `), offsetSlot])
-        : sqlConcat(pageParts)
-      aggregate = sqlConcat([
-        sqlText(`${quote('__parent_id')}, ` +
-          `COALESCE(json_agg(${built} ORDER BY ${quote('__item')}.${quote('__ordinal')}) ` +
-          'FILTER (WHERE '),
-        page,
-        sqlText(`), '[]'::json) AS ${quote('__items')} ` +
-          'FROM (SELECT row_number() OVER (' +
-          `PARTITION BY ${quote('__parent_id')} ORDER BY ${ordered}) ` +
-          `AS ${quote('__ordinal')}, ${quote('__child')}.* FROM `),
-        itemRows,
-        sqlText(` AS ${quote('__child')}) AS ${quote('__item')} ` +
-          `GROUP BY ${quote('__parent_id')}`),
-      ])
-    }
-    local.push(sqlConcat([
-      sqlText(`${itemGroup} AS MATERIALIZED (SELECT `),
+    const aggregate = collectionItems(orderings, builder)
+    const group = sqlConcat([
+      sqlText(`${itemGroup} AS MATERIALIZED (SELECT ${parent}, `),
       aggregate,
-      sqlText(')'),
-    ]))
-    let select: SqlFragment
-    if (countsFromItems) {
-      select = sqlText(`SELECT ${quote('__parent_id')}, ${quote('__items')}, ` +
-        `${quote('__matched')}, ${quote('__total')} FROM ${itemGroup}`)
-    } else {
-      select = sqlConcat([
-        sqlText(`SELECT ${quote('__parents')}.${quote('__parent_id')}, ` +
-          `COALESCE(${itemGroup}.${quote('__items')}, '[]'::json) AS ${quote('__items')}, ` +
-          `COALESCE(${matched}.${quote('__matched')}, 0) AS ${quote('__matched')}, ` +
-          `COALESCE(${counts}.${quote('__total')}, 0) AS ${quote('__total')} ` +
-          `FROM (SELECT ${quote('__parent_id')} FROM ${itemGroup} UNION ` +
-          `SELECT ${quote('__parent_id')} FROM ${counts}) AS ${quote('__parents')} ` +
-          `LEFT JOIN ${itemGroup} ON ${itemGroup}.${quote('__parent_id')} = ` +
-          `${quote('__parents')}.${quote('__parent_id')} ` +
-          `LEFT JOIN ${counts} ON ${counts}.${quote('__parent_id')} = ` +
-          `${quote('__parents')}.${quote('__parent_id')} ` +
-          `LEFT JOIN ${matched} ON ${matched}.${quote('__parent_id')} = ` +
-          `${quote('__parents')}.${quote('__parent_id')}`),
+      population === undefined ? sqlText(', count(*)::int AS "__total", count(*)::int AS "__matched"') : undefined,
+      sqlText(' FROM ('),
+      items,
+      sqlText(`) AS "__item" GROUP BY ${parent})`),
+    ])
+    if (population === undefined) {
+      return sqlConcat([
+        sqlText(`${itemsCte} AS MATERIALIZED (WITH `), group,
+        sqlText(` SELECT ${parent}, "__items", "__matched", "__total" FROM ${itemGroup})`),
       ])
     }
-    return {
-      definitions: [sqlConcat([
-        sqlText(`${itemsCte} AS MATERIALIZED (WITH `),
-        sqlConcat(local, ', '),
-        sqlText(' '),
-        select,
-        sqlText(')'),
-      ])],
-    }
+    const matched = filtered ? 'count(*) FILTER (WHERE "__batch_filter" IS TRUE)::int' : 'count(*)::int'
+    return sqlConcat([
+      sqlText(`${itemsCte} AS MATERIALIZED (WITH ${counts} AS MATERIALIZED (` +
+        `SELECT ${parent}, count(*)::int AS "__total", ${matched} AS "__matched" ` +
+        `FROM ${population} GROUP BY ${parent}), `),
+      group,
+      sqlText(` SELECT ${counts}.${parent}, COALESCE(${itemGroup}."__items", '[]'::json) AS "__items", ` +
+        `${counts}."__matched", ${counts}."__total" FROM ${counts} LEFT JOIN ${itemGroup} USING (${parent}))`),
+    ])
   }
 
   /**
    * Emit the canonical distinct member relation for a batched collection.
    *
    * `source` must expose `__parent_id`, `__item_id`, and the member columns.
-   * When filters are present it must also expose `__raw_filter` and
-   * `__raw_filter_matched`; the caller owns how those raw flags are computed.
-   * Duplicate edges are collapsed only after both existential flags are
-   * aggregated, so independent item and matched matches survive.
+   * Collapse duplicate edges after evaluating the filter so any matching
+   * edge makes the entity eligible for both the matched count and the page.
    * @param name - CTE name.
    * @param source - Raw member row query.
-   * @param filtered - Whether independent filter flags are present.
+   * @param filtered - Whether the member filter is present.
    * @returns The deduplicated member CTE definition.
    */
   #dedupeRowsDefinition(name: string, source: SqlFragment, filtered: boolean): SqlFragment {
@@ -3578,9 +3065,7 @@ class QueryProjection {
       sqlText(`${name} AS MATERIALIZED (SELECT DISTINCT ON (${partition}) *`),
       filtered
         ? sqlText(`, bool_or(${quote('__raw_filter')}) OVER (PARTITION BY ${partition}) ` +
-          `AS ${quote('__batch_filter')}, ` +
-          `bool_or(${quote('__raw_filter_matched')}) OVER (PARTITION BY ${partition}) ` +
-          `AS ${quote('__batch_filter_matched')}`)
+          `AS ${quote('__batch_filter')}`)
         : undefined,
       sqlText(' FROM ('),
       source,
@@ -3592,17 +3077,14 @@ class QueryProjection {
    * Add one flat collection envelope to the owning projection.
    * @param node - Projection occurrence owning the collection.
    * @param spec - Requested collection projection.
-   * @param plan - Emitted item and count CTE names, plus item hydration.
-   * @param plan.hydrateItem - Hydrate one selected item row.
-   * @param plan.itemsCte - JSON item CTE name.
+   * @param itemsCte - JSON item CTE name.
+   * @param hydrateItem - Hydrate one selected item row.
    */
   #projectFlatEnvelope(
     node: ProjectionNode,
     spec: ProjectedCollectionSpec,
-    plan: {
-      readonly hydrateItem?: (row: Record<string, unknown>) => Record<string, unknown>,
-      readonly itemsCte: string,
-    },
+    itemsCte: string,
+    hydrateItem?: (row: Record<string, unknown>) => Record<string, unknown>,
   ): void {
     const alias = columnAlias(node.path, spec.collection.name)
     const matchedAlias = `${alias}__matched`
@@ -3610,7 +3092,7 @@ class QueryProjection {
     const joinAlias = this.#nextAlias('bc')
     const ownerAlias = quote(node.context.baseAlias)
     this.joins.push(sqlText(
-      `LEFT JOIN ${plan.itemsCte} ${quote(joinAlias)} ` +
+      `LEFT JOIN ${itemsCte} ${quote(joinAlias)} ` +
       `ON ${quote(joinAlias)}.${quote('__parent_id')} = ${ownerAlias}.${quote('id')}`,
     ))
     this.columns.push(sqlText(
@@ -3622,6 +3104,26 @@ class QueryProjection {
     this.columns.push(sqlText(
       `COALESCE(${quote(joinAlias)}.${quote('__total')}, 0) AS ${quote(totalAlias)}`,
     ))
+    this.#projectCollection(node, spec, alias, matchedAlias, totalAlias, hydrateItem)
+  }
+
+  /**
+   * Hydrate the same logical collection envelope from either physical plan.
+   * @param node - Owning projection.
+   * @param spec - Collection being projected.
+   * @param alias - Item array column.
+   * @param matchedAlias - Unpaginated matched count column.
+   * @param totalAlias - Unfiltered count column.
+   * @param hydrateItem - Item hydration for projected fields.
+   */
+  #projectCollection(
+    node: ProjectionNode,
+    spec: ProjectedCollectionSpec,
+    alias: string,
+    matchedAlias: string,
+    totalAlias: string,
+    hydrateItem?: (row: Record<string, unknown>) => Record<string, unknown>,
+  ): void {
     node.projectedCollections.push({
       alias,
       hydrate: row => {
@@ -3629,14 +3131,14 @@ class QueryProjection {
         const entries = Array.isArray(raw)
           ? raw
           : typeof raw === 'string' ? JSON.parse(raw) as unknown[] : []
-        const matchedTotal = Number(row[matchedAlias] ?? 0)
+        const matched = Number(row[matchedAlias] ?? 0)
         return {
-          $matched: matchedTotal,
-          $total: Number(row[totalAlias] ?? matchedTotal),
+          $matched: matched,
+          $total: Number(row[totalAlias] ?? matched),
           items: entries.map(entry => {
             const record = entry as Record<string, unknown>
-            if (plan.hydrateItem === undefined) return record
-            const hydrated = plan.hydrateItem(record)
+            if (hydrateItem === undefined) return record
+            const hydrated = hydrateItem(record)
             const edge = record.__edge
             if (edge !== undefined && edge !== null && typeof edge === 'object') {
               Object.assign(hydrated, edge)
@@ -3659,73 +3161,55 @@ class QueryProjection {
    * assembly. Adapters own only physical row retrieval and hydration.
    * @param node - Projection occurrence owning the collection.
    * @param spec - Requested target and record fields.
+   * @param plan - SQL relation for the collection occurrence.
+   * @param key - Collection path.
+   * @param options - Effective collection directives.
    */
-  #addProjectedCollection(node: ProjectionNode, spec: ProjectedCollectionSpec): void {
-    const key = collectionKey(node.path, spec.collection.name)
-    const plan = this.#collectionPlan(spec.collection, node.context.baseAlias, key)
-    const semantics = this.#collectionSemantics(spec, plan)
-    const { filter, limit, offset, orderBy } = semantics
-    if (limit !== null && (!Number.isInteger(limit) || limit < 0)) {
-      throw new Error(`Collection "${key}" $limit must be a non-negative integer or null`)
-    }
-    if (!Number.isInteger(offset) || offset < 0) {
-      throw new Error(`Collection "${key}" $offset must be a non-negative integer`)
-    }
+  #addProjectedCollection(
+    node: ProjectionNode,
+    spec: ProjectedCollectionSpec,
+    plan: CollectionRelationPlan,
+    key: string,
+    options: ReturnType<typeof collectionOptions>,
+  ): void {
+    const { filter, limit, offset, orderBy } = options
     const effective: ProjectedCollectionSpec = {
       ...spec,
       limit,
       offset,
       ...(orderBy === undefined ? {} : { orderBy }),
     }
-    const adapter = plan.resultType === 'record'
+    const adapter = plan.collection.persistence.kind === 'record'
       ? this.#recordMember(plan, effective)
       : this.#entityMember(plan, effective, key)
-    const countAdapter = plan.resultType === 'record'
-      ? this.#recordMember(plan, effective, true)
-      : this.#entityMember(plan, effective, key, true)
     const orderings = collectionOrderings(plan, effective.orderBy, adapter)
     const matched = adapter.compile(filter)
-    const matchedForCount = countAdapter.compile(filter)
-    const total = filter === undefined ? undefined : countAdapter.compile(undefined)
-    const matchedCount = semantics.count(matchedForCount)
-    const totalCount = total === undefined ? undefined : semantics.count(total)
-    const page = semantics.page(matched, orderings)
-    const items = semantics.items(page, orderings)
+    const total = this.#collectionCountMember(plan, key)
+    const eligible = filter === undefined ? matched : sqlText('SELECT * FROM "__eligible"')
+    const totalCount = collectionIdentityCount(total)
+    const matchedCount = filter === undefined ? totalCount : collectionIdentityCount(eligible)
+    const page = collectionIdentityPage(eligible, orderings, limit, offset)
+    const items = sqlConcat(['SELECT ', collectionItems(orderings), ' FROM (', page, ') AS "__item"'])
     const alias = columnAlias(node.path, spec.collection.name)
     const matchedAlias = `${alias}__matched`
-    const totalAlias = totalCount === undefined ? matchedAlias : `${alias}__total`
+    const totalAlias = filter === undefined ? matchedAlias : `${alias}__total`
     const lateralAlias = this.#nextAlias('pc')
     const lateral = sqlConcat([
-      'LEFT JOIN LATERAL (SELECT (', items, ') AS "__items", (', matchedCount,
+      'LEFT JOIN LATERAL (',
+      filter === undefined ? undefined : sqlConcat(['WITH "__eligible" AS MATERIALIZED (', matched, ') ']),
+      'SELECT (', items, ') AS "__items", (', matchedCount,
       ') AS "__matched"',
-      totalCount === undefined ? undefined : sqlConcat([', (', totalCount, ') AS "__total"']),
+      filter === undefined ? undefined : sqlConcat([', (', totalCount, ') AS "__total"']),
       ') AS ', quote(lateralAlias), ' ON TRUE',
     ])
     this.joins.push(lateral)
     const lateralRef = sqlText(quote(lateralAlias))
     this.columns.push(sqlFragment`${lateralRef}.${sqlText(quote('__items'))} AS ${sqlText(quote(alias))}`)
     this.columns.push(sqlFragment`${lateralRef}.${sqlText(quote('__matched'))} AS ${sqlText(quote(matchedAlias))}`)
-    if (totalCount !== undefined) {
+    if (filter !== undefined) {
       this.columns.push(sqlFragment`${lateralRef}.${sqlText(quote('__total'))} AS ${sqlText(quote(totalAlias))}`)
     }
-    node.projectedCollections.push({
-      alias,
-      hydrate: row => {
-        const raw = row[alias]
-        const entries = Array.isArray(raw)
-          ? raw
-          : typeof raw === 'string' ? JSON.parse(raw) as unknown[] : []
-        const matchedTotal = Number(row[matchedAlias] ?? 0)
-        return {
-          $matched: matchedTotal,
-          $total: totalCount === undefined ? matchedTotal : Number(row[totalAlias] ?? 0),
-          items: entries.map(entry => matched.hydrate(entry as Record<string, unknown>)),
-        }
-      },
-      matchedAlias,
-      name: spec.collection.name,
-      totalAlias,
-    })
+    this.#projectCollection(node, spec, alias, matchedAlias, totalAlias, matched.hydrate)
   }
 
   /**
@@ -3743,13 +3227,13 @@ class QueryProjection {
     countOnly = false,
   ): CollectionMemberAdapter {
     const target = plan.target
-    const relationship = plan.relationship
+    const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
     const prefix = relationship === undefined ? '' : `${lowerFirst(relationship.name)}.`
     const targetFields = countOnly ? new Set<string>() : new Set(spec.fields)
     const edgeFields = countOnly ? [] : [...spec.edgeFields]
     if (plan.collection.kind === 'explicit' && relationship !== undefined && prefix !== '') {
       const projected = [...targetFields].filter(name => name.startsWith(prefix))
-      if (projected.length > 0 && !this.#edgeProjectionAllowed(plan)) {
+      if (projected.length > 0 && !this.#edgeProjectionAllowedCollection(plan.collection)) {
         throw new Error(
           `Entity collection "${plan.collection.name}" cannot project relationship-owned field ` +
           `"${projected[0]}"; one Entity may map to multiple edges`,
@@ -3759,7 +3243,7 @@ class QueryProjection {
         targetFields.delete(name)
         edgeFields.push(name.slice(prefix.length))
       }
-      if (edgeFields.length > 0 && !this.#edgeProjectionAllowed(plan)) {
+      if (edgeFields.length > 0 && !this.#edgeProjectionAllowedCollection(plan.collection)) {
         throw new Error(
           `Entity collection "${plan.collection.name}" cannot project relationship-owned field ` +
           `"${prefix}${edgeFields[0]}"; one Entity may map to multiple edges`,
@@ -3799,10 +3283,6 @@ class QueryProjection {
         ...query,
         hydrate: row => {
           const hydrated = child.hydrate(row)
-          const edge = row.__edge
-          if (edge !== undefined && edge !== null && typeof edge === 'object') {
-            Object.assign(hydrated, edge)
-          }
           return Object.fromEntries(
             Object.entries(hydrated).filter(([name]) => !orderOnly.has(name)),
           )
@@ -3813,7 +3293,6 @@ class QueryProjection {
     }
     return {
       compile,
-      identity: this.#collectionIdentity(plan),
       orderable: new Set([...fields, ...projectedEdgeFields]),
     }
   }
@@ -3830,11 +3309,11 @@ class QueryProjection {
     spec: ProjectedCollectionSpec,
     countOnly = false,
   ): CollectionMemberAdapter {
-    const relationship = plan.relationship
+    const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
     if (relationship === undefined) {
       throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
     }
-    const identity = this.#collectionIdentity(plan)
+    const identity = collectionIdentity(plan.collection)
     const requested = countOnly
       ? new Set(identity)
       : new Set(recordFields(plan, spec.fields))
@@ -3871,18 +3350,8 @@ class QueryProjection {
     }
     return {
       compile,
-      identity,
       orderable: new Set(fields),
     }
-  }
-
-  /**
-   * Whether relationship-owned projection is unambiguous for one Entity collection.
-   * @param plan - Collection relation plan.
-   * @returns `true` when the owner/target pair is unique per edge.
-   */
-  #edgeProjectionAllowed(plan: CollectionRelationPlan): boolean {
-    return this.#edgeProjectionAllowedCollection(plan.collection)
   }
 
   /**
@@ -3893,9 +3362,9 @@ class QueryProjection {
    * @returns JSON object SQL correlated to the target identity.
    */
   #edgeProjection(plan: CollectionRelationPlan, fields: readonly string[], target = quote('__child')): SqlFragment {
-    const relationship = plan.relationship
+    const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
     const relationshipAlias = plan.relationshipAlias
-    const remote = plan.targetEndpoint
+    const remote = plan.collection.persistence.kind === 'relationship' ? plan.collection.persistence.remote : undefined
     if (relationship === undefined || relationshipAlias === undefined || remote === undefined) {
       throw new Error(`Collection "${plan.collection.name}" has no relationship projection`)
     }
@@ -4626,6 +4095,29 @@ interface CollectionOrdering {
 }
 
 /**
+ * Resolve the effective collection directives shared by batch and fallback paths.
+ * @param spec - Requested collection projection.
+ * @returns Effective limit, offset, and ordering.
+ */
+function collectionOptions(
+  spec: ProjectedCollectionSpec,
+): { readonly filter?: string, readonly limit: number | null, readonly offset: number, readonly orderBy?: OrderBy } {
+  const authored = spec.collection.kind === 'explicit' ? spec.collection : undefined
+  return {
+    filter: spec.filters.size === 0 ? undefined : [...spec.filters].map(value => `(${value})`).join(' $and '),
+    limit: spec.limit !== undefined
+      ? spec.limit
+      : authored?.viaLimit !== undefined ? authored.viaLimit : 3,
+    offset: spec.offset !== undefined
+      ? spec.offset
+      : authored?.viaOffset !== undefined ? authored.viaOffset : 0,
+    ...(spec.orderBy ?? authored?.viaOrderBy) === undefined
+      ? {}
+      : { orderBy: spec.orderBy ?? authored?.viaOrderBy },
+  }
+}
+
+/**
  * Count result identities in one member query.
  *
  * Every member adapter guarantees one row per result identity.
@@ -4644,6 +4136,7 @@ function collectionIdentityCount(member: SqlFragment): SqlFragment {
  * @param orderings - Requested and stable ordering.
  * @param limit - Page size, or null for unlimited.
  * @param offset - Rows to skip.
+ * @param partition - Parent column for a set-oriented page.
  * @returns The ordered and paged identity query.
  */
 function collectionIdentityPage(
@@ -4651,7 +4144,21 @@ function collectionIdentityPage(
   orderings: readonly CollectionOrdering[],
   limit: number | null,
   offset: number,
+  partition?: string,
 ): SqlFragment {
+  if (partition !== undefined) {
+    if (limit === null && offset === 0) return member
+    const order = orderings.map(entry => quote(entry.name)).join(', ')
+    const ordinal = quote('__selected_ordinal')
+    const page = limit === null
+      ? sqlConcat([sqlText(`${ordinal} > `), sqlValue(offset)])
+      : sqlConcat([sqlText(`${ordinal} - `), sqlValue(offset), sqlText(' BETWEEN 1 AND '), sqlValue(limit)])
+    return sqlConcat([
+      sqlText(`SELECT * FROM (SELECT "__selected_source".*, row_number() OVER (PARTITION BY ${quote(partition)} ` +
+        `ORDER BY ${order}) AS ${ordinal} FROM (`),
+      member, sqlText(') AS "__selected_source") AS "__selected" WHERE '), page,
+    ])
+  }
   const order = orderings
     .map(entry => `${quote('__member')}.${quote(entry.name)} ${entry.direction}`)
     .join(', ')
@@ -4663,25 +4170,19 @@ function collectionIdentityPage(
 }
 
 /**
- * Aggregate the paged identities into one JSON item array.
- * @param page - Ordered and paged identity query.
+ * Aggregate the selected identities in stable order for either physical plan.
  * @param orderings - Requested and stable ordering.
- * @returns The JSON array fragment.
+ * @param builder - JSON projection for the selected item.
+ * @returns The JSON array expression.
  */
 function collectionItems(
-  page: SqlFragment,
   orderings: readonly CollectionOrdering[],
+  builder = 'row_to_json("__item")',
 ): SqlFragment {
   const order = orderings
     .map(entry => `${quote('__item')}.${quote(entry.name)} ${entry.direction}`)
     .join(', ')
-  return sqlConcat([
-    'SELECT COALESCE(json_agg(row_to_json("__item")',
-    order === '' ? undefined : sqlConcat([' ORDER BY ', order]),
-    '), \'[]\'::json) FROM (',
-    page,
-    ') AS "__item"',
-  ])
+  return sqlText(`COALESCE(json_agg(${builder}${order === '' ? '' : ` ORDER BY ${order}`}), '[]'::json) AS "__items"`)
 }
 
 /**
@@ -4725,13 +4226,11 @@ function parseCollectionOrder(
   plan: CollectionRelationPlan,
   orderBy?: OrderBy,
 ): readonly CollectionOrdering[] {
-  const identity = plan.resultType === 'record'
-    ? plan.relationship?.between.map(endpoint => endpoint.field) ?? []
-    : ['id']
+  const identity = collectionIdentity(plan.collection)
   const requested = orderBy === undefined
     ? identity
     : Array.isArray(orderBy) ? [...orderBy] : [orderBy]
-  const orderings: CollectionOrdering[] = requested.map(entry => {
+  const orderings = requested.map((entry): CollectionOrdering => {
     if (typeof entry === 'string') {
       const descending = entry.startsWith('-')
       return {
@@ -4753,29 +4252,6 @@ function parseCollectionOrder(
 }
 
 /**
- * Build the projection view for one relationship record.
- *
- * Endpoint columns are exposed as identity scalars so records project flat;
- * physical endpoint columns are resolved by the collection relation itself.
- * @param relationship - Named relationship providing the record shape.
- * @returns A synthetic entity view over the relationship row.
- */
-function recordProjectionView(relationship: RelationshipDefinition): EntityDefinition {
-  const fields = relationshipRecordFields(relationship).map(field => field.projection)
-  return {
-    abstract: false,
-    collections: [],
-    constraints: relationship.constraints,
-    effectiveFields: fields,
-    fields: fields as unknown as FieldDefinition[],
-    inverseFields: [],
-    name: relationship.name,
-    parent: 'Entity',
-    singularNavigations: [],
-  }
-}
-
-/**
  * Resolve one record field to its physical SQL column.
  * @param plan - Record collection relation plan.
  * @param name - Logical endpoint or property name.
@@ -4788,7 +4264,7 @@ function recordColumn(
   name: string,
   alias = plan.relationshipAlias,
 ): string {
-  const relationship = plan.relationship
+  const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
   if (relationship === undefined || alias === undefined) {
     throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
   }
@@ -4807,7 +4283,7 @@ function recordFields(
   plan: CollectionRelationPlan,
   requested: ReadonlySet<string>,
 ): readonly string[] {
-  const relationship = plan.relationship
+  const relationship = plan.collection.kind === 'inverse' ? undefined : plan.collection.relationship
   if (relationship === undefined) {
     throw new Error(`Record collection "${plan.collection.name}" has no relationship source`)
   }
@@ -4851,15 +4327,10 @@ function relationshipProperty(
 ): QueryFieldDefinition | undefined {
   if (collection.kind === 'inverse') return undefined
   if (collection.persistence.kind === 'record') return undefined
-  const relationship = collection.kind === 'relationship' || collection.kind === 'explicit'
-    ? collection.relationship
-    : undefined
-  if (relationship === undefined) return undefined
+  const relationship = collection.relationship
   const property = relationship.fields.find(field => field.name === name)
   if (property === undefined) return undefined
-  const target = collection.target === 'Entity'
-    ? identityDefinition()
-    : entities.entity(collection.target)
+  const target = collectionTarget(collection, value => entities.entity(value))
   if (target?.effectiveFields.some(field => field.name === name)) {
     throw new Error(
       `Ambiguous collection field "${path}": ${collection.target}.${name} and ` +
