@@ -45,9 +45,6 @@ class DialogRow<Value = unknown> extends OverlayEntry<Value> {
 
   busyAction: Promise<void> | null = null
 
-  /** Completion of an explicit replacement, including a request before mount. */
-  pending?: Promise<void>
-
   focusBefore: HTMLElement | null = null
 
   constructor(request: DialogRequest<Value>, hooks: EntryHooks<Value>) {
@@ -236,13 +233,8 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
       delete ordinary.initialValue
       editor.props = { ...editor.props, ...ordinary }
       if (Object.hasOwn(props, 'value')) {
-        const pending = editor.ref.current
-          ? editor.ref.current.replaceCurrent(value)
-          : this.#afterCommit().then(() => editor.ref.current?.replaceCurrent(value))
-        row.pending = pending
-        void pending.then(() => {
-          if (row.pending === pending) row.pending = undefined
-        })
+        if (editor.ref.current) void editor.ref.current.replaceCurrent(value)
+        else this.forceUpdate(() => { void editor.ref.current?.replaceCurrent(value) })
       }
     }
     row.updateOptions(editor
@@ -287,9 +279,10 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
 
     if (!isValidElement(button) && typeof button.resolve === 'function') {
       const resolve = button.resolve
-      if (row.pending) {
+      const pending = row.request.editor?.ref.current?.pendingCurrent
+      if (pending) {
         void this.#runDialogAction(row, async () => {
-          await row.pending
+          await pending
           if (!row.settled && this.#isTopDialog(row)) await row.resolve(resolve()).catch(() => undefined)
         })
         return
@@ -347,8 +340,9 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
   async #confirmEditorDiscard<Value>(row: DialogRow<Value>): Promise<boolean> {
     const editor = row.request.editor
     if (!editor) return true
-    if (row.pending) await row.pending
-    else if (!editor.ref.current) await this.#afterCommit()
+    if (!editor.ref.current) await this.#afterCommit()
+    const pending = editor.ref.current?.pendingCurrent
+    if (pending) await pending
     if (row.settled || !editor.ref.current?.dirty) return true
 
     return await Dialog.confirm({

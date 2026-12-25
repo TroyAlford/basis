@@ -43,6 +43,26 @@ class DraftEditor extends Editor<Draft, HTMLDivElement, { label: string }> {
   }
 }
 
+class ImmediateDraftEditor extends DraftEditor {
+  static displayName = 'ImmediateDraftEditor'
+
+  content() {
+    return (
+      <button
+        type="button"
+        onClick={event => {
+          const dialog = event.currentTarget.closest('dialog')
+          void this.handleField('Same turn', 'name')
+          const buttons = dialog?.querySelectorAll<HTMLButtonElement>('footer button') ?? []
+          Array.from(buttons).find(button => button.textContent === this.props.label)?.click()
+        }}
+      >
+        Edit and finish
+      </button>
+    )
+  }
+}
+
 class DefaultingDraftEditor extends DraftEditor {
   static override initialize(initialValue: Partial<Draft>): Draft {
     return {
@@ -840,6 +860,41 @@ describe('dialog editor lifecycle', () => {
     ok.click()
     expect(await dialog).toEqual(replacement)
     unmount()
+  })
+
+  test('OK in the same event as a field edit resolves the committed value', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const dialog = Dialog.editor(ImmediateDraftEditor, { id: 1, name: '' }, {
+      props: { label: 'OK' },
+    })
+    const edit = await findButton(node, 'Edit and finish')
+    edit.click()
+    expect(await dialog).toEqual({ id: 1, name: 'Same turn' })
+    unmount()
+  })
+
+  test('dismissal in the same event as a field edit requests discard confirmation', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const dialog = Dialog.editor(ImmediateDraftEditor, { id: 1, name: '' }, {
+      props: { label: 'Cancel' },
+    })
+    const edit = await findButton(node, 'Edit and finish')
+    edit.click()
+    const discard = await findButton(node, 'Discard')
+    discard.click()
+    expect(await dialog).toBe(false)
+    unmount()
+  })
+
+  test('teardown settles a mounted replacement and its in-flight dismissal', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const dialog = Dialog.editor(DraftEditor, { id: 1, name: '' }, { props: { label: 'Draft' } })
+    await findInput(node)
+    dialog.update({ props: { value: { id: 2, name: 'External' } } })
+    const dismissal = dialog.dismiss()
+    unmount()
+    expect(await dialog).toBe(false)
+    expect(await dismissal).toBe(false)
   })
 
   test('OK immediately after a replacement resolves the latest value once', async () => {
