@@ -4052,59 +4052,30 @@ function collectionTarget(
   if (typeof ownerId !== 'string') {
     throw new MutationError('infrastructure', `Collection owner ${owner.name} has no identity`)
   }
-  const target = (): CollectionMutationTarget => {
+  const run = async (work: () => Promise<readonly MutationRecord[]>) => {
     options.lifecycle.assertActive()
-    return {
-      add: (...values) => addToCollection(options, owner, ownerId, collection, values),
-      clear: () => clearCollection(options, owner, ownerId, collection),
-      edit: (filter, changes) => editCollection(
-        options,
-        owner,
-        ownerId,
-        collection,
-        filter,
-        changes,
-      ),
-      remove: (...values) => removeFromCollection(
-        options,
-        owner,
-        ownerId,
-        collection,
-        values,
-      ),
-    }
+    return runSavepoint(options.sql, async () => {
+      const items = await work()
+      const total = await collectionTotal(options, owner, ownerId, collection)
+      return { $matched: items.length, $total: total, items }
+    }, undefined, options.lifecycle)
   }
   return {
-    add: async (...values) => target().add(...values),
-    clear: async () => target().clear(),
-    edit: async (filter, changes) => target().edit(filter, changes),
-    remove: async (...values) => target().remove(...values),
+    add: (...values) => run(async () => {
+      if (values.length === 0) return []
+      return collection.kind === 'inverse'
+        ? addReferences(options, collection, ownerId, values)
+        : addRelationships(options, collection, ownerId, values)
+    }),
+    clear: () => run(() => clearCollection(options, ownerId, collection)),
+    edit: (filter, changes) => run(() => editCollection(options, ownerId, collection, filter, changes)),
+    remove: (...values) => run(async () => {
+      if (values.length === 0) return []
+      return collection.kind === 'inverse'
+        ? removeReferences(options, collection, ownerId, values)
+        : removeRelationships(options, collection, ownerId, values)
+    }),
   }
-}
-
-/**
- * Add one or more values or persisted records to a collection.
- * @param options - Canonical definitions and transaction client.
- * @param owner - Owning entity.
- * @param ownerId - Owning identity.
- * @param collection - Collection navigation.
- * @param values - Creation values or persisted records.
- * @returns The collection mutation envelope.
- */
-async function addToCollection(
-  options: MutationOptions,
-  owner: EntityDefinition,
-  ownerId: string,
-  collection: DerivedCollectionDefinition,
-  values: readonly unknown[],
-): Promise<CollectionMutationResult> {
-  if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return runSavepoint(options.sql, async () => {
-    const items = collection.kind === 'inverse'
-      ? await addReferences(options, collection, ownerId, values)
-      : await addRelationships(options, collection, ownerId, values)
-    return collectionResult(options, owner, ownerId, collection, items)
-  }, undefined, options.lifecycle)
 }
 
 /** Prepared add-to-collection descriptor in submitted value order. */
@@ -4346,31 +4317,6 @@ async function addRelationships(
 }
 
 /**
- * Remove one or more records from a collection.
- * @param options - Canonical definitions and transaction client.
- * @param owner - Owning entity.
- * @param ownerId - Owning identity.
- * @param collection - Collection navigation.
- * @param values - Persisted records or identities.
- * @returns The collection mutation envelope.
- */
-async function removeFromCollection(
-  options: MutationOptions,
-  owner: EntityDefinition,
-  ownerId: string,
-  collection: DerivedCollectionDefinition,
-  values: readonly unknown[],
-): Promise<CollectionMutationResult> {
-  if (values.length === 0) return collectionResult(options, owner, ownerId, collection, [])
-  return runSavepoint(options.sql, async () => {
-    const items = collection.kind === 'inverse'
-      ? await removeReferences(options, collection, ownerId, values)
-      : await removeRelationships(options, collection, ownerId, values)
-    return collectionResult(options, owner, ownerId, collection, items)
-  }, undefined, options.lifecycle)
-}
-
-/**
  * Remove multiple reference associations without deleting their entities.
  * @param options - Canonical definitions and transaction client.
  * @param collection - Resolved collection navigation.
@@ -4558,70 +4504,61 @@ async function removeRelationships(
 /**
  * Clear every association in one collection within the actor's mutation population.
  * @param options - Canonical definitions and transaction client.
- * @param owner - Owning entity.
  * @param ownerId - Owning identity.
  * @param collection - Collection navigation.
- * @returns The collection mutation envelope.
+ * @returns The affected records.
  */
 async function clearCollection(
   options: MutationOptions,
-  owner: EntityDefinition,
   ownerId: string,
   collection: DerivedCollectionDefinition,
-): Promise<CollectionMutationResult> {
-  return runSavepoint(options.sql, async () => {
-    const items: MutationRecord[] = []
-    if (collection.kind === 'inverse') {
-      const reference = collection.reference
-      const target = requireEntity(options.entities, collection.target)
-      const edited = await editTarget(
-        options,
-        entityTarget(target),
-        {},
-        { [reference.name]: null },
-        { column: reference.column, value: ownerId },
-        true,
-        true,
-      )
-      items.push(...(edited.records ?? []))
-    } else {
-      const persistence = collection.persistence
-      if (persistence.kind === 'reference') {
-        throw new MutationError('operation', 'Relationship-backed collection has reference persistence')
-      }
-      const removed = await removeTarget(
-        options,
-        relationshipTarget(collection.relationship),
-        {},
-        { column: `${persistence.ownerField}.id`, value: ownerId },
-        true,
-        persistence.restriction,
-      )
-      items.push(...(removed.records ?? []))
+): Promise<readonly MutationRecord[]> {
+  if (collection.kind === 'inverse') {
+    const reference = collection.reference
+    const target = requireEntity(options.entities, collection.target)
+    const edited = await editTarget(
+      options,
+      entityTarget(target),
+      {},
+      { [reference.name]: null },
+      { column: reference.column, value: ownerId },
+      true,
+      true,
+    )
+    return edited.records ?? []
+  } else {
+    const persistence = collection.persistence
+    if (persistence.kind === 'reference') {
+      throw new MutationError('operation', 'Relationship-backed collection has reference persistence')
     }
-    return collectionResult(options, owner, ownerId, collection, items)
-  }, undefined, options.lifecycle)
+    const removed = await removeTarget(
+      options,
+      relationshipTarget(collection.relationship),
+      {},
+      { column: `${persistence.ownerField}.id`, value: ownerId },
+      true,
+      persistence.restriction,
+    )
+    return removed.records ?? []
+  }
 }
 
 /**
  * Edit records through one collection's owning scope.
  * @param options - Canonical definitions and transaction client.
- * @param owner - Owning entity.
  * @param ownerId - Owning identity.
  * @param collection - Collection navigation.
  * @param filter - Existing filter form.
  * @param changes - Field values to patch.
- * @returns The collection mutation envelope.
+ * @returns The affected records.
  */
 async function editCollection(
   options: MutationOptions,
-  owner: EntityDefinition,
   ownerId: string,
   collection: DerivedCollectionDefinition,
   filter: MutationFilter,
   changes: MutationValues,
-): Promise<CollectionMutationResult> {
-  const items: MutationRecord[] = []
+): Promise<readonly MutationRecord[]> {
   if (collection.kind === 'inverse') {
     const reference = collection.reference
     const target = requireEntity(options.entities, collection.target)
@@ -4633,7 +4570,7 @@ async function editCollection(
       { column: reference.column, value: ownerId },
       true,
     )
-    items.push(...(edited.records ?? []))
+    return edited.records ?? []
   } else {
     const persistence = collection.persistence
     if (persistence.kind === 'reference') {
@@ -4649,29 +4586,8 @@ async function editCollection(
       false,
       persistence.restriction,
     )
-    items.push(...(edited.records ?? []))
+    return edited.records ?? []
   }
-  return collectionResult(options, owner, ownerId, collection, items)
-}
-
-/**
- * Build a collection mutation envelope with authoritative totals.
- * @param options - Canonical definitions and transaction client.
- * @param owner - Owning entity.
- * @param ownerId - Owning identity.
- * @param collection - Collection navigation.
- * @param items - Actual affected records.
- * @returns The collection envelope.
- */
-async function collectionResult(
-  options: MutationOptions,
-  owner: EntityDefinition,
-  ownerId: string,
-  collection: DerivedCollectionDefinition,
-  items: readonly MutationRecord[],
-): Promise<CollectionMutationResult> {
-  const total = await collectionTotal(options, owner, ownerId, collection)
-  return { $matched: items.length, $total: total, items }
 }
 
 /**

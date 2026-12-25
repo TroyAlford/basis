@@ -715,23 +715,43 @@ e2e('mutates a relationship-backed collection through its navigator', async ({ d
       items: atlasRoadmapEdges,
     })
 
-    const added = await project.attachmentEntries.add(newEdge)
+    const entries = project.attachmentEntries
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const rollback = new Error('discard temporary edge')
+    const held = sql.savepoint(async nested => {
+      await nested.create('ProjectAttachment', { ...newEdge, project: projects.atlasRoadmap })
+      entered.resolve(undefined)
+      await release.promise
+      throw rollback
+    })
+    await Promise.race([entered.promise, held])
+    const empty = Promise.all([entries.add(), entries.remove()])
+    release.resolve(undefined)
+    await expect(held).rejects.toBe(rollback)
+    expect(await empty).toEqual([
+      { $matched: 0, $total: 5, items: [] },
+      { $matched: 0, $total: 5, items: [] },
+    ])
+
+    const added = await entries.add(newEdge)
     expect(added).toMatchObject({
       $matched: 1,
       $total: 6,
       items: [newEdge],
     })
-    const edited = await project.attachmentEntries.edit(
-      { attachment: attachments.unattachedImage },
-      { quantity: 9 },
-    )
+    const [edited, sibling] = await Promise.all([
+      entries.edit({ attachment: attachments.unattachedImage }, { quantity: 9 }),
+      entries.add(secondEdge),
+    ])
     expect(edited).toMatchObject({
       $matched: 1,
       $total: 6,
       items: [{ ...newEdge, quantity: 9 }],
     })
-    expect(await project.attachmentEntries.remove(added.items[0]))
-      .toMatchObject({ $matched: 1, $total: 5 })
+    expect(sibling).toMatchObject({ $matched: 1, $total: 7, items: [secondEdge] })
+    expect(await entries.remove(added.items[0], sibling.items[0]))
+      .toMatchObject({ $matched: 2, $total: 5 })
 
     const batch = await project.attachmentEntries.add(newEdge, secondEdge)
     expect(batch).toMatchObject({

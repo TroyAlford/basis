@@ -979,6 +979,16 @@ class ManagedDatabase extends PostgresDatabase implements Database {
   }
 
   /**
+   * Reject work after managed shutdown through the same promise as an unconnected pool.
+   * @param callback - Transaction-scoped work.
+   * @returns The transaction result or a rejected promise when disconnected.
+   */
+  override tx<T>(callback: (tx: DatabaseTransaction) => T | Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('Managed database is not connected'))
+    return super.tx(callback)
+  }
+
+  /**
    * Run work through a short-lived owner-authorized connection.
    * @param work - Owner connection work.
    * @returns The callback result.

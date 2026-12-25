@@ -9,7 +9,7 @@ import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
 import { Builder } from './Builder'
 import type { Database } from './Database'
-import { NullDatabase } from './Database'
+import { createDatabase, NullDatabase } from './Database'
 import type { ExecutionAssociation } from './ExecutionAssociation'
 import { EXECUTION_HEADER, registerExecution, removeExecution } from './ExecutionAssociation'
 import { Graph } from './Graph'
@@ -568,6 +568,14 @@ describe('Server graph configuration', () => {
     expect(() => new Server().database({
       url: 'postgres://basis:basis@127.0.0.1:1/basis',
     } as never)).toThrow('unsupported database option')
+  })
+
+  test('rejects managed operations through their promises after shutdown', async () => {
+    const db = createDatabase()
+    await db.close()
+    const operation = db.query('Label', { fields: ['id'] })
+    await expect(operation).rejects.toThrow('Managed database is not connected')
+    expect(() => db.sql).toThrow('Database is closed')
   })
 
   test('uses a null capability when no database is configured', async () => {
