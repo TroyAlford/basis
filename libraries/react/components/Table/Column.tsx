@@ -60,109 +60,32 @@ export class Column<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
     }
   }
 
-  // Static column type components
-  static Boolean<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(declaration: ComponentColumnDeclaration<TRow, TField, C>) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Center,
-      sortBy: SortBy.Value,
-      ...declaration,
-      type: ColumnType.Boolean,
-    }
-    return <Column<TRow, TField> {...props} />
+  private static builtin<Type extends ColumnType>(type: Type, align: TextAlign, sortBy: SortBy) {
+    return <
+      Row extends object,
+      Field extends PathOf<Row>,
+      C extends CellComponent<Row, Field> = CellComponent<Row, Field>,
+    >(declaration: Type extends ColumnType.Custom
+      ? CustomColumnDeclaration<Row, Field, C>
+      : ComponentColumnDeclaration<Row, Field, C>) => (
+      <Column<Row, Field>
+        {...Column.defaultProps}
+        align={align}
+        sortBy={sortBy}
+        {...declaration}
+        type={type}
+      />
+    )
   }
-  static Date<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(declaration: ComponentColumnDeclaration<TRow, TField, C>) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Center,
-      sortBy: SortBy.Value,
-      ...declaration,
-      type: ColumnType.Date,
-    }
-    return <Column<TRow, TField> {...props} />
-  }
-  static DateTime<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(declaration: ComponentColumnDeclaration<TRow, TField, C>) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Center,
-      sortBy: SortBy.Value,
-      ...declaration,
-      type: ColumnType.DateTime,
-    }
-    return <Column<TRow, TField> {...props} />
-  }
-  static Enum<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(declaration: ComponentColumnDeclaration<TRow, TField, C>) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Left,
-      sortBy: SortBy.Name,
-      ...declaration,
-      type: ColumnType.Enum,
-    }
-    return <Column<TRow, TField> {...props} />
-  }
-  static Number<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(
-    declaration: ComponentColumnDeclaration<TRow, TField, C>,
-  ) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Right,
-      sortBy: SortBy.Value,
-      ...declaration,
-      type: ColumnType.Number,
-    }
-    return <Column<TRow, TField> {...props} />
-  }
-  static Text<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(declaration: ComponentColumnDeclaration<TRow, TField, C>) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Left,
-      sortBy: SortBy.Name,
-      ...declaration,
-      type: ColumnType.Text,
-    }
-    return <Column<TRow, TField> {...props} />
-  }
-  static Custom<
-    TRow extends object,
-    TField extends PathOf<TRow>,
-    C extends CellComponent<TRow, TField> = CellComponent<TRow, TField>,
-  >(
-    declaration: CustomColumnDeclaration<TRow, TField, C>,
-  ) {
-    const props = {
-      ...Column.defaultProps,
-      align: TextAlign.Left,
-      sortBy: SortBy.Name,
-      ...declaration,
-      type: ColumnType.Custom,
-    }
-    return <Column<TRow, TField> {...props} />
-  }
+
+  static Boolean = Column.builtin(ColumnType.Boolean, TextAlign.Center, SortBy.Value)
+  static Date = Column.builtin(ColumnType.Date, TextAlign.Center, SortBy.Value)
+  static DateTime = Column.builtin(ColumnType.DateTime, TextAlign.Center, SortBy.Value)
+  static Enum = Column.builtin(ColumnType.Enum, TextAlign.Left, SortBy.Name)
+  static Number = Column.builtin(ColumnType.Number, TextAlign.Right, SortBy.Value)
+  static Text = Column.builtin(ColumnType.Text, TextAlign.Left, SortBy.Name)
+  static Custom = Column.builtin(ColumnType.Custom, TextAlign.Left, SortBy.Name)
+
   /**
    * Create a reusable custom column factory with its cell component and defaults
    * already bound. Register it once with {@link TypedTable.extend} and call it

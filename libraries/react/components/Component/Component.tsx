@@ -111,7 +111,7 @@ export abstract class Component<
 
   static get defaultProps(): Partial<TProps> {
     return {
-      onKeyDown: () => undefined,
+      onKeyDown: noop,
       theme: undefined,
       ...Array.from(this.mixins).reduce((props, mixin) => ({
         ...props, ...mixin.defaultProps,

@@ -15,6 +15,10 @@ class TestComponent extends Component<{ tag?: Tag }> {
 }
 
 describe('Component', () => {
+  test('shares the default keyboard handler across prop reads', () => {
+    expect(TestComponent.defaultProps.onKeyDown).toBe(TestComponent.defaultProps.onKeyDown)
+  })
+
   test('renders the specified tag', async () => {
     const div = await render(<TestComponent />)
     expect(div.node.tagName).toBe('DIV')

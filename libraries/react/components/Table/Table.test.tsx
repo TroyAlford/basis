@@ -2,7 +2,9 @@ import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
 import { Simulate } from '../../testing/Simulate'
+import { SortDirection } from '../../types/SortDirection'
 import { CheckboxEditor } from '../CheckboxEditor/CheckboxEditor'
+import type { Table as TableInstance } from './Table'
 import { TypedTable } from './TypedTable'
 
 interface TestRow {
@@ -97,8 +99,29 @@ describe('Table', () => {
       const [rows] = onChange.mock.calls[0] as [Map<string | number, TestRow>]
       expect(rows).toBeInstanceOf(Map)
       expect(rows.get(1)?.name).toBe('Updated')
+      expect(rows.get(2)).toBe(ROWS[1])
+      expect(rows.get(1)).not.toBe(ROWS[0])
       expect(rows.get(2)?.name).toBe('Bravo')
       expect(ROWS[0].name).toBe('Alpha')
+    })
+
+    test('compares the working map with the normalized initial rows', async () => {
+      const inputs = [ROWS, new Set(ROWS), ROWS.values(), new Map(ROWS.map(row => [row.id, row]))]
+      for (const initialValue of inputs) {
+        const { instance, node } = await render<TableInstance<TestRow>>(
+          <Table initialValue={initialValue}>{Column.Text({ field: 'name' })}</Table>,
+        )
+        expect(instance.dirty).toBe(false)
+        const input = node.querySelector('input') as HTMLInputElement
+        await Simulate.change(input, 'Edited')
+        await flush()
+        expect(instance.dirty).toBe(true)
+        await Simulate.change(input, 'Alpha')
+        await flush()
+        expect(instance.dirty).toBe(false)
+      }
+      const { instance } = await render<TableInstance<TestRow>>(<Table />)
+      expect(instance.dirty).toBe(false)
     })
 
     test('normalizes an iterable input into the keyed map editor value', async () => {
@@ -235,6 +258,37 @@ describe('Table', () => {
       header.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))
       await flush()
       expect(header).toHaveAttribute('aria-sort', 'descending')
+    })
+
+    test('preserves unchanged columns and honors new sort declarations', async () => {
+      const table = (sortDirection: SortDirection | null) => (
+        <Table value={ROWS}>
+          {Column.Text({ field: 'name', sortDirection })}
+          {Column.Boolean({ field: 'status' })}
+        </Table>
+      )
+      const { instance, node, update } = await render<TableInstance<TestRow>>(table(null))
+      const [name, status] = instance.columns
+      headerFor(node, 'name').click()
+      await flush()
+      expect(name.sortDirection).toBeNull()
+      expect(instance.columns[0].sortDirection).toBe(SortDirection.Asc)
+      expect(instance.columns[1]).toBe(status)
+
+      const sorted = instance.columns[0]
+      await update(table(null))
+      expect(instance.columns[0]).toBe(sorted)
+      await update(table(SortDirection.Desc))
+      expect(instance.columns[0].sortDirection).toBe(SortDirection.Desc)
+      expect(instance.columns[1]).toBe(status)
+      expect(sorted.sortDirection).toBe(SortDirection.Asc)
+      headerFor(node, 'status').click()
+      await flush()
+      expect(instance.columns[0].sortDirection).toBeNull()
+      expect(instance.columns[1].sortDirection).toBe(SortDirection.Asc)
+      await update(<Table value={ROWS}>{Column.Boolean({ field: 'status' })}</Table>)
+      expect(instance.columns).toHaveLength(1)
+      expect(instance.columns[0].sortDirection).toBe(SortDirection.Asc)
     })
 
     test('updates a rich title and preserves sort state on rerender', async () => {
