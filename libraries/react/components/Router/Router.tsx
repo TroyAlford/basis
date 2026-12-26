@@ -185,13 +185,17 @@ export class Router extends Component<Props> {
     if (!Router.serverSide) {
       const state = window.history.state as Record<string, unknown> | null
       if (typeof state?.[HISTORY_BASIS_INDEX] !== 'number') {
-        window.history.replaceState({ ...state, [HISTORY_BASIS_INDEX]: this.#historyIndex }, '', Router.windowURL)
+        const currentURL = `${Router.windowURL}${window.location.hash ?? ''}`
+        window.history.replaceState({ ...state, [HISTORY_BASIS_INDEX]: this.#historyIndex }, '', currentURL)
       }
     }
     window.addEventListener(NavigateEvent.name, this.#handleNavigateEvent)
     window.addEventListener('popstate', this.#handlePopstate)
     window.addEventListener('beforeunload', this.#handleBeforeUnload)
-    this.forceUpdate()
+    this.forceUpdate(() => {
+      if (!window.location.hash) return
+      requestAnimationFrame(() => Router.#handleNavigationScrolling(window.location.href))
+    })
   }
 
   componentWillUnmount(): void {

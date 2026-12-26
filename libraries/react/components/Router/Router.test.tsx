@@ -128,6 +128,26 @@ describe('Router', () => {
     await tick()
   })
 
+  test('preserves the current hash when seeding history state on mount', async () => {
+    const replaceState = spyOn(window.history, 'replaceState')
+    window.location.pathname = '/icons'
+    window.location.hash = '#usage-examples'
+
+    const rendered = await render(
+      <Router>
+        <Router.Route template="/icons"><span>Icons</span></Router.Route>
+      </Router>,
+    )
+
+    try {
+      expect(replaceState).toHaveBeenCalledTimes(1)
+      expect(replaceState.mock.calls[0]?.[2]).toBe('/icons#usage-examples')
+    } finally {
+      replaceState.mockRestore()
+      rendered.unmount()
+    }
+  })
+
   test('matches routes and passes templated params as props', async () => {
     const router = (
       <Router>

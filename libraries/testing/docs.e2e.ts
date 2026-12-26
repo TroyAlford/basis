@@ -120,6 +120,20 @@ describe('testing/docs', () => {
     })
   })
 
+  test('keeps and scrolls to a heading hash on page load', async () => {
+    await app.visit('/icons#usage-examples', { ...NETWORK }, async page => {
+      await page.waitForFunction(() => {
+        const target = document.getElementById('usage-examples')
+        if (!target) return false
+        const rect = target.getBoundingClientRect()
+        return location.hash === '#usage-examples'
+          && rect.top >= 0
+          && rect.top < window.innerHeight
+      })
+      expect(await page.evaluate(() => location.hash)).toBe('#usage-examples')
+    })
+  })
+
   test('follows the system color scheme and toggles the theme page presets', async () => {
     await app.visit('/components/theme', {
       ...NETWORK,
