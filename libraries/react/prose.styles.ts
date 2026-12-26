@@ -58,18 +58,15 @@ style('basis:prose', css`
 `)
 
 style('basis:prose:spacing', css`
-  :is(
-    h1, h2, h3, h4, h5, h6,
-    p, ul, ol, dl, blockquote, pre, figure
-  ) {
-    + :is(
-      h1, h2, h3, h4, h5, h6,
-      p, ul, ol, dl, blockquote, pre, figure
-    ) {
-      margin-top: .5em;
-    }
-    + :is(h1, h2, h3, h4, h5, h6) {
-      padding-top: .5em;
-    }
+  h1 {
+    margin: 0 0 .75em;
+  }
+
+  :is(h2, h3, h4, h5, h6) {
+    margin: 1.5em 0 .5em;
+  }
+
+  :is(p, ul, ol, dl, blockquote, pre, table, figure) + :is(p, ul, ol, dl, blockquote, pre, table, figure) {
+    margin-top: .5em;
   }
 `)
