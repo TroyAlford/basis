@@ -1,6 +1,6 @@
-import type { BunPlugin, PluginBuilder } from 'bun'
-import * as path from 'node:path'
+import type { BunPlugin } from 'bun'
 import * as sass from 'sass'
+import { stylesheetPlugin } from './stylesheetPlugin'
 
 interface PluginSASSOptions {
   /**
@@ -28,31 +28,10 @@ interface PluginSASSOptions {
  * ```
  */
 export function pluginSASS(options: PluginSASSOptions = {}): BunPlugin {
-  const { minify = Bun.env.NODE_ENV === 'production' } = options
-
-  return {
+  return stylesheetPlugin({
+    compile: (filename, minify) => sass.compile(filename, { style: minify ? 'compressed' : 'expanded' }).css,
+    filter: /\.scss$/,
     name: 'scss',
-    setup(build: PluginBuilder) {
-      build.onLoad({ filter: /\.scss$/ }, async args => {
-        if (build.config.target !== 'browser') {
-          return { contents: '', loader: 'js' }
-        }
-
-        const result = sass.compile(args.path, {
-          style: minify ? 'compressed' : 'expanded',
-        })
-
-        return {
-          contents: `
-            const style = document.createElement('style');
-            style.dataset.path = ${JSON.stringify(path.relative(process.cwd(), args.path))};
-            style.textContent = ${JSON.stringify(result.css)};
-            document.head.appendChild(style);
-          `,
-          loader: 'js',
-          watchFiles: [args.path],
-        }
-      })
-    },
-  }
+    ...options,
+  })
 }

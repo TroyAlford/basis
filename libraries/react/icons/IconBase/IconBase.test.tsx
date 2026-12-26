@@ -1,8 +1,22 @@
 import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
+import { GripTopRight } from '../GripTopRight'
 import { Lightning } from '../Lightning'
 import { Plus } from '../Plus'
+
+test('retains grip geometry and inherited icon behavior in subclasses', async () => {
+  class CustomGrip extends GripTopRight {
+    static displayName = 'CustomGrip'
+  }
+  const { node } = await render(<CustomGrip filled title="Drag" />)
+  expect(node).toHaveClass('custom-grip', 'icon')
+  expect(node).toHaveAttribute('aria-label', 'Drag')
+  const circles = node.querySelectorAll('circle')
+  expect(circles).toHaveLength(6)
+  expect(circles[0]).toHaveAttribute('r', '14')
+  expect(circles[0]).toHaveAttribute('stroke-width', '10')
+})
 
 describe('IconBase overlay', () => {
   test('places the overlay in the lower-right quadrant of the viewBox', async () => {

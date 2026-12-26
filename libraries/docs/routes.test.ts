@@ -33,6 +33,7 @@ const EXISTING = [
   '/components/text-editor',
   '/components/theme',
   '/components/toggle-editor',
+  '/components/toolbar',
   '/components/tooltip',
   '/compliance',
   '/contributing',
