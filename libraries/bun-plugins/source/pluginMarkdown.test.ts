@@ -30,6 +30,34 @@ describe('pluginMarkdown', () => {
     }
   })
 
+  test('renders Markdown headings with kebab-case anchor links', async () => {
+    const root = tempDirectory('basis-markdown-headings-')
+    const docs = join(root, 'docs')
+    mkdirSync(docs)
+
+    try {
+      writeFileSync(
+        join(docs, 'headings.mdx'),
+        '## Number Formatting & Parsing\n\n### `Dialog.open`\n',
+      )
+
+      const result = await Bun.build({
+        entrypoints: [join(docs, 'headings.mdx')],
+        external: ['react/jsx-runtime'],
+        plugins: [pluginMarkdown({ docsRoot: docs })],
+        target: 'bun',
+      })
+
+      expect(result.success).toBe(true)
+      const code = await result.outputs[0].text()
+      expect(code).toContain('number-formatting-parsing')
+      expect(code).toContain('dialog-open')
+      expect(code).toContain('heading-anchor')
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
+  })
+
   test('injects the docs Mermaid component for Mermaid fences', async () => {
     const root = tempDirectory('basis-markdown-mermaid-')
     const docs = join(root, 'docs')

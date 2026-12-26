@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMdx from 'remark-mdx'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
+import { remarkHeadingAnchors } from '../../docs/utilities/headingAnchors'
 import { splitFrontMatter } from '../../utilities'
 import { resolveDocsHref } from '../../utilities/functions/docsLink'
 
@@ -137,7 +138,12 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
         const source = hasMermaidFence(body) ? MERMAID_IMPORT + body : body
         const compiled = await compile(source, {
           outputFormat: 'program',
-          remarkPlugins: [remarkGfm, remarkDocsLinks(args.path, options.docsRoot, options.route ?? '/'), remarkMermaid],
+          remarkPlugins: [
+            remarkGfm,
+            remarkDocsLinks(args.path, options.docsRoot, options.route ?? '/'),
+            remarkMermaid,
+            remarkHeadingAnchors,
+          ],
         })
         return { contents: String(compiled), loader: 'js' }
       })

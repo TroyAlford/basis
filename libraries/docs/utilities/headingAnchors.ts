@@ -1,7 +1,26 @@
 import { kebabCase } from 'basis/utilities'
 
-const HEADINGS = /<h([1-6])(\b[^>]*)>([\s\S]*?)<\/h\1>/gi
 const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
+
+interface MarkdownNode {
+  children?: MarkdownNode[],
+  depth?: number,
+  name?: string,
+  type: string,
+  value?: string,
+}
+
+/** A rendered MDX heading element. */
+interface HeadingElement {
+  attributes: {
+    name: string,
+    type: string,
+    value: string,
+  }[],
+  children: unknown[],
+  name: string,
+  type: 'mdxJsxFlowElement',
+}
 
 /**
  * Convert heading text into a stable anchor slug.
@@ -13,34 +32,58 @@ export function headingSlug(text: string): string {
 }
 
 /**
- * Decode the HTML entities React may emit in static heading markup.
- * @param html - Heading inner HTML.
- * @returns Plain text content.
+ * Extract plain text from a Markdown heading's inline children.
+ * @param node - A Markdown node.
+ * @returns The plain text content.
  */
-function decodeEntities(html: string): string {
-  return html
-    .replace(/<[^>]*>/g, '')
-    .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, entity: string) => {
-      const lower = entity.toLowerCase()
-      if (lower === 'amp') return '&'
-      if (lower === 'lt') return '<'
-      if (lower === 'gt') return '>'
-      if (lower === 'quot') return '"'
-      if (lower === 'apos') return "'"
-      if (lower === 'nbsp') return ' '
-      if (lower.startsWith('#x')) return String.fromCodePoint(Number.parseInt(lower.slice(2), 16))
-      if (lower.startsWith('#')) return String.fromCodePoint(Number.parseInt(lower.slice(1), 10))
-      return match
-    })
+function headingText(node: MarkdownNode): string {
+  if (typeof node.value === 'string') return node.value
+  if (node.type === 'break') return ' '
+  return (node.children ?? []).map(headingText).join('')
 }
 
 /**
- * Escape a value for use inside a double-quoted HTML attribute.
- * @param value - Raw attribute text.
- * @returns Escaped attribute text.
+ * Remark plugin that renders Markdown headings with kebab-case ids and hash links.
+ * @returns A Markdown AST transformer.
  */
-function escapeAttribute(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export function remarkHeadingAnchors() {
+  return (tree: MarkdownNode): void => {
+    const transform = (node: MarkdownNode): MarkdownNode => {
+      if (node.type === 'heading' && node.depth && node.children) {
+        const text = headingText(node).replace(/\s+/g, ' ').trim()
+        const slug = headingSlug(text)
+        if (slug) {
+          const heading: HeadingElement = {
+            attributes: [{
+              name: 'id',
+              type: 'mdxJsxAttribute',
+              value: slug,
+            }],
+            children: [
+              ...node.children,
+              {
+                attributes: [
+                  { name: 'className', type: 'mdxJsxAttribute', value: 'heading-anchor' },
+                  { name: 'href', type: 'mdxJsxAttribute', value: `#${slug}` },
+                  { name: 'aria-label', type: 'mdxJsxAttribute', value: `Link to ${text}` },
+                ],
+                children: [{ type: 'text', value: '#' }],
+                name: 'a',
+                type: 'mdxJsxTextElement',
+              },
+            ],
+            name: `h${node.depth}`,
+            type: 'mdxJsxFlowElement',
+          }
+          return heading as unknown as MarkdownNode
+        }
+      }
+      if (node.children) node.children = node.children.map(transform)
+      return node
+    }
+
+    if (tree.children) tree.children = tree.children.map(transform)
+  }
 }
 
 /**
@@ -68,28 +111,4 @@ export function anchorHeadings(root: ParentNode): void {
     anchor.textContent = '#'
     heading.append(anchor)
   }
-}
-
-/**
- * Add automatic kebab-case anchor links to headings in static HTML.
- *
- * Headings that already contain a hash link are left untouched.
- * @param html - HTML containing heading elements.
- * @returns HTML with heading ids and anchor links.
- */
-export function anchorHeadingsInHtml(html: string): string {
-  return html.replace(HEADINGS, (match, level: string, attributes: string, inner: string) => {
-    if (/\bhref="#/.test(inner)) return match
-    const text = decodeEntities(inner).replace(/\s+/g, ' ').trim()
-    const slug = headingSlug(text)
-    if (!slug) return match
-
-    const idMatch = /\bid="([^"]*)"/.exec(attributes)
-    const id = idMatch?.[1] ?? slug
-    const nextAttributes = idMatch ? attributes : `${attributes} id="${escapeAttribute(id)}"`
-    const href = `#${escapeAttribute(id)}`
-    const label = `Link to ${escapeAttribute(text)}`
-    const anchor = `<a class="heading-anchor" href="${href}" aria-label="${label}">#</a>`
-    return `<h${level}${nextAttributes}>${inner}${anchor}</h${level}>`
-  })
 }

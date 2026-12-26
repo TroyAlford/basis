@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { anchorHeadings, anchorHeadingsInHtml, headingSlug } from './headingAnchors'
+import { anchorHeadings, headingSlug } from './headingAnchors'
 
 describe('heading anchors', () => {
   test('kebab-cases heading text', () => {
@@ -32,18 +32,4 @@ describe('heading anchors', () => {
     expect(existing.querySelector('a')?.getAttribute('href')).toBe('#already')
   })
 
-  test('adds anchors to static heading HTML and decodes entities', () => {
-    const html = [
-      '<h2>Number Formatting &amp; Parsing</h2>',
-      '<h3><code>Dialog.open</code></h3>',
-      '<h2 id="custom">Existing <a href="#custom">#</a></h2>',
-    ].join('')
-    const result = anchorHeadingsInHtml(html)
-
-    expect(result).toContain('<h2 id="number-formatting-parsing">Number Formatting &amp; Parsing')
-    expect(result).toContain('href="#number-formatting-parsing"')
-    expect(result).toContain('<h3 id="dialog-open"><code>Dialog.open</code>')
-    expect(result).toContain('href="#dialog-open"')
-    expect(result.match(/href="#custom"/g)).toHaveLength(1)
-  })
 })

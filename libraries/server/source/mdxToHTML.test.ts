@@ -63,7 +63,10 @@ describe('mdxToHTML', () => {
     })
     const site = discoverDocs({ root: join(root, 'docs') })
     const html = await mdxToHTML(site, page(site, 'architecture'))
-    expect(html).toContain('<h1>Architecture</h1>')
+    expect(html).toContain(
+      '<h1 id="architecture">Architecture' +
+      '<a class="heading-anchor" href="#architecture" aria-label="Link to Architecture">#</a></h1>',
+    )
     expect(html).not.toContain('title: Architecture')
     expect(html).toContain('href="/docs"')
   })
