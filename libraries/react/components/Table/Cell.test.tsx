@@ -32,12 +32,6 @@ describe('Cell', () => {
     } as TestRow,
   }
 
-  test('reads a literal dotted field before a nested field', async () => {
-    const row = { 'user': { name: 'nested' }, 'user.name': 'literal' }
-    const { node } = await render(<Cell column={{ field: 'user.name' }} field="user.name" row={row} />)
-    expect(node.querySelector('input')?.value).toBe('literal')
-  })
-
   test('renders text editor for text type', async () => {
     const { node } = await render(<Cell {...defaultProps} type={ColumnType.Text} />)
     expect(node.tagName).toBe('TD')
@@ -186,6 +180,12 @@ describe('Cell', () => {
   test('extracts value from row when no value provided', async () => {
     const { node } = await render(<Cell {...defaultProps} />)
     expect((node.querySelector('input') as HTMLInputElement).value).toBe('John Doe')
+  })
+
+  test('reads a literal dotted field before a nested field', async () => {
+    const row = { 'user': { name: 'nested' }, 'user.name': 'literal' }
+    const { node } = await render(<Cell column={{ field: 'user.name' }} field="user.name" row={row} />)
+    expect(node.querySelector('input')?.value).toBe('literal')
   })
 
   test('passes readOnly through to every editor-backed cell type', async () => {
