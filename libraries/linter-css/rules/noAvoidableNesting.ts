@@ -21,24 +21,40 @@ const meta = {
 /** Any `${...}` interpolation in a selector or raw segment. */
 const INTERPOLATION = /\$\{/
 
+/** Minimal selector node shape used by this rule. */
+interface SelectorNode {
+  /** Render the node back to source text. */
+  toString(): string,
+  /** The selector node type. */
+  type: string,
+  /** The class/id/tag value when the node carries one. */
+  value?: string,
+}
+
+/** Minimal selector item shape used by this rule. */
+interface SelectorItem {
+  /** The nodes belonging to this selector. */
+  nodes: SelectorNode[],
+  /** Render the selector back to source text. */
+  toString(): string,
+}
+
+/** Selector node types that can root an ownership segment. */
+const BASE_TYPES: ReadonlySet<string> = new Set(['tag', 'class', 'id', 'universal'])
+
 /**
  * Whether a node can root an ownership segment (an element, class, id, or `*`).
  * @param node - A selector node.
  * @returns True when the node is a simple selector that can own a block.
  */
-const isBase = (node: selectorParser.Node): boolean => (
-  node.type === 'tag'
-  || node.type === 'class'
-  || node.type === 'id'
-  || node.type === 'universal'
-)
+const isBase = (node: SelectorNode): boolean => BASE_TYPES.has(node.type)
 
 /**
  * Whether a node is a state, pseudo, or attribute attachment on a compound.
  * @param node - A selector node.
  * @returns True when the node narrows its compound.
  */
-const isAttachment = (node: selectorParser.Node): boolean => (
+const isAttachment = (node: SelectorNode): boolean => (
   node.type === 'pseudo' || node.type === 'attribute'
 )
 
@@ -47,7 +63,7 @@ const isAttachment = (node: selectorParser.Node): boolean => (
  * @param nodes - The selector nodes to render.
  * @returns The rendered selector text.
  */
-const render = (nodes: selectorParser.Node[]): string => (
+const render = (nodes: SelectorNode[]): string => (
   nodes.map(node => node.toString()).join('').trim()
 )
 
@@ -68,11 +84,11 @@ interface Unit {
  * @param nodes - The nodes of one selector item.
  * @returns The leading unit and remainder, or null when the item cannot be split.
  */
-const splitUnit = (nodes: selectorParser.Node[]): Unit | null => {
+const splitUnit = (nodes: SelectorNode[]): Unit | null => {
   if (nodes.some(node => node.type === 'nesting')) return null
 
   let index = 0
-  const unitNodes: selectorParser.Node[] = []
+  const unitNodes: SelectorNode[] = []
   const [head] = nodes
 
   if (head?.type === 'combinator') {
@@ -115,11 +131,11 @@ const splitUnit = (nodes: selectorParser.Node[]): Unit | null => {
  * @param selector - The raw selector text.
  * @returns The parsed selector items, or null.
  */
-const parseSelectorItems = (selector: string): selectorParser.Selector[] | null => {
+const parseSelectorItems = (selector: string): SelectorItem[] | null => {
   if (INTERPOLATION.test(selector)) return null
 
   try {
-    return selectorParser().astSync(selector).nodes
+    return selectorParser().astSync(selector).nodes as unknown as SelectorItem[]
   } catch {
     return null
   }
@@ -210,7 +226,7 @@ const unitOf = (selector: string): Unit | null => {
  * @param items - The parsed selector-list items.
  * @returns The units, or null when any item cannot be split or is terminal.
  */
-const unitsOfList = (items: selectorParser.Selector[]): Unit[] | null => {
+const unitsOfList = (items: SelectorItem[]): Unit[] | null => {
   const units: Unit[] = []
 
   for (const item of items) {

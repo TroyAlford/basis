@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { deepEquals, get, sortBy } from '../../../utilities'
+import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
 import type { PathOf } from '../../../utilities/types/PathOf'
 import type { Mixin } from '../../types/Mixin'
 import { Pin } from '../../types/Pin'
@@ -15,10 +15,16 @@ import { SELECTION_COLUMN_WIDTH, SELECTION_FIELD, SelectionCell, SelectionContex
 
 import './Table.styles.ts'
 
+/** Row input accepted by {@link Table}: a keyed map or any iterable of rows. */
+export type TableRows<T> = Map<TableKey, T> | Iterable<T>
+
 interface Props<T> {
   children?: React.ReactNode,
   className?: string,
   enableRowSelection?: boolean,
+  /** Field to use as the unique row key. Defaults to `id`. */
+  idField?: PathOf<T>,
+  /** Backwards-compatible alias for {@link idField}. */
   keyField?: PathOf<T>,
   onStateChange?: (state: TableState) => void,
   selectedRows?: Iterable<TableKey>,
@@ -53,7 +59,7 @@ function columnEquals(one: object, two: object): boolean {
 }
 
 export class Table<T extends object = { id: string }>
-  extends Editor<T[], HTMLTableElement, Props<T>, State<T>> {
+  extends Editor<TableRows<T>, HTMLTableElement, Props<T>, State<T>> {
   static displayName = 'Table'
   static Cell = Cell
   static Column = Column
@@ -72,13 +78,24 @@ export class Table<T extends object = { id: string }>
       keyField: 'id',
     }
   }
-  override get defaultState() {
+  override get defaultState(): State<T> & Editor<TableRows<T>>['state'] {
+    const base = super.defaultState
     return {
-      ...super.defaultState,
+      ...base,
+      current: this.toRows(base.current),
       definitions: new Map<PathOf<T>, ColumnProps<T, PathOf<T>>>(),
       prevChildren: null,
       states: new Map<PathOf<T>, Partial<ColumnProps<T, PathOf<T>>>>(),
     }
+  }
+
+  /**
+   * The canonical keyed row map backing this table.
+   * @returns The current rows keyed by {@link TableKey}.
+   */
+  override get current(): Map<TableKey, T> {
+    const value = super.current
+    return value instanceof Map ? value : this.toRows(value)
   }
 
   shouldComponentUpdate(nextProps: Props<T>, nextState: State<T>): boolean {
@@ -88,13 +105,22 @@ export class Table<T extends object = { id: string }>
     return !deepEquals(this.props, nextProps) || !deepEquals(this.state, nextState)
   }
 
-  private keyFor = (row: T, index: number): TableKey => {
-    const value = get(row, this.props.keyField)
+  /**
+   * The field used to derive row keys for iterable inputs.
+   * @returns The configured id field path.
+   */
+  private get idField(): PathOf<T> {
+    return this.props.idField ?? this.props.keyField ?? ('id' as PathOf<T>)
+  }
+
+  private keyFor(row: T, index: number): TableKey {
+    const field = this.idField
+    const value = get(row, field)
 
     if (value === undefined) {
       if (this.props.enableRowSelection) {
         throw new Error(
-          `Table: row ${index} has no "${String(this.props.keyField)}" value required for row selection`,
+          `Table: row ${index} has no "${String(field)}" value required for row selection`,
         )
       }
       return index
@@ -102,11 +128,29 @@ export class Table<T extends object = { id: string }>
 
     if (typeof value !== 'string' && typeof value !== 'number') {
       throw new Error(
-        `Table: "${String(this.props.keyField)}" must resolve to a string or number (row ${index})`,
+        `Table: "${String(field)}" must resolve to a string or number (row ${index})`,
       )
     }
 
     return value
+  }
+
+  /**
+   * Normalize any supported row input into the internal keyed map.
+   * @param rows - A map, iterable, or undefined.
+   * @returns The keyed row map.
+   */
+  private toRows(rows: TableRows<T> | undefined): Map<TableKey, T> {
+    if (rows instanceof Map) return rows
+    if (!rows) return new Map()
+
+    const result = new Map<TableKey, T>()
+    let index = 0
+    for (const row of rows) {
+      result.set(this.keyFor(row, index), row)
+      index += 1
+    }
+    return result
   }
 
   private get selectionContext(): SelectionContextValue | null {
@@ -122,7 +166,7 @@ export class Table<T extends object = { id: string }>
 
     return {
       onStateChange,
-      rowKeys: (this.current ?? []).map((row, index) => this.keyFor(row, index)),
+      rowKeys: Array.from(this.current.keys()),
       selectedRows: new Set(selectedRows),
     }
   }
@@ -203,6 +247,28 @@ export class Table<T extends object = { id: string }>
     return null
   }
 
+  /**
+   * Commit an editor cell change back into the table's keyed row map.
+   * @param value - The new cell value.
+   * @param _field - The changed field name (from the editor callback).
+   * @param editor - The cell editor instance that produced the change.
+   */
+  private handleCellChange = (value: unknown, _field: string, editor: unknown): void => {
+    const cell = editor as Cell<T, PathOf<T>>
+    const rowKey = cell.props.rowKey
+    if (rowKey === undefined) return
+
+    const data = this.current
+    const row = data.get(rowKey)
+    if (row === undefined) return
+
+    const nextRow = clone(row)
+    set(nextRow as object, cell.props.field, value)
+    const next = clone(data)
+    next.set(rowKey, nextRow)
+    void this.handleChange(next)
+  }
+
   private handleColumnChange = (change: ColumnProps<T, PathOf<T>>) => {
     const { states } = this.state
     const field = change.field
@@ -253,7 +319,7 @@ export class Table<T extends object = { id: string }>
   }
 
   content(): React.ReactNode {
-    const data = this.current ?? []
+    const data = this.current
     const columns = this.columns
     const selectionEnabled = Boolean(this.props.enableRowSelection)
     const selectionColumn = this.selectionColumn
@@ -263,9 +329,11 @@ export class Table<T extends object = { id: string }>
 
     // Look for any column with a sort direction and sort accordingly
     const sortedColumn = columns.find(col => col.sortDirection)
-    let displayData = data
+    let displayData = Array.from(data.entries())
     if (sortedColumn) {
-      displayData = sortBy(data, row => get<T>(row, sortedColumn.field) as string | number | boolean | Date)
+      displayData = sortBy(displayData, ([, row]) => (
+        get<T>(row, sortedColumn.field) as string | number | boolean | Date
+      ))
       if (sortedColumn.sortDirection === SortDirection.Desc) {
         displayData = displayData.reverse()
       }
@@ -294,41 +362,39 @@ export class Table<T extends object = { id: string }>
           </tr>
         </thead>
         <tbody>
-          {displayData.map((row, index) => {
-            const rowKey = this.keyFor(row, index)
+          {displayData.map(([rowKey, row]) => (
+            <tr key={rowKey} data-selected={context?.selectedRows.has(rowKey) ?? false}>
+              {selectionEnabled && (
+                <SelectionCell
+                  key={SELECTION_FIELD}
+                  pin={Pin.Left}
+                  rowKey={rowKey}
+                />
+              )}
+              {columns.map(props => {
+                const { field, type } = props
+                const value = get(row, field)
 
-            return (
-              <tr key={rowKey}>
-                {selectionEnabled && (
-                  <SelectionCell
-                    key={SELECTION_FIELD}
-                    pin={Pin.Left}
+                return (
+                  <Cell
+                    key={field}
+                    align={props.align}
+                    column={props}
+                    enum={props.enum}
+                    field={field}
+                    header={props.header}
+                    pin={props.pin}
+                    readOnly={this.props.readOnly}
+                    row={row}
                     rowKey={rowKey}
+                    type={type}
+                    value={value}
+                    onChange={this.handleCellChange}
                   />
-                )}
-                {columns.map(props => {
-                  const { field, type } = props
-                  const value = get(row, field)
-
-                  return (
-                    <Cell
-                      key={field}
-                      align={props.align}
-                      column={props}
-                      enum={props.enum}
-                      field={field}
-                      header={props.header}
-                      pin={props.pin}
-                      readOnly={this.props.readOnly}
-                      row={row}
-                      type={type}
-                      value={value}
-                    />
-                  )
-                })}
-              </tr>
-            )
-          })}
+                )
+              })}
+            </tr>
+          ))}
         </tbody>
       </table>
     )

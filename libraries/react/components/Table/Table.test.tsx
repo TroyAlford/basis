@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
+import { Simulate } from '../../testing/Simulate'
 import { CheckboxEditor } from '../CheckboxEditor/CheckboxEditor'
 import { TypedTable } from './TypedTable'
 
@@ -76,6 +77,96 @@ describe('Table', () => {
       expect(header).toHaveTextContent('Status')
       expect(header).toHaveTextContent('Act')
       expect(header.querySelector('button')).not.toBeNull()
+    })
+  })
+
+  describe('cell editing', () => {
+    test('commits cell edits through Table onChange as a keyed map without mutating input rows', async () => {
+      const onChange = mock()
+      const { node } = await render(
+        <Table value={ROWS} onChange={onChange}>
+          {Column.Text({ field: 'name', title: 'Name' })}
+        </Table>,
+      )
+      const input = node.querySelector('td[data-field="name"] input') as HTMLInputElement
+
+      await Simulate.change(input, 'Updated')
+      await flush()
+
+      expect(onChange).toHaveBeenCalledTimes(1)
+      const [rows] = onChange.mock.calls[0] as [Map<string | number, TestRow>]
+      expect(rows).toBeInstanceOf(Map)
+      expect(rows.get(1)?.name).toBe('Updated')
+      expect(rows.get(2)?.name).toBe('Bravo')
+      expect(ROWS[0].name).toBe('Alpha')
+    })
+
+    test('normalizes an iterable input into the keyed map editor value', async () => {
+      const onChange = mock()
+      const { node } = await render(
+        <Table value={new Set(ROWS)} onChange={onChange}>
+          {Column.Text({ field: 'name', title: 'Name' })}
+        </Table>,
+      )
+      const input = node.querySelector('td[data-field="name"] input') as HTMLInputElement
+
+      await Simulate.change(input, 'Updated')
+      await flush()
+
+      const [rows] = onChange.mock.calls[0] as [Map<string | number, TestRow>]
+      expect(rows).toBeInstanceOf(Map)
+      expect(rows.get(1)?.name).toBe('Updated')
+      expect(rows.get(2)?.name).toBe('Bravo')
+      expect(ROWS[0].name).toBe('Alpha')
+    })
+
+    test('derives iterable row keys from idField defaulting to id', async () => {
+      interface KeyedRow {
+        name: string,
+        slug: string,
+      }
+      const onChange = mock()
+      const rows = new Set<KeyedRow>([{ name: 'Alpha', slug: 'alpha' }])
+      const { Column: KeyedColumn, Table: KeyedTable } = TypedTable.of<KeyedRow>()
+
+      const { node } = await render(
+        <KeyedTable idField="slug" value={rows} onChange={onChange}>
+          {KeyedColumn.Text({ field: 'name', title: 'Name' })}
+        </KeyedTable>,
+      )
+      const input = node.querySelector('td[data-field="name"] input') as HTMLInputElement
+      await Simulate.change(input, 'Updated')
+      await flush()
+
+      const [result] = onChange.mock.calls[0] as [Map<string | number, KeyedRow>]
+      expect(result).toBeInstanceOf(Map)
+      expect(result.get('alpha')?.name).toBe('Updated')
+    })
+
+    test('renders a sparse map directly and preserves its keys', async () => {
+      const sparse = new Map<string | number, TestRow>([
+        [10, { id: 10, name: 'Ten', status: true }],
+        [30, { id: 30, name: 'Thirty', status: false }],
+      ])
+      const { node } = await render(
+        <Table readOnly value={sparse}>
+          {Column.Text({ field: 'name', title: 'Name' })}
+        </Table>,
+      )
+
+      expect(node).toHaveTextContent('Ten')
+      expect(node).toHaveTextContent('Thirty')
+    })
+
+    test('renders read-only cell editors when the table is readOnly', async () => {
+      const { node } = await render(
+        <Table readOnly value={ROWS}>
+          {Column.Text({ field: 'name', title: 'Name' })}
+        </Table>,
+      )
+
+      expect(node.querySelector('td[data-field="name"] input')).toBeNull()
+      expect(node.querySelector('td[data-field="name"]')).toHaveTextContent('Alpha')
     })
   })
 

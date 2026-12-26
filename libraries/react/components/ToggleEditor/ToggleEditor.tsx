@@ -64,6 +64,7 @@ export class ToggleEditor extends Editor<boolean, HTMLButtonElement, Props> {
     return {
       ...super.attributes,
       'aria-pressed': String(currentValue),
+      'data-disabled': this.props.readOnly || this.props.disabled || undefined,
       'data-state': currentValue ? 'on' : 'off',
       'disabled': this.props.readOnly || this.props.disabled || undefined,
       'onClick': this.props.readOnly ? undefined : this.#handleClick,

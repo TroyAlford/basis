@@ -12,6 +12,7 @@ import { NumberEditor } from '../NumberEditor/NumberEditor'
 import { TextEditor } from '../TextEditor/TextEditor'
 import type { CellProps, ColumnProps } from './Column'
 import { ColumnType } from './Column'
+import type { TableKey } from './Selection'
 
 import './Cell.styles.ts'
 
@@ -24,6 +25,7 @@ type Props<TRow, TField extends PathOf<TRow> = PathOf<TRow>> = {
   onChange?: (value: unknown, field: string, editor: unknown) => void,
   readOnly?: boolean,
   row: TRow,
+  rowKey?: TableKey,
   type?: ColumnType,
   value?: unknown,
 } & IPinnable
@@ -99,8 +101,8 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
       case ColumnType.Boolean:
         return super.content(
           <CheckboxEditor
-            readOnly
             field={field}
+            readOnly={readOnly}
             value={value as boolean}
             onChange={this.handleChange}
           />,
@@ -109,9 +111,9 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
       case ColumnType.Enum:
         return super.content(
           <EnumEditor
-            readOnly
             enum={this.props.enum}
             field={field}
+            readOnly={readOnly}
             value={value as string | number}
             onChange={this.handleChange}
           />,
@@ -134,8 +136,8 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
       default:
         return super.content(
           <TextEditor
-            readOnly
             field={field}
+            readOnly={readOnly}
             value={value as string}
             onChange={this.handleChange}
           />,

@@ -13,6 +13,16 @@ export function clone<V = object>(value: V): V {
   if (Array.isArray(value)) return value.map(item => clone(item)) as V
   if (value instanceof Date) return new Date(value.getTime()) as V
   if (value instanceof RegExp) return new RegExp(value.source, value.flags) as V
+  if (value instanceof Map) {
+    const result = new Map()
+    for (const [key, item] of value) result.set(clone(key), clone(item))
+    return result as V
+  }
+  if (value instanceof Set) {
+    const result = new Set()
+    for (const item of value) result.add(clone(item))
+    return result as V
+  }
 
   const queue: { path: string, source: unknown, target: unknown }[] = []
   const cloned = {} as V
@@ -30,6 +40,8 @@ export function clone<V = object>(value: V): V {
           set(cloned, fullPath, new Date(item.getTime()) as TypeAt<V, PathOf<V>>)
         } else if (item instanceof RegExp) {
           set(cloned, fullPath, new RegExp(item.source, item.flags) as TypeAt<V, PathOf<V>>)
+        } else if (item instanceof Map || item instanceof Set) {
+          set(cloned, fullPath, clone(item) as TypeAt<V, PathOf<V>>)
         } else {
           set(cloned, fullPath, (Array.isArray(item) ? [] : {}) as TypeAt<V, PathOf<V>>)
           queue.push({

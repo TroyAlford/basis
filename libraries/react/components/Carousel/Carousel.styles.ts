@@ -28,10 +28,10 @@ style('basis:carousel', css`
 
       > .button, > .counter {
         align-items: center;
-        background: var(--basis-color-overlay-dark);
+        background: var(--basis-color-surface-elevated);
         border: none;
         border-radius: var(--basis-radius-round);
-        color: var(--basis-color-background);
+        color: var(--basis-color-foreground);
         display: inline-flex;
         font-size: 0.75em;
         height: var(--basis-unit-xl);
@@ -46,11 +46,11 @@ style('basis:carousel', css`
         transition: all var(--basis-transition-fast);
 
         &:hover {
-          background: var(--basis-color-overlay-dark);
+          background: var(--basis-color-hover);
         }
 
         &:focus {
-          box-shadow: 0 0 0 2px var(--basis-color-overlay-light);
+          box-shadow: 0 0 0 2px var(--basis-color-focus);
           outline: none;
         }
       }
@@ -116,10 +116,10 @@ style('basis:carousel', css`
 
       > .close-button {
         align-items: center;
-        background: var(--basis-color-overlay-dark);
+        background: var(--basis-color-surface-elevated);
         border: none;
         border-radius: var(--basis-radius-round);
-        color: var(--basis-color-background);
+        color: var(--basis-color-foreground);
         cursor: pointer;
         display: flex;
         font-size: 1.5em;
@@ -132,11 +132,11 @@ style('basis:carousel', css`
         width: var(--basis-unit-xxl);
 
         &:hover {
-          background: var(--basis-color-overlay-dark);
+          background: var(--basis-color-hover);
         }
 
         &:focus {
-          box-shadow: 0 0 0 2px var(--basis-color-overlay-light);
+          box-shadow: 0 0 0 2px var(--basis-color-focus);
           outline: none;
         }
       }
@@ -165,10 +165,10 @@ style('basis:carousel', css`
       }
 
       > .lightbox-caption {
-        background: var(--basis-color-overlay-dark);
+        background: var(--basis-color-surface-elevated);
         border-radius: var(--basis-radius-md);
         bottom: var(--basis-unit-xxl);
-        color: var(--basis-color-background);
+        color: var(--basis-color-foreground);
         font-size: 1em;
         line-height: 1.5;
         max-width: 80%;

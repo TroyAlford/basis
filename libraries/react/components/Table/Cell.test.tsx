@@ -174,11 +174,73 @@ describe('Cell', () => {
 
   test('uses provided value when available', async () => {
     const { node } = await render(<Cell {...defaultProps} value="Custom Value" />)
-    expect(node).toHaveTextContent('Custom Value')
+    expect((node.querySelector('input') as HTMLInputElement).value).toBe('Custom Value')
   })
 
   test('extracts value from row when no value provided', async () => {
     const { node } = await render(<Cell {...defaultProps} />)
-    expect(node).toHaveTextContent('John Doe')
+    expect((node.querySelector('input') as HTMLInputElement).value).toBe('John Doe')
+  })
+
+  test('passes readOnly through to every editor-backed cell type', async () => {
+    const text = await render(<Cell {...defaultProps} readOnly type={ColumnType.Text} />)
+    expect(text.node).toHaveAttribute('aria-readonly', 'true')
+    expect(text.node.querySelector('input')).toBeNull()
+    expect(text.node).toHaveTextContent('John Doe')
+
+    const number = await render(
+      <Cell
+        {...defaultProps}
+        readOnly
+        column={{ field: 'age' } as ColumnProps<TestRow>}
+        field="age"
+        type={ColumnType.Number}
+      />,
+    )
+    expect(number.node).toHaveAttribute('aria-readonly', 'true')
+    expect(number.node.querySelector('input')).toBeNull()
+    expect(number.node).toHaveTextContent('30')
+
+    const boolean = await render(
+      <Cell
+        {...defaultProps}
+        readOnly
+        column={{ field: 'active' } as ColumnProps<TestRow>}
+        field="active"
+        type={ColumnType.Boolean}
+      />,
+    )
+    expect(boolean.node).toHaveAttribute('aria-readonly', 'true')
+    expect(boolean.node.querySelector('input')).toHaveAttribute('disabled', '')
+
+    const enumCell = await render(
+      <Cell
+        {...defaultProps}
+        readOnly
+        column={{ enum: { Admin: 'admin' }, field: 'role' } as ColumnProps<TestRow>}
+        enum={{ Admin: 'admin' }}
+        field="role"
+        type={ColumnType.Enum}
+      />,
+    )
+    expect(enumCell.node).toHaveAttribute('aria-readonly', 'true')
+    expect(enumCell.node).toHaveTextContent('Admin')
+    expect(enumCell.node.querySelector('button')).toBeNull()
+  })
+
+  test('renders editor-backed cells editable when readOnly is false', async () => {
+    const text = await render(<Cell {...defaultProps} readOnly={false} type={ColumnType.Text} />)
+    expect(text.node.querySelector('input')).not.toBeNull()
+
+    const boolean = await render(
+      <Cell
+        {...defaultProps}
+        column={{ field: 'active' } as ColumnProps<TestRow>}
+        field="active"
+        readOnly={false}
+        type={ColumnType.Boolean}
+      />,
+    )
+    expect(boolean.node.querySelector('input')).not.toHaveAttribute('disabled')
   })
 })

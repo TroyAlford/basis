@@ -7,6 +7,134 @@ import { Keyboard } from '../../types/Keyboard'
 import { AutoComplete } from './AutoComplete'
 
 describe('AutoComplete', () => {
+  const optionProps = {
+    getOptionLabel: (option: string): string => option,
+    getOptionValue: (option: string): string => option,
+    minimumQueryLength: 100,
+    onSearch: (): Promise<string[]> => Promise.resolve([]),
+  }
+
+  describe('editor contract', () => {
+    test('keeps the search query separate from the editor value in uncontrolled mode', async () => {
+      const onChange = mock()
+      const { instance, node } = await render(
+        <AutoComplete {...optionProps} initialValue="apple" onChange={onChange} />,
+      )
+
+      const input = node.querySelector('input') as HTMLInputElement
+      expect(input.value).toBe('apple')
+
+      await Simulate.change(input, 'ap')
+
+      expect(input.value).toBe('ap')
+      expect(onChange).not.toHaveBeenCalled()
+      expect((instance as AutoComplete<string>).current).toBe('apple')
+    })
+
+    test('does not report typed queries in controlled mode', async () => {
+      const onChange = mock()
+      const { node, update } = await render(
+        <AutoComplete {...optionProps} value="apple" onChange={onChange} />,
+      )
+
+      const input = node.querySelector('input') as HTMLInputElement
+      await Simulate.change(input, 'ap')
+
+      expect(input.value).toBe('ap')
+      expect(onChange).not.toHaveBeenCalled()
+
+      await update(<AutoComplete {...optionProps} value="apricot" onChange={onChange} />)
+      expect(input.value).toBe('apricot')
+    })
+
+    test('applies className only to its root', async () => {
+      const { node } = await render(
+        <AutoComplete {...optionProps} className="consumer-class" />,
+      )
+
+      expect(node).toHaveClass('auto-complete', 'component', 'consumer-class')
+      const textEditor = node.querySelector('.text-editor')
+      expect(textEditor).not.toBeNull()
+      expect(textEditor).not.toHaveClass('consumer-class')
+    })
+
+    test('supports object option values with renderMenuItem', async () => {
+      interface Reference {
+        entity: string,
+        id: string,
+        name: string,
+      }
+      const references: Reference[] = [
+        { entity: 'Note', id: '1', name: 'Apple' },
+        { entity: 'Note', id: '2', name: 'Apricot' },
+      ]
+      const onChange = mock()
+      const onSearch = mock(() => Promise.resolve(references))
+      const onSelect = mock()
+      const { instance, node } = await render(
+        <AutoComplete<Reference>
+          getOptionValue={reference => reference.name}
+          initialValue={references[0]}
+          renderMenuItem={reference => <span>{reference.name}</span>}
+          onChange={onChange}
+          onSearch={onSearch}
+          onSelect={onSelect}
+        />,
+      )
+      const input = node.querySelector('input') as HTMLInputElement
+
+      expect(input.value).toBe('Apple')
+
+      await Simulate.change(input, 'Ap')
+      await waitFor(() => node.querySelectorAll('[role="option"]').length === 2)
+      expect(node.textContent).toContain('Apple')
+      expect(node.textContent).toContain('Apricot')
+      expect(node.textContent).not.toContain('[object Object]')
+      expect(onChange).not.toHaveBeenCalled()
+      expect((instance as AutoComplete<Reference>).current).toBe(references[0])
+
+      await Simulate.pressKey(input, Keyboard.ArrowDown)
+      await Simulate.pressKey(input, Keyboard.ArrowDown)
+      await Simulate.pressKey(input, Keyboard.Enter)
+      await waitFor(() => onSelect.mock.calls.length > 0)
+
+      expect(onChange).toHaveBeenCalledWith(references[1], '', expect.any(Object))
+      expect(onSelect).toHaveBeenCalledWith('Apricot', references[1])
+      expect((instance as AutoComplete<Reference>).current).toBe(references[1])
+      expect(input.value).toBe('Apricot')
+    })
+
+    test('commits a selected option through the editor value contract', async () => {
+      const onChange = mock()
+      const onSearch = mock(() => Promise.resolve(['alpha', 'beta']))
+      const onSelect = mock()
+      const { instance, node } = await render(
+        <AutoComplete
+          getOptionLabel={option => option}
+          getOptionValue={option => option}
+          onChange={onChange}
+          onSearch={onSearch}
+          onSelect={onSelect}
+        />,
+      )
+      const input = node.querySelector('input') as HTMLInputElement
+
+      await Simulate.change(input, 'a')
+      await waitFor(() => node.querySelectorAll('[role="option"]').length === 2)
+      expect(onChange).not.toHaveBeenCalled()
+      expect((instance as AutoComplete<string>).current).toBeUndefined()
+
+      await Simulate.pressKey(input, Keyboard.ArrowDown)
+      await Simulate.pressKey(input, Keyboard.Enter)
+      await waitFor(() => onChange.mock.calls.length > 0 && onSelect.mock.calls.length > 0)
+
+      expect(onChange).toHaveBeenCalledWith('alpha', '', expect.any(Object))
+      expect(onSelect).toHaveBeenCalledWith('alpha', 'alpha')
+      expect((instance as AutoComplete<string>).current).toBe('alpha')
+      expect(input.value).toBe('alpha')
+    })
+  })
+
   describe('search counter behavior', () => {
     test('calls onSearch with correct query', async () => {
       const onSearch = mock(() => Promise.resolve(['result']))
@@ -269,6 +397,33 @@ describe('AutoComplete', () => {
       expect(onSelect).toHaveBeenCalledWith('alpha', 'alpha')
       expect(document.activeElement).toBe(input)
       expect(node.querySelector('[role="listbox"]')).toBeNull()
+    })
+
+    test('reopens retained options with the picked option active', async () => {
+      const { input, node, onSearch } = await renderOpen(['apple', 'apples', 'appler'])
+
+      await Simulate.pressKey(input, Keyboard.ArrowDown)
+      await Simulate.pressKey(input, Keyboard.Enter)
+      await waitFor(() => node.querySelector('[role="listbox"]') === null)
+
+      expect(onSearch).toHaveBeenCalledTimes(1)
+      expect(input.value).toBe('apple')
+
+      input.click()
+      await waitFor(() => node.querySelector('[role="listbox"]') !== null)
+
+      const options = optionElements(node)
+      expect(onSearch).toHaveBeenCalledTimes(1)
+      expect(options).toHaveLength(3)
+      expect(options[0]?.getAttribute('aria-selected')).toBe('true')
+      expect(input.getAttribute('aria-activedescendant')).toBe(options[0]?.id)
+
+      await Simulate.pressKey(input, Keyboard.ArrowDown)
+      await waitFor(() => input.getAttribute('aria-activedescendant') === options[1]?.id)
+      expect(options[1]?.getAttribute('aria-selected')).toBe('true')
+
+      await Simulate.pressKey(input, Keyboard.ArrowUp)
+      await waitFor(() => input.getAttribute('aria-activedescendant') === options[0]?.id)
     })
 
     test('closes on Escape and keeps focus on the combobox', async () => {

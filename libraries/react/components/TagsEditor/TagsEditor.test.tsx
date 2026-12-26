@@ -43,7 +43,7 @@ describe('TagsEditor', () => {
       const { node } = await render(<TagsEditor readOnly value={tags} onChange={onChange} />)
 
       const component = node as Element
-      expect(component).toHaveAttribute('data-readonly', 'true')
+      expect(component).toHaveAttribute('aria-readonly', 'true')
       expect(getTags(node)).toHaveLength(2)
       expect(getInput(node)).toBeFalsy()
     })
@@ -61,6 +61,25 @@ describe('TagsEditor', () => {
 
       const iconElement = node.querySelector('[data-testid="icon"]')
       expect(iconElement).toBeTruthy()
+    })
+  })
+
+  describe('editor state', () => {
+    test('is not dirty before a value is set', async () => {
+      const { instance } = await render<TagsEditor>(<TagsEditor onChange={onChange} />)
+
+      expect(instance.dirty).toBe(false)
+    })
+
+    test('becomes dirty after adding a tag in uncontrolled mode', async () => {
+      const { instance, node } = await render<TagsEditor>(<TagsEditor onChange={onChange} />)
+      const input = getInput(node)
+
+      await Simulate.change(input, 'new-tag')
+      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+      await Promise.resolve()
+
+      expect(instance.dirty).toBe(true)
     })
   })
 

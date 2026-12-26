@@ -20,8 +20,8 @@ style('basis:icon', css`
       cursor: pointer;
     }
 
-    > .overlay,
-    &.overlay {
+    > [data-overlay],
+    &[data-overlay] {
       --basis-icon-color: var(--basis-icon-overlay-color);
       display: unset;
       height: unset;
@@ -29,7 +29,7 @@ style('basis:icon', css`
       overflow: visible;
       width: unset;
 
-      &.mask {
+      &[data-mask] {
         --basis-icon-color: #000;
         fill: #000;
         stroke: #000;

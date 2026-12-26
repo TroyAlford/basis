@@ -8,17 +8,19 @@ import type { Shape } from '../parts/Shape'
 import './IconBase.styles.ts'
 
 export type IconProps<P = object> = Component<{
-  disabled?: boolean,
-  filled?: boolean,
-  height?: number | string,
-  onClick?: MouseEventHandler<SVGSVGElement>,
-  overlay?: React.ReactElement | typeof IconBase,
-  paintOrder?: string,
-  strokeWidth?: number | string,
-  title?: string,
-  width?: number | string,
-  x?: number | string,
-  y?: number | string,
+  'data-mask'?: boolean,
+  'data-overlay'?: boolean,
+  'disabled'?: boolean,
+  'filled'?: boolean,
+  'height'?: number | string,
+  'onClick'?: MouseEventHandler<SVGSVGElement>,
+  'overlay'?: React.ReactElement | typeof IconBase,
+  'paintOrder'?: string,
+  'strokeWidth'?: number | string,
+  'title'?: string,
+  'width'?: number | string,
+  'x'?: number | string,
+  'y'?: number | string,
 }>['props'] & P
 
 export abstract class IconBase<
@@ -47,14 +49,17 @@ export abstract class IconBase<
   get tag() { return 'svg' as const }
 
   get attributes() {
-    const { disabled, height, onClick, paintOrder, strokeWidth, width, x, y } = this.props
+    const { disabled, filled, height, onClick, paintOrder, strokeWidth, width, x, y } = this.props
     const clickable = Boolean(!disabled && onClick !== noop)
     const attributes = { ...super.attributes } as Record<string, unknown>
     delete attributes.title
 
     return {
       ...attributes,
+      'aria-disabled': disabled ? 'true' : undefined,
       'aria-label': this.props.title,
+      'data-disabled': disabled || undefined,
+      'data-filled': String(Boolean(filled)),
       'height': height,
       'onClick': clickable ? onClick : undefined,
       'paintOrder': paintOrder,
@@ -118,14 +123,15 @@ export abstract class IconBase<
     }
 
     const overlayMask = this.mask(this.#overlayMaskId, React.cloneElement(overlayElement, {
-      className: { mask: true, overlay: true },
-      filled: true,
-      height: 100,
-      paintOrder: 'stroke',
-      strokeWidth: 40,
-      width: 100,
-      x: 0,
-      y: 0,
+      'data-mask': true,
+      'data-overlay': true,
+      'filled': true,
+      'height': 100,
+      'paintOrder': 'stroke',
+      'strokeWidth': 40,
+      'width': 100,
+      'x': 0,
+      'y': 0,
     }))
 
     return (
@@ -136,12 +142,12 @@ export abstract class IconBase<
           {this.renderContent()}
         </g>
         {React.cloneElement(overlayElement, {
-          className: 'overlay',
-          height: 100,
-          paintOrder: 'stroke',
-          width: 100,
-          x: 0,
-          y: 0,
+          'data-overlay': true,
+          'height': 100,
+          'paintOrder': 'stroke',
+          'width': 100,
+          'x': 0,
+          'y': 0,
         })}
       </g>
     )

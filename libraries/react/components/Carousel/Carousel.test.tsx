@@ -85,6 +85,11 @@ describe('Carousel', () => {
       await update()
 
       expect(node.dataset.lightbox).toBe('true')
+      const lightbox = document.querySelector('.carousel.component.lightbox')
+      expect(lightbox).not.toBeNull()
+      expect(lightbox).toHaveClass('carousel', 'lightbox', 'component')
+      expect(lightbox).toHaveAttribute('data-lightbox', 'true')
+      expect(lightbox).toHaveAttribute('role', 'dialog')
     })
 
     test('closes lightbox on background click', async () => {

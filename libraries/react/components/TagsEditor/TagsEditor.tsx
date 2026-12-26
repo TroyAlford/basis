@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { deburr, match } from '../../../utilities'
+import { deburr, deepEquals, match } from '../../../utilities'
 import { Keyboard } from '../../types/Keyboard'
 import { css, style } from '../../utilities/style'
 import { Editor } from '../Editor/Editor'
@@ -53,6 +53,16 @@ export class TagsEditor extends Editor<string[], HTMLDivElement, Props, State> {
     return Array.isArray(value) ? value : []
   }
 
+  /**
+   * Whether an uncontrolled editor has changed from its normalized initial value.
+   * @returns True when the current tags differ from the initial tags.
+   */
+  override get dirty(): boolean {
+    if (this.controlled) return false
+    const initial = Array.isArray(this.props.initialValue) ? this.props.initialValue : []
+    return !deepEquals(this.current, initial)
+  }
+
   /** Reference to the text editor. */
   private textEditor = React.createRef<TextEditor>()
 
@@ -89,8 +99,7 @@ export class TagsEditor extends Editor<string[], HTMLDivElement, Props, State> {
       return
     }
 
-    const currentTags = this.current || []
-    const newTags = this.unique([...currentTags, trimmed].map(this.slugify)).sort()
+    const newTags = this.unique([...this.current, trimmed].map(this.slugify)).sort()
     this.handleChange(newTags)
 
     // Clear input
@@ -114,7 +123,7 @@ export class TagsEditor extends Editor<string[], HTMLDivElement, Props, State> {
       .when(Keyboard.Backspace).then(() => {
         if (event.currentTarget.value === '') {
           event.preventDefault()
-          this.handleRemove(this.current[this.current.length - 1])
+          if (this.current.length > 0) this.handleRemove(this.current[this.current.length - 1])
         }
       })
       .when(Keyboard.Enter).then(() => {
@@ -130,7 +139,7 @@ export class TagsEditor extends Editor<string[], HTMLDivElement, Props, State> {
    * @param tagToRemove The tag to remove.
    */
   private handleRemove = (tagToRemove: string): void => {
-    const newTags = (this.current || []).filter(tag => tag !== tagToRemove)
+    const newTags = this.current.filter(tag => tag !== tagToRemove)
     this.handleChange(newTags)
   }
 
@@ -138,14 +147,8 @@ export class TagsEditor extends Editor<string[], HTMLDivElement, Props, State> {
     const tag = event.currentTarget
       .closest<HTMLDivElement>('.tag.component')
       ?.dataset.value
+    if (tag === undefined) return
     this.handleRemove(tag)
-  }
-
-  get attributes() {
-    return {
-      ...super.attributes,
-      'data-readonly': this.props.readOnly,
-    }
   }
 
   renderTag = (value: string): React.ReactNode => (

@@ -122,7 +122,9 @@ describe('OptionGroup', () => {
         </OptionGroup>,
       )
 
+      expect(node).toHaveAttribute('aria-readonly', 'true')
       const inputs = node.querySelectorAll('input')
+      expect(inputs).toHaveLength(3)
       inputs.forEach(input => {
         expect(input).toHaveAttribute('disabled', '')
       })
@@ -186,6 +188,74 @@ describe('OptionGroup', () => {
       // Verify the initial value is respected
       const inputs = node.querySelectorAll('input')
       expect(inputs[2]).toHaveAttribute('checked', '')
+    })
+
+    test('notifies onChange once with the selected value', async () => {
+      const onChange = mock()
+      const { node } = await render(
+        <OptionGroup
+          field="role"
+          multiple={false}
+          value="option1"
+          onChange={onChange}
+        >
+          <OptionGroup.Option data="option1">Option 1</OptionGroup.Option>
+          <OptionGroup.Option data="option2">Option 2</OptionGroup.Option>
+        </OptionGroup>,
+      )
+
+      const inputs = node.querySelectorAll('input')
+      inputs[1].click()
+      await Promise.resolve()
+
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onChange).toHaveBeenCalledWith('option2', 'role', expect.any(Object))
+    })
+
+    test('preserves a child option onChange handler', async () => {
+      const childOnChange = mock()
+      const onChange = mock()
+      const { node } = await render(
+        <OptionGroup
+          multiple={false}
+          value="option1"
+          onChange={onChange}
+        >
+          <OptionGroup.Option data="option1">Option 1</OptionGroup.Option>
+          <OptionGroup.Option data="option2" onChange={childOnChange}>Option 2</OptionGroup.Option>
+        </OptionGroup>,
+      )
+
+      const inputs = node.querySelectorAll('input')
+      inputs[1].click()
+      await Promise.resolve()
+
+      expect(childOnChange).toHaveBeenCalledTimes(1)
+      expect(childOnChange).toHaveBeenCalledWith(true, '', expect.any(Object))
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onChange).toHaveBeenCalledWith('option2', '', expect.any(Object))
+    })
+
+    test('reuses the same child change handler across renders', async () => {
+      const options = (
+        <>
+          <OptionGroup.Option data="option1">Option 1</OptionGroup.Option>
+          <OptionGroup.Option data="option2">Option 2</OptionGroup.Option>
+        </>
+      )
+      const { instance, update } = await render<OptionGroup<string>>(
+        <OptionGroup multiple={false} value="option1">{options}</OptionGroup>,
+      )
+      interface RenderedOption { props: { onChange?: unknown } }
+      const renderOptions = (): RenderedOption[] => (
+        (instance as unknown as { content: () => RenderedOption[] }).content()
+      )
+
+      const before = renderOptions()[0].props.onChange
+      await update(<OptionGroup multiple={false} value="option2">{options}</OptionGroup>)
+      const after = renderOptions()[0].props.onChange
+
+      expect(after).toBe(before)
     })
   })
 
@@ -306,6 +376,7 @@ describe('OptionGroup', () => {
       expect(buttons).toHaveLength(2)
       buttons.forEach(button => {
         expect(button).toHaveAttribute('disabled', '')
+        expect(button).toHaveAttribute('data-disabled', 'true')
       })
     })
 
