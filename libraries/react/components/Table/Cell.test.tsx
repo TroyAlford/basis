@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import * as React from 'react'
+import { kebabCase } from '../../../utilities'
 import { render } from '../../testing/render'
 import { TextAlign } from '../../types/TextAlign'
+import { CheckboxEditor } from '../CheckboxEditor/CheckboxEditor'
+import { EnumEditor } from '../EnumEditor/EnumEditor'
+import { NumberEditor } from '../NumberEditor/NumberEditor'
+import { TextEditor } from '../TextEditor/TextEditor'
 import { Cell } from './Cell'
 import type { ColumnProps } from './Column'
 import { ColumnType } from './Column'
@@ -32,52 +37,31 @@ describe('Cell', () => {
     } as TestRow,
   }
 
-  test('renders text editor for text type', async () => {
-    const { node } = await render(<Cell {...defaultProps} type={ColumnType.Text} />)
+  test.each([
+    { editor: TextEditor, field: 'name', type: ColumnType.Text },
+    { editor: NumberEditor, field: 'age', type: ColumnType.Number },
+    { editor: CheckboxEditor, field: 'active', type: ColumnType.Boolean },
+    { editor: EnumEditor, field: 'role', type: ColumnType.Enum },
+  ] as const)('renders the $type editor with the row value', async ({ editor, field, type }) => {
+    const enumeration = { admin: 'Admin', user: 'User' }
+    const { instance, node } = await render<Cell<TestRow>>(
+      <Cell
+        column={{ enum: enumeration, field } as ColumnProps<TestRow>}
+        enum={enumeration}
+        field={field}
+        row={defaultProps.row}
+        type={type}
+      />,
+    )
     expect(node.tagName).toBe('TD')
     expect(node).toHaveClass('table-cell', 'component')
-    expect(node).toHaveAttribute('data-field', 'name')
-    expect(node).toHaveAttribute('data-type', 'text')
-  })
-
-  test('renders number editor for number type', async () => {
-    const { node } = await render(
-      <Cell
-        {...defaultProps}
-        column={{ field: 'age' } as ColumnProps<TestRow>}
-        field="age"
-        type={ColumnType.Number}
-      />,
-    )
-    expect(node).toHaveAttribute('data-field', 'age')
-    expect(node).toHaveAttribute('data-type', 'number')
-  })
-
-  test('renders checkbox editor for boolean type', async () => {
-    const { node } = await render(
-      <Cell
-        {...defaultProps}
-        column={{ field: 'active' } as ColumnProps<TestRow>}
-        field="active"
-        type={ColumnType.Boolean}
-      />,
-    )
-    expect(node).toHaveAttribute('data-field', 'active')
-    expect(node).toHaveAttribute('data-type', 'boolean')
-  })
-
-  test('renders enum editor for enum type', async () => {
-    const { node } = await render(
-      <Cell
-        {...defaultProps}
-        column={{ enum: { admin: 'Admin', user: 'User' }, field: 'role' } as ColumnProps<TestRow>}
-        enum={{ admin: 'Admin', user: 'User' }}
-        field="role"
-        type={ColumnType.Enum}
-      />,
-    )
-    expect(node).toHaveAttribute('data-field', 'role')
-    expect(node).toHaveAttribute('data-type', 'enum')
+    expect(node).toHaveAttribute('data-field', field)
+    expect(node).toHaveAttribute('data-type', type)
+    expect(node.firstElementChild).toHaveClass(kebabCase(editor.displayName))
+    const control = instance.content()
+    if (!React.isValidElement<{ value: unknown }>(control)) throw new Error('Expected an editor element')
+    expect(control.type).toBe(editor)
+    expect(control.props.value).toBe(defaultProps.row[field])
   })
 
   test('renders date as formatted string for date type', async () => {
@@ -180,6 +164,12 @@ describe('Cell', () => {
   test('extracts value from row when no value provided', async () => {
     const { node } = await render(<Cell {...defaultProps} />)
     expect((node.querySelector('input') as HTMLInputElement).value).toBe('John Doe')
+  })
+
+  test('reads a literal dotted field before a nested field', async () => {
+    const row = { 'user': { name: 'nested' }, 'user.name': 'literal' }
+    const { node } = await render(<Cell column={{ field: 'user.name' }} field="user.name" row={row} />)
+    expect(node.querySelector('input')?.value).toBe('literal')
   })
 
   test('passes readOnly through to every editor-backed cell type', async () => {

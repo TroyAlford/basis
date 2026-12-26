@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
 import { CheckboxEditor } from './CheckboxEditor'
@@ -72,6 +72,19 @@ describe('CheckboxEditor', () => {
     expect(glyph(node)).toHaveClass('square-check-icon')
     expect(node).toHaveAttribute('readonly')
     expect(input(node).disabled).toBe(true)
+  })
+
+  test('applies accessibility and focus props to the checkbox inside the label', async () => {
+    const onFocus = mock()
+    const { node } = await render(
+      <CheckboxEditor errorMessage="error" hasPopup="dialog" tabIndex={3} value={false} onFocus={onFocus} />,
+    )
+    const control = input(node)
+    expect(control).toHaveAttribute('aria-errormessage', 'error')
+    expect(control).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(control.tabIndex).toBe(3)
+    control.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(onFocus).toHaveBeenCalledTimes(1)
   })
 
   test('does not spread mixin props onto its fragment content', async () => {

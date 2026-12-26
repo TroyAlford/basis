@@ -141,35 +141,30 @@ export class TextEditor extends Editor<string, HTMLInputElement | HTMLTextAreaEl
    * @returns The component's content.
    */
   content(): React.ReactNode {
-    const { inputAttributes } = this.props
-    const input: React.ReactElement<React.HTMLAttributes<HTMLElement>> = this.props.multiline !== false ? (
+    const { inputAttributes, multiline } = this.props
+    const common = {
+      autoComplete: this.props.autoComplete ? 'on' : 'off',
+      className: 'value',
+      name: this.props.field,
+      onChange: this.#handleChange,
+      onFocus: this.#handleFocus,
+      onKeyDown: this.#handleKeyDown,
+      value: this.current || '',
+    }
+    const input = multiline !== false ? (
       <textarea
         {...inputAttributes as unknown as React.TextareaHTMLAttributes<HTMLTextAreaElement>}
+        {...common}
         ref={this.input as React.RefObject<HTMLTextAreaElement>}
-        aria-invalid={this.props.invalid ? 'true' : 'false'}
-        autoComplete={this.props.autoComplete ? 'on' : 'off'}
-        className="value"
-        name={this.props.field}
-        rows={typeof this.props.multiline === 'number' ? this.props.multiline : undefined}
-        value={this.current || ''}
+        rows={typeof multiline === 'number' ? multiline : undefined}
         wrap={this.props.wrap}
-        onChange={this.#handleChange}
-        onFocus={this.#handleFocus}
-        onKeyDown={this.#handleKeyDown}
       />
     ) : (
       <input
         {...inputAttributes}
+        {...common}
         ref={this.input as React.RefObject<HTMLInputElement>}
-        aria-invalid={this.props.invalid ? 'true' : 'false'}
-        autoComplete={this.props.autoComplete ? 'on' : 'off'}
-        className="value"
-        name={this.props.field}
         type="text"
-        value={this.current || ''}
-        onChange={this.#handleChange}
-        onFocus={this.#handleFocus}
-        onKeyDown={this.#handleKeyDown}
       />
     )
 

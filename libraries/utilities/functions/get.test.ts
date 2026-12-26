@@ -13,6 +13,12 @@ describe('get', () => {
     expect(get({ a: { c: 1 } }, 'a.b')).toBe(undefined)
   })
 
+  test('distinguishes a missing path from a present undefined value', () => {
+    const row: { value: string | undefined } = { value: undefined }
+    expect(get(row, 'value', 'fallback')).toBeUndefined()
+    expect(get<Record<string, string>, 'value'>({}, 'value', 'fallback')).toBe('fallback')
+  })
+
   test('gets a value from an array', () => {
     expect(get([1, 2], '0')).toBe(1)
     expect(get([1, 2], '1')).toBe(2)

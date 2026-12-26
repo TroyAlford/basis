@@ -91,28 +91,24 @@ export class CheckboxEditor extends Editor<boolean | null, HTMLLabelElement, Pro
       .when(true).then('true' as const)
       .else('false' as const)
 
-    const checkbox = (
+    const checkbox = super.content(
       <input
         ref={this.#checkbox}
         aria-checked={ariaChecked}
-        aria-describedby={this.props.describedBy}
-        aria-invalid={this.props.invalid ? 'true' : 'false'}
-        aria-label={this.props.label}
-        aria-labelledby={this.props.labelledBy}
         checked={value === true}
-        disabled={this.props.disabled || this.props.readOnly || undefined}
+        disabled={this.props.readOnly}
         name={this.props.field}
         type="checkbox"
         onChange={this.#handleChange}
-      />
+      />,
     )
 
-    return super.content(
+    return (
       <>
         {checkbox}
         {icon}
         {this.props.children}
-      </>,
+      </>
     )
   }
 

@@ -1,7 +1,7 @@
 import type { ArrayFieldDefinition, EntityDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
 import { FieldType } from './FieldType'
 import { Operator } from './Operator'
-import { normalizeScalar } from './ScalarNormalization'
+import { isPlainRecord, normalizeJSON, normalizeScalar } from './ScalarNormalization'
 
 /** A canonical comparison filter. */
 export interface ComparisonFilter {
@@ -795,7 +795,7 @@ function containsOperand(field: QueryFieldDefinition, raw: unknown): unknown {
     }
     return arrayOperand(field, Operator.Comparison.Contains, raw, true)
   }
-  if (field.type === FieldType.JSON) return normalizeJSON(raw)
+  if (field.type === FieldType.JSON) return normalizeJSON(raw, 'operand')
   return scalarOperand(field, Operator.Comparison.Contains, raw, false)
 }
 
@@ -1015,46 +1015,6 @@ export function arrayItemField(field: ArrayFieldDefinition): ScalarFieldDefiniti
 }
 
 /**
- * Normalize a JSON-compatible operand recursively.
- * @param value - Candidate JSON value.
- * @param seen - Cycle detector.
- * @returns A JSON-compatible clone.
- */
-function normalizeJSON(value: unknown, seen = new Set<object>()): unknown {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('JSON number operands must be finite')
-    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw new Error('JSON integer operands exceed the safe integer range')
-    }
-    return value
-  }
-  if (Array.isArray(value)) {
-    if (seen.has(value)) throw new Error('JSON operands cannot be cyclic')
-    seen.add(value)
-    const normalized = value.map(item => normalizeJSON(item, seen))
-    seen.delete(value)
-    return normalized
-  }
-  if (typeof value !== 'object') {
-    throw new Error('JSON operands must contain only JSON-compatible values')
-  }
-  if (seen.has(value)) throw new Error('JSON operands cannot be cyclic')
-  const prototype = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null) {
-    throw new Error('JSON operands must contain only plain objects')
-  }
-  seen.add(value)
-  const normalized = Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, normalizeJSON(entry, seen)]),
-  )
-  seen.delete(value)
-  return normalized
-}
-
-/**
  * Throw the standard operand error.
  * @param field - Field whose operand is invalid.
  * @param field.name - Field name used in the diagnostic.
@@ -1074,15 +1034,4 @@ function assertFieldPath(path: string): void {
   if (path.split('.').some(segment => segment.length === 0)) {
     throw new Error(`Query field reference "${path}" is not a valid path`)
   }
-}
-
-/**
- * Whether a value is a plain object, excluding dates and arrays.
- * @param value - Candidate value.
- * @returns `true` for a plain object.
- */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const prototype = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
 }

@@ -382,6 +382,27 @@ describe('Predicate.normalize', () => {
     })).toThrow('requires exactly operator, field')
   })
 
+  test('normalizes shared JSON children and rejects cyclic operands', () => {
+    const shared = Object.fromEntries([['z', 1], ['a', 2]])
+    const normalized = Predicate.normalize(valuePet, {
+      field: 'payload',
+      operator: Operator.Comparison.Contains,
+      value: [shared, shared],
+    })
+    expect(normalized).toEqual({
+      field: 'payload',
+      operator: Operator.Comparison.Contains,
+      value: [{ a: 2, z: 1 }, { a: 2, z: 1 }],
+    })
+    const cyclic: unknown[] = []
+    cyclic.push(cyclic)
+    expect(() => Predicate.normalize(valuePet, {
+      field: 'payload',
+      operator: Operator.Comparison.Contains,
+      value: cyclic,
+    })).toThrow('JSON operands cannot be cyclic')
+  })
+
   test('normalizes native Array and JSON operands by field type', () => {
     expect(Predicate.normalize(valuePet, {
       field: 'tags',

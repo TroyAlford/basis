@@ -2,6 +2,7 @@ import type { MouseEventHandler } from 'react'
 import React from 'react'
 import { noop } from '../../../utilities'
 import { Component } from '../../components/Component/Component'
+import { Path } from '../parts/Path'
 import { Rect } from '../parts/Rect'
 import type { Shape } from '../parts/Shape'
 
@@ -35,6 +36,20 @@ export abstract class IconBase<
       overlay: null,
     }
   }
+  /**
+   * Create a subclassable icon for a single path.
+   * @param d - SVG path data.
+   * @param filledStroke - Optional stroke width for the filled variant.
+   * @returns An icon base with the given path.
+   */
+  static fromPath(d: string, filledStroke?: number) {
+    return class extends IconBase {
+      renderContent = (): React.ReactNode => (
+        <Path d={d} fill={this.props.filled} stroke={this.props.filled ? filledStroke : undefined} />
+      )
+    }
+  }
+
   static isIcon(ctor: unknown): ctor is new (...args: unknown[]) => IconBase {
     return typeof ctor === 'function' && ctor.prototype instanceof IconBase
   }

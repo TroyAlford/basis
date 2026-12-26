@@ -29,6 +29,7 @@ export class MixinsDocs extends DocumentationPage<Record<string, never>> {
           <p>Once declared, mixins are automatically integrated:</p>
           <ul>
             <li><strong>Default Props</strong>: Mixin default props are automatically merged</li>
+            <li><strong>Default State</strong>: Mixin <code>defaultState</code> is merged into the component’s initial state</li>
             <li><strong>Content Processing</strong>: Content mixins are applied in order (respecting the <code>post</code> flag)</li>
             <li><strong>Root Modification</strong>: Render mixins modify the final root element</li>
             <li><strong>Lifecycle Methods</strong>: Mixin lifecycle methods are automatically called</li>
@@ -119,6 +120,16 @@ export class MixinsDocs extends DocumentationPage<Record<string, never>> {
           <p>By default, Floating UI keeps the popup inside the window. Pass <code>boundary</code> with an element, a ref, or a CSS selector to clip against that container’s visible box — for example a scrolling article pane. A selector is resolved with <code>closest</code> from the component’s root element, so it names the nearest matching ancestor; when nothing matches, no boundary is applied. <code>flip</code> and <code>shift</code> both honor that box, so the popup can flip when the anchor reaches a visible edge instead of sliding out of view.</p>
           <p>Both panes below anchor an always-visible tooltip near their top edge. The pane on the left clips to the window only, so the tooltip escapes above it; the pane on the right names the pane as its <code>boundary</code>, so the tooltip flips below the anchor and stays inside the pane.</p>
           <PopupBoundaryExample />
+          <h2>Overflow Mixin</h2>
+          <p>Provides automatic row overflow: constructs that do not fit move into a dynamic flyout on the right, or wrap onto additional lines when <code>wrap</code> / <code>overflow="wrap"</code> is set. The mixin owns measurement, its <code>OverflowState</code> default state, rendering of the track and flyout, and cleanup. All instances share one singleton <code>ResizeObserver</code> subscription manager. Components can implement <code>isOverflowSeparator</code> to trim separators at the overflow boundary.</p>
+          <p><strong>Usage:</strong> Applied by <code>Toolbar</code>; also reusable on any component whose direct children form a single horizontal row.</p>
+          {Code.format(`
+            export class ActionBar extends Component<Props> {
+              static get mixins(): Set<Mixin> {
+                return super.mixins.add(Overflow)
+              }
+            }
+          `)}
         </Section>
         <Section title="Creating Custom Mixins">
           <p>You can create custom mixins by implementing the <code>Mixin</code> interface:</p>

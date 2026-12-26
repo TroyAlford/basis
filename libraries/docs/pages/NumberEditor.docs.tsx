@@ -32,15 +32,15 @@ export class NumberEditorDocs extends DocumentationPage<State> {
       <>
         <h1>NumberEditor</h1>
         <section>
-          <p>NumberEditor is a specialized number input component that extends the Editor base class to provide intelligent number handling with automatic formatting, parsing, and step-based navigation.</p>
+          <p>NumberEditor is a specialized number input component that extends the Editor base class to parse numeric input, enforce bounds and support step-based navigation.</p>
         </section>
         <section>
           <h2>Key Features</h2>
           <ul>
-            <li><strong>Automatic Formatting</strong>: Displays numbers with comma separators (e.g., "1,234,567")</li>
-            <li><strong>Smart Parsing</strong>: Converts formatted strings back to numbers, handling commas</li>
+            <li><strong>Read-only Formatting</strong>: Groups digits for display in read-only mode</li>
+            <li><strong>Parsing</strong>: Uses parseFloat and clamps the result to the configured bounds</li>
             <li><strong>Step Navigation</strong>: Arrow key navigation with configurable step values</li>
-            <li><strong>Zero Handling</strong>: Shows empty input instead of "0" for better UX</li>
+            <li><strong>Zero Handling</strong>: Empty or unparseable input starts at zero before clamping</li>
             <li><strong>Mixin Integration</strong>: Built-in support for accessibility, prefix/suffix, and placeholder features</li>
           </ul>
         </section>
@@ -155,12 +155,7 @@ export class NumberEditorDocs extends DocumentationPage<State> {
         <section>
           <h2>Number Formatting & Parsing</h2>
           <h3>Display Formatting</h3>
-          <p>NumberEditor automatically formats numbers for display using comma separators:</p>
-          <ul>
-            <li><code>1234</code> → displays as <code>"1,234"</code></li>
-            <li><code>1000000</code> → displays as <code>"1,000,000"</code></li>
-            <li><code>0</code> → displays as empty string (for better UX)</li>
-          </ul>
+          <p>Editable inputs show the numeric value without grouping, including zero. Read-only values use comma separators. The static formatting and cursor helpers are available for callers that need them separately.</p>
           <h3>Step Navigation</h3>
           <p>When a <code>step</code> value is provided, users can navigate numbers using arrow keys:</p>
           <ul>

@@ -30,6 +30,18 @@ const messageIds = (code: string, filename = 'fixture.tsx') => {
 }
 
 describe('componentArchitecture hooks', () => {
+  test('resolves destructured React aliases without treating shadows as React', () => {
+    expect(messageIds(`
+import * as React from 'react'
+const { useState: state } = React
+state(0)
+`)).toEqual(['reactHook'])
+    expect(messageIds(`
+import * as React from 'react'
+function helper(React) { return React.useState(0) }
+`)).toEqual([])
+  })
+
   test('rejects a named React hook import', () => {
     expect(messageIds(`
 import { useState } from 'react'
