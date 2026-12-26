@@ -1,5 +1,6 @@
 import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { checksum } from '../../utilities'
+import { quoteIdentifier as quoteColumn, quoteLiteral, quoteQualifiedIdentifier as quote } from './PostgresTypes'
 
 /** The category of one physical schema object. */
 export type PhysicalKind =
@@ -1031,9 +1032,9 @@ export function plan(options: PlanOptions): SchemaPlan {
         kind: 'role',
         risk: 'review',
         sql: 'INSERT INTO "Entity" ("id", "name", "entity") VALUES ' +
-          `(${sqlLiteral(id)}, ${sqlLiteral(role.name)}, 'Role'); ` +
+          `(${quoteLiteral(id)}, ${quoteLiteral(role.name)}, 'Role'); ` +
           'INSERT INTO "Role" ("id", "description") VALUES ' +
-          `(${sqlLiteral(id)}, ${sqlLiteral(role.description ?? '')})`,
+          `(${quoteLiteral(id)}, ${quoteLiteral(role.description ?? '')})`,
         target: id,
       })
       continue
@@ -1046,9 +1047,9 @@ export function plan(options: PlanOptions): SchemaPlan {
           id: `role:${id}:replace`,
           kind: 'role',
           risk: 'review',
-          sql: `UPDATE "Entity" SET "name" = ${sqlLiteral(role.name)} WHERE "id" = ${sqlLiteral(id)}; ` +
-            `UPDATE "Role" SET "description" = ${sqlLiteral(role.description ?? '')} ` +
-            `WHERE "id" = ${sqlLiteral(id)}`,
+          sql: `UPDATE "Entity" SET "name" = ${quoteLiteral(role.name)} WHERE "id" = ${quoteLiteral(id)}; ` +
+            `UPDATE "Role" SET "description" = ${quoteLiteral(role.description ?? '')} ` +
+            `WHERE "id" = ${quoteLiteral(id)}`,
           target: id,
         })
       } else {
@@ -1068,8 +1069,8 @@ export function plan(options: PlanOptions): SchemaPlan {
       id: `drop-role:${id}`,
       kind: 'role',
       risk: 'data',
-      sql: `DELETE FROM "Role" WHERE "id" = ${sqlLiteral(id)}; ` +
-        `DELETE FROM "Entity" WHERE "id" = ${sqlLiteral(id)}`,
+      sql: `DELETE FROM "Role" WHERE "id" = ${quoteLiteral(id)}; ` +
+        `DELETE FROM "Entity" WHERE "id" = ${quoteLiteral(id)}`,
       target: id,
     })
   }
@@ -2319,15 +2320,6 @@ function sameRole(left: PhysicalRole, right: PhysicalRole): boolean {
 }
 
 /**
- * Quote one SQL string literal.
- * @param value - Literal text.
- * @returns Quoted SQL literal.
- */
-function sqlLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`
-}
-
-/**
  * Compare authoritative generated policy artifacts directly.
  * @param left - Previous or desired generated policy.
  * @param right - Other generated policy.
@@ -2696,15 +2688,6 @@ function decodeDefaultLiteral(value: string): string {
 }
 
 /**
- * Encode one standard PostgreSQL string literal.
- * @param value - Literal contents.
- * @returns Quoted literal token.
- */
-function encodeDefaultLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`
-}
-
-/**
  * Sort JSON object keys recursively for canonical comparison.
  * @param value - Parsed JSON value.
  * @returns Canonically ordered value.
@@ -2729,7 +2712,7 @@ function canonicalTypedLiteral(value: string, type: string): string | undefined 
   const text = decodeDefaultLiteral(value)
   if (type === 'json' || type === 'jsonb') {
     try {
-      return encodeDefaultLiteral(JSON.stringify(canonicalJson(JSON.parse(text))))
+      return quoteLiteral(JSON.stringify(canonicalJson(JSON.parse(text))))
     } catch {
       return undefined
     }
@@ -2737,7 +2720,7 @@ function canonicalTypedLiteral(value: string, type: string): string | undefined 
   if (type === 'timestamptz' || type === 'timestampwithtimezone') {
     const milliseconds = Date.parse(text)
     if (Number.isFinite(milliseconds)) {
-      return encodeDefaultLiteral(new Date(milliseconds).toISOString())
+      return quoteLiteral(new Date(milliseconds).toISOString())
     }
   }
   return undefined
@@ -2942,22 +2925,4 @@ function sameType(left: string, right: string): boolean {
     .replace('timestamp without time zone', 'timestamp')
     .replace('double precision', 'double precision')
   return normalize(left) === normalize(right)
-}
-
-/**
- * Quote one PostgreSQL identifier.
- * @param identifier - Identifier or dotted name.
- * @returns Quoted identifier.
- */
-function quote(identifier: string): string {
-  return identifier.split('.').map(part => `"${part.replaceAll('"', '""')}"`).join('.')
-}
-
-/**
- * Quote one physical column identifier, including dotted reference columns.
- * @param identifier - Complete column name.
- * @returns Quoted identifier.
- */
-function quoteColumn(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
 }

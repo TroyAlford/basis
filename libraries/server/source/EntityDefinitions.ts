@@ -3,7 +3,7 @@ import { FieldType } from './FieldType'
 import { Operator } from './Operator'
 import { comparableFieldType, resolveCollectionMember, resolveCollectionPath, resolveFieldPath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
-import { postgresScalarType } from './PostgresTypes'
+import { postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'
 import type { CollectionFilterScope, Filter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayMemberEntity, arrayMemberField, arrayMemberResolver, isFieldOperand, Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
@@ -4147,26 +4147,8 @@ function isReferenceField(field: FieldDefinition): field is EntityReferenceField
  * @param field - Logical field.
  * @returns Column name.
  */
-function fieldColumn(field: FieldDefinition): string {
+export function fieldColumn(field: FieldDefinition): string {
   return field.type === FieldType.Entity ? field.column : field.name
-}
-
-/**
- * Quote a PostgreSQL identifier.
- * @param identifier - Identifier.
- * @returns Quoted identifier.
- */
-function quoteIdentifier(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
-}
-
-/**
- * Quote a PostgreSQL string literal.
- * @param value - Literal value.
- * @returns Quoted literal.
- */
-function quoteLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`
 }
 
 /**

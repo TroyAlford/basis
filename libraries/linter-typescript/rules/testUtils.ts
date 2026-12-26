@@ -11,6 +11,8 @@ export interface BunLintOptions {
   filename?: string,
   /** Whether to apply autofixes. */
   fix?: boolean,
+  /** Additional sources using the same rule, configuration and file extension. */
+  fixtures?: readonly { code: string, filename: string }[],
   /** The fixture root. Defaults to a disposable directory under `.basis/`. */
   root?: string,
   /** The exported rule name. */
@@ -58,6 +60,13 @@ export const lintWithBun = (options: BunLintOptions): BunLintResult => {
   }
   mkdirSync(dirname(fixture), { recursive: true })
   writeFileSync(fixture, code)
+  const files = [fixture]
+  for (const item of options.fixtures ?? []) {
+    const path = join(root, item.filename)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, item.code)
+    files.push(path)
+  }
   writeFileSync(config, [
     `import { ${ruleExport} } from '${rulePath}'`,
     '',
@@ -83,7 +92,7 @@ export const lintWithBun = (options: BunLintOptions): BunLintResult => {
       '--config',
       config,
       ...(fix ? ['--fix'] : []),
-      fixture,
+      ...files,
     ], { cwd: root, logger: silent })
     const output = readFileSync(fixture, 'utf8')
 

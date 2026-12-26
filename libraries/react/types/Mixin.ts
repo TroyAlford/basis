@@ -26,11 +26,13 @@ export interface Mixin<Props = unknown> {
   ): T,
   /** Default props for the mixin. */
   defaultProps: Partial<Props>,
+  /** Optional state merged into the component's default state. */
+  defaultState?: Record<string, unknown>,
   /** Whether this mixin should be applied after other mixins (mutative mixins). */
   post?: boolean,
   /** Applies mixin props to a React element. */
   render?<T extends React.ReactElement>(
     element: T,
-    component: { props: Props },
+    component: { props: Props, state: unknown },
   ): T,
 }

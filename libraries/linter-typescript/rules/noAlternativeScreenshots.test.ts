@@ -1,80 +1,103 @@
 import { describe, expect, test } from 'bun:test'
-import { lintRule } from './complianceTestUtils'
-
-const lint = (code: string) => lintRule('noAlternativeScreenshots', code, 'fixture.test.ts')
-
-const expectsReport = (code: string): void => {
-  const messages = lint(code)
-  expect(messages).toHaveLength(1)
-  expect(messages[0]?.messageId).toBe('noAlternativeScreenshots')
-  expect(messages[0]?.message).toContain('matchScreenshot')
-}
+import { lintCases } from './complianceTestUtils'
 
 describe('noAlternativeScreenshots', () => {
-  test('reports page.screenshot', () => {
-    expectsReport('await page.screenshot({ path: \'shot.png\' })')
-  })
-
-  test('reports a bracketed screenshot call', () => {
-    expectsReport('await page[\'screenshot\']()')
-  })
-
-  test('reports locator.screenshot', () => {
-    expectsReport('await locator.screenshot()')
-  })
-
-  test('reports subject.screenshot', () => {
-    expectsReport('await subject.screenshot({ path: \'shot.png\' })')
-  })
-
-  test('reports toHaveScreenshot', () => {
-    expectsReport('await expect(page).toHaveScreenshot()')
-  })
-
-  test('reports toMatchImageSnapshot', () => {
-    expectsReport('expect(image).toMatchImageSnapshot()')
-  })
-
-  test('reports pixelmatch', () => {
-    expectsReport('import pixelmatch from \'pixelmatch\'\npixelmatch(left, right, output, 10, 10)')
-  })
-
-  test('reports an aliased pixelmatch', () => {
-    expectsReport('import { default as compare } from \'pixelmatch\'\ncompare(left, right, output, 10, 10)')
-  })
-
-  test('reports a pixelmatch require', () => {
-    expectsReport('const pixelmatch = require(\'pixelmatch\')\npixelmatch(left, right, output, 10, 10)')
-  })
-
-  test('reports pngjs', () => {
-    expectsReport('import { PNG } from \'pngjs\'\nnew PNG({ height: 10, width: 10 })')
-  })
-
-  test('reports sharp', () => {
-    expectsReport('import sharp from \'sharp\'\nsharp(\'shot.png\')')
-  })
-
-  test('reports looks-same', () => {
-    expectsReport('import looksSame from \'looks-same\'\nawait looksSame(left, right)')
-  })
-
-  test('reports jest-image-snapshot', () => {
-    expectsReport('import { toMatchImageSnapshot } from \'jest-image-snapshot\'\ntoMatchImageSnapshot()')
-  })
-
-  test('allows type-only image imports', () => {
-    expect(lint('import type { PNG } from \'pngjs\'\nconst image: PNG | null = null')).toHaveLength(0)
-  })
-
-  test('allows the Basis matcher', () => {
-    expect(lint([
-      'import { matchScreenshot } from \'basis/testing\'',
-      'await matchScreenshot(page, \'home\')',
-    ].join('\n'))).toHaveLength(0)
-  })
-
-  test('allows ordinary screenshot-free assertions', () => {
-    expect(lint('expect(page.url()).toBe(\'http://localhost/\')')).toHaveLength(0)
+  const cases = lintCases('noAlternativeScreenshots', 'fixture.test.ts', [
+    {
+      code: 'await page.screenshot({ path: \'shot.png\' })',
+      expected: 1,
+      name: 'reports page.screenshot',
+    },
+    {
+      code: 'await page[\'screenshot\']()',
+      expected: 1,
+      name: 'reports a bracketed screenshot call',
+    },
+    {
+      code: 'await locator.screenshot()',
+      expected: 1,
+      name: 'reports locator.screenshot',
+    },
+    {
+      code: 'await subject.screenshot({ path: \'shot.png\' })',
+      expected: 1,
+      name: 'reports subject.screenshot',
+    },
+    {
+      code: 'await expect(page).toHaveScreenshot()',
+      expected: 1,
+      name: 'reports toHaveScreenshot',
+    },
+    {
+      code: 'expect(image).toMatchImageSnapshot()',
+      expected: 1,
+      name: 'reports toMatchImageSnapshot',
+    },
+    {
+      code: 'import pixelmatch from \'pixelmatch\'\npixelmatch(left, right, output, 10, 10)',
+      expected: 1,
+      name: 'reports pixelmatch',
+    },
+    {
+      code: 'import { default as compare } from \'pixelmatch\'\ncompare(left, right, output, 10, 10)',
+      expected: 1,
+      name: 'reports an aliased pixelmatch',
+    },
+    {
+      code: 'const pixelmatch = require(\'pixelmatch\')\npixelmatch(left, right, output, 10, 10)',
+      expected: 1,
+      name: 'reports a pixelmatch require',
+    },
+    {
+      code: 'import { PNG } from \'pngjs\'\nnew PNG({ height: 10, width: 10 })',
+      expected: 1,
+      name: 'reports pngjs',
+    },
+    {
+      code: 'import sharp from \'sharp\'\nsharp(\'shot.png\')',
+      expected: 1,
+      name: 'reports sharp',
+    },
+    {
+      code: 'import looksSame from \'looks-same\'\nawait looksSame(left, right)',
+      expected: 1,
+      name: 'reports looks-same',
+    },
+    {
+      code: 'import { toMatchImageSnapshot } from \'jest-image-snapshot\'\ntoMatchImageSnapshot()',
+      expected: 1,
+      name: 'reports jest-image-snapshot',
+    },
+    {
+      code: 'import type { PNG } from \'pngjs\'\nconst image: PNG | null = null',
+      expected: 0,
+      name: 'allows type-only image imports',
+    },
+    {
+      code: [
+        'import { matchScreenshot } from \'basis/testing\'',
+        'await matchScreenshot(page, \'home\')',
+      ].join('\n'),
+      expected: 0,
+      name: 'allows the Basis matcher',
+    },
+    {
+      code: 'expect(page.url()).toBe(\'http://localhost/\')',
+      expected: 0,
+      name: 'allows ordinary screenshot-free assertions',
+    },
+    {
+      code: 'page.screenshot()\npage.screenshot()',
+      expected: 2,
+      name: 'preserves duplicate diagnostics at different locations',
+    },
+  ])
+  test.each(cases)('$name', ({ expected, messages }) => {
+    expect(messages).toHaveLength(expected)
+    if (expected === 2) expect(messages.map(message => message.location)).toEqual(['1:1', '2:1'])
+    if (expected) {
+      expect(messages[0]?.messageId).toBe('noAlternativeScreenshots')
+      expect(messages[0]?.message).toContain('matchScreenshot')
+    }
   })
 })
