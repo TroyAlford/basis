@@ -89,6 +89,23 @@ style('basis:documentation', css`
       > section {
         margin-top: 1.5em;
       }
+      h1, h2, h3, h4, h5, h6 {
+        scroll-margin-top: var(--basis-unit-md);
+
+        > .heading-anchor {
+          color: inherit;
+          margin-left: .25em;
+          opacity: 0;
+          text-decoration: none;
+          transition: opacity .15s ease;
+        }
+
+        &:hover > .heading-anchor,
+        &:focus-within > .heading-anchor,
+        > .heading-anchor:focus-visible {
+          opacity: .5;
+        }
+      }
       h1 {
         border-bottom: 2px solid var(--basis-color-primary);
       }

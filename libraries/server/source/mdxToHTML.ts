@@ -6,6 +6,7 @@ import * as runtime from 'react/jsx-runtime'
 import { renderToString } from 'react-dom/server'
 import remarkGfm from 'remark-gfm'
 import { Mermaid } from '../../docs/components/Mermaid/Mermaid'
+import { anchorHeadingsInHtml } from '../../docs/utilities/headingAnchors'
 import type { DocumentationEntry, DocumentationRoute } from '../../react/components/Documentation/Documentation'
 import { buildDocumentationNavigation, Documentation } from '../../react/components/Documentation/Documentation'
 import { DOCUMENTATION_FONTS_URL } from '../../react/components/Documentation/typography'
@@ -242,7 +243,9 @@ function layout(site: DocsSite, active: string, content: React.ReactNode, title:
     { active, navigation: site.navigation ?? buildNavigation(site), title: site.title },
     content,
   )
-  const body = renderToString(page)
+  const body = renderToString(page).replace(/(<main\b[\s\S]*?<\/main>)/, main => (
+    anchorHeadingsInHtml(main)
+  ))
 
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',

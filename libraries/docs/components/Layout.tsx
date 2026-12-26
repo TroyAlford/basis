@@ -2,6 +2,7 @@ import type { DocumentationEntry } from 'basis/react'
 import { ApplicationBase, Basis, buildDocumentationNavigation, Documentation, Theme } from 'basis/react'
 import type { ComponentType, ReactNode } from 'react'
 import { routes } from '../routes.ts'
+import { anchorHeadings } from '../utilities/headingAnchors'
 import { highlight } from './Code.tsx'
 
 /**
@@ -35,14 +36,25 @@ export class Layout extends ApplicationBase {
 
   override componentDidMount(): void {
     super.componentDidMount()
-    this.#observer = new MutationObserver(() => void this.highlightCodeBlocks())
+    this.#observer = new MutationObserver(() => {
+      this.enhanceHeadings()
+      void this.highlightCodeBlocks()
+    })
     this.#observer.observe(document.body, { childList: true, subtree: true })
+    this.enhanceHeadings()
     void this.highlightCodeBlocks()
   }
 
   override componentWillUnmount(): void {
     this.#observer?.disconnect()
     super.componentWillUnmount()
+  }
+
+  /** Add automatic anchor links to headings in the current docs content. */
+  private enhanceHeadings(): void {
+    if (typeof document === 'undefined') return
+    const content = document.querySelector<HTMLElement>('.documentation-shell main .content')
+    if (content) anchorHeadings(content)
   }
 
   /**

@@ -97,6 +97,29 @@ describe('testing/docs', () => {
     })
   })
 
+  test('links documentation headings with hover-revealed kebab-case anchors', async () => {
+    await app.visit('/icons', { ...NETWORK }, async page => {
+      const heading = page.locator('main .content h2', { hasText: 'Usage Examples' }).first()
+      await heading.waitFor()
+      const anchor = heading.locator('a.heading-anchor')
+      await anchor.waitFor()
+
+      expect(await heading.getAttribute('id')).toBe('usage-examples')
+      expect(await anchor.getAttribute('href')).toBe('#usage-examples')
+      expect(await anchor.textContent()).toBe('#')
+      expect(await anchor.evaluate(element => getComputedStyle(element).opacity)).toBe('0')
+
+      await heading.hover()
+      await page.waitForFunction(() => {
+        const headings = Array.from(document.querySelectorAll('main .content h2'))
+        const target = headings.find(element => element.id === 'usage-examples')
+        const link = target?.querySelector('a.heading-anchor')
+        return link ? getComputedStyle(link).opacity !== '0' : false
+      })
+      expect(Number(await anchor.evaluate(element => getComputedStyle(element).opacity))).toBeGreaterThan(0)
+    })
+  })
+
   test('follows the system color scheme and toggles the theme page presets', async () => {
     await app.visit('/components/theme', {
       ...NETWORK,

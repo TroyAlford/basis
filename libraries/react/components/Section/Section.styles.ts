@@ -16,16 +16,19 @@ style('basis:section', css`
 
     > .title {
       margin: 0;
-      
-      > .link {
+
+      > .anchor {
         color: inherit;
-        display: none;
         margin-left: .25em;
-        opacity: .5;
+        opacity: 0;
+        text-decoration: none;
+        transition: opacity .15s ease;
       }
 
-      &:hover > .link {
-        display: inline-block;
+      &:hover > .anchor,
+      &:focus-within > .anchor,
+      > .anchor:focus-visible {
+        opacity: .5;
       }
     }
   }
