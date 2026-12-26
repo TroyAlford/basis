@@ -21,7 +21,7 @@ export class MenuDocs extends DocumentationPage<State> {
       <>
         <h1>Menu</h1>
         <section>
-          <p>Menu is a foundational component that provides menu structure and keyboard navigation. It's designed to be used either as a standalone inline menu or as the foundation for more complex components like DropdownMenu.</p>
+          <p>Menu is a foundational component that provides menu structure and keyboard navigation. It's designed to be used either as a standalone inline menu or as the foundation for more complex components like DropdownMenu. PopupMenu extends Menu with the Popup mixin and renders a single list with both menu and popup-menu classes.</p>
         </section>
         <section>
           <h2>Key Features</h2>

@@ -28,7 +28,9 @@ export const Focusable: Mixin<IFocusable> = {
 
   componentDidMount(component): void {
     if (component.props.autoFocus && component.rootNode) {
-      component.rootNode.focus()
+      const control = component.rootNode.querySelector<HTMLElement>('[autofocus]')
+      const target = control ?? component.rootNode
+      target.focus()
     }
   },
 
@@ -46,16 +48,23 @@ export const Focusable: Mixin<IFocusable> = {
     if (!React.isValidElement(element)) return element
 
     const { autoFocus, disabled, onBlur, onFocus, readOnly, tabIndex } = component.props
-    const elementProps = element.props as React.HTMLAttributes<HTMLElement>
+    const elementProps = element.props as React.InputHTMLAttributes<HTMLElement>
+    const inactive = disabled || readOnly || elementProps.disabled
 
     return React.cloneElement(element, {
       ...elementProps,
       autoFocus,
-      disabled,
-      onBlur,
-      onFocus,
+      disabled: disabled || elementProps.disabled,
+      onBlur: (event: React.FocusEvent<HTMLElement>) => {
+        elementProps.onBlur?.(event)
+        if (onBlur !== elementProps.onBlur) onBlur?.(event)
+      },
+      onFocus: (event: React.FocusEvent<HTMLElement>) => {
+        elementProps.onFocus?.(event)
+        if (onFocus !== elementProps.onFocus) onFocus?.(event)
+      },
       readOnly,
-      tabIndex: (disabled || readOnly) ? -1 : tabIndex,
+      tabIndex: inactive ? -1 : tabIndex,
     } as React.HTMLAttributes<HTMLElement>) as T
   },
 
