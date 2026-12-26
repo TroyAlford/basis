@@ -55,7 +55,8 @@
         "bun.lock",
         "bunfig.toml",
         "tsconfig*.json",
-        "mise.toml"
+        "mise.toml",
+        "**/__screenshots__/*.screenshot.*/**"
       ],
       "ignoreGlobs": [
         "docs/**",
@@ -91,12 +92,14 @@
         "bunfig.toml",
         "tsconfig*.json",
         "mise.toml",
+        "**/__screenshots__/*.e2e.*/**",
         "libraries/**/assets/**",
         "testing/e2e/**/assets/**"
       ],
       "ignoreGlobs": [
         "**/*.test.*",
         "**/*.screenshot.*",
+        "**/__screenshots__/*.screenshot.*/**",
         "docs/**",
         "**/*.md",
         "**/*.mdx"

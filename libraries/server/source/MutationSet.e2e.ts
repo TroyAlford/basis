@@ -169,8 +169,14 @@ function deferred<T = void>(): {
 /**
  * Wait deterministically until one backend is blocked on a PostgreSQL lock.
  * @param pid - PostgreSQL backend pid.
+ * @param release - Unblock the holding transaction on success or failure.
+ * @param transactions - Both transactions to drain before failed-test cleanup.
  */
-async function waitForLockWait(pid: number): Promise<void> {
+async function waitForLockWait(
+  pid: number,
+  release: () => void,
+  transactions: readonly Promise<unknown>[],
+): Promise<void> {
   const environment = preparedE2E()
   await waitFor(async () => {
     const [row] = await environment.ownerDatabase.sql<{ waiting: boolean }[]>`
@@ -181,6 +187,9 @@ async function waitForLockWait(pid: number): Promise<void> {
       ) AS waiting
     `
     return row?.waiting === true
+  }).finally(release).catch(async error => {
+    await Promise.allSettled(transactions)
+    throw error
   })
 }
 
@@ -1014,8 +1023,7 @@ e2e('locks restricted READ+DELETE actors and rejects stale inherited and direct 
         return await database.delete('Ticket', equalityFilter({ id, ...before }))
       })
       const backendPid = await pidReady.promise
-      await waitForLockWait(backendPid)
-      release.resolve()
+      await waitForLockWait(backendPid, release.resolve, [updater, deleter])
       expect(await updater).toMatchObject({ edited: 1 })
       expect(await deleter).toEqual({ deleted: 0 })
       const rows = await independent(users.ada, async database => (
@@ -1077,8 +1085,7 @@ e2e('upserts recheck stale selectors after locking instead of writing stale rows
       })
     })
     const backendPid = await pidReady.promise
-    await waitForLockWait(backendPid)
-    release.resolve()
+    await waitForLockWait(backendPid, release.resolve, [updater, upsert])
     await updater
     expect(await upsert).toMatchObject({
       created: 1,
@@ -1311,8 +1318,7 @@ e2e('serializes concurrent conditional edits and rechecks stale preconditions', 
       error => ({ error, ok: false as const }),
     )
     const pid = await pidReady.promise
-    await waitForLockWait(pid)
-    release.resolve()
+    await waitForLockWait(pid, release.resolve, [first, second])
     await first
     const outcome = await second
     if (!('error' in outcome)) throw new Error('Expected concurrent edit to reject')
@@ -1348,8 +1354,7 @@ e2e('serializes concurrent conditional edits and rechecks stale preconditions', 
       )
     })
     const existingPid = await existingPidReady.promise
-    await waitForLockWait(existingPid)
-    releaseExisting.resolve()
+    await waitForLockWait(existingPid, releaseExisting.resolve, [existingFirst, existingSecond])
     expect(await existingFirst).toMatchObject({ edited: 1 })
     expect(await existingSecond).toEqual({ edited: 0 })
     const existing = await independent(null, async database => (
@@ -1385,8 +1390,7 @@ e2e('serializes concurrent conditional deletions without deleting stale rows', a
       return await database.delete('Label', labelFilter(id, code))
     })
     const pid = await pidReady.promise
-    await waitForLockWait(pid)
-    release.resolve()
+    await waitForLockWait(pid, release.resolve, [first, second])
     const firstResult = await first
     const secondResult = await second
     expect(firstResult).toEqual({ deleted: 1 })
@@ -1481,8 +1485,7 @@ e2e('rechecks conditional owner User deletes after native row locking', async ()
       return await database.delete('User', equalityFilter({ email, id }))
     }, { owner: true })
     const pid = await pidReady.promise
-    await waitForLockWait(pid)
-    release.resolve()
+    await waitForLockWait(pid, release.resolve, [updater, deleter])
     expect(await updater).toMatchObject({ edited: 1 })
     expect(await deleter).toEqual({ deleted: 0 })
     const rows = await independent(users.ada, async database => await database.query(

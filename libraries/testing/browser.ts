@@ -6,7 +6,6 @@ import { dirname } from 'node:path'
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright'
 import { parsePublishedPort } from '../utilities/functions/parsePublishedPort'
 import { reapDeadTestContainers, testContainerLabels } from './containers'
-import { preparedLane } from './lane'
 import { cleanupStep } from './lifecycle'
 
 /*
@@ -373,17 +372,14 @@ async function startRuntime(): Promise<SnapshotRuntime> {
 }
 
 /**
- * Resolve the shared runtime, preparing it on first E2E access.
+ * Resolve the runtime prepared by the testing preload.
  * @returns The shared runtime.
  * @throws {Error} When browser access is unavailable or the run has stopped.
  */
-async function readyRuntime(): Promise<SnapshotRuntime> {
+function readyRuntime(): Promise<SnapshotRuntime> {
   const scope = registry()
   if (scope.stopped) {
     throw new Error('Basis: the shared browser was already stopped for this run.')
-  }
-  if (!scope.runtime && preparedLane() === 'e2e') {
-    await prepareBrowser()
   }
   if (!scope.runtime) {
     throw new Error(
@@ -396,7 +392,7 @@ async function readyRuntime(): Promise<SnapshotRuntime> {
 /**
  * Start the shared browser runtime and await readiness.
  *
- * Screenshots prepare at preload. E2E prepares on first browser access.
+ * The screenshot and E2E preloads prepare the browser before tests run.
  */
 export async function prepareBrowser(): Promise<void> {
   const scope = registry()

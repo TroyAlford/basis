@@ -2108,12 +2108,6 @@ export async function applyMigration(
     }
     if (artifact.appRole) await installBasis(tx, artifact.appRole)
     for (const operation of artifact.operations) {
-      if (!nontransactional && requiresSession(operation)) {
-        throw new MigrationError(
-          'MIGRATION_NONTRANSACTIONAL',
-          `Nontransactional migration operation is not supported: ${operation.id}`,
-        )
-      }
       await tx.unsafe(operation.sql).simple()
     }
     const verification = await catalogReadiness(tx, artifact)
