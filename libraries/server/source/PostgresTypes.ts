@@ -21,3 +21,30 @@ export function postgresScalarType(type: ScalarFieldType): string {
     default: throw new Error(`Unsupported PostgreSQL scalar type: ${String(type)}`)
   }
 }
+
+/**
+ * Quote one physical identifier, including literal dots.
+ * @param identifier - One table, column, role or schema name.
+ * @returns The quoted identifier.
+ */
+export function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`
+}
+
+/**
+ * Quote each component of a qualified name.
+ * @param identifier - Dot-separated identifier.
+ * @returns The quoted qualified name.
+ */
+export function quoteQualifiedIdentifier(identifier: string): string {
+  return identifier.split('.').map(quoteIdentifier).join('.')
+}
+
+/**
+ * Quote one PostgreSQL string literal.
+ * @param value - The literal value.
+ * @returns The quoted literal.
+ */
+export function quoteLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`
+}

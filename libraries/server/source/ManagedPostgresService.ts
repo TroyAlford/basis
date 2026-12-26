@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import type { Directory } from '../../utilities'
 import { directories } from '../../utilities'
 import { parsePublishedPort } from '../../utilities/functions/parsePublishedPort'
+import { quoteIdentifier, quoteLiteral } from './PostgresTypes'
 
 /**
  * Resolve the stable per-installation managed database identity.
@@ -265,23 +266,23 @@ export class ManagedPostgresService {
     const admin = new BunSQL(ownerUrl)
     try {
       await admin.connect()
-      const quoted = password.replaceAll("'", "''")
+      const quoted = quoteLiteral(password)
+      const quotedRole = quoteIdentifier(appRole)
       await admin.unsafe(`
         DO $$
         BEGIN
-          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${appRole}') THEN
-            CREATE ROLE "${appRole}" LOGIN PASSWORD '${quoted}'
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${quoteLiteral(appRole)}) THEN
+            CREATE ROLE ${quotedRole} LOGIN PASSWORD ${quoted}
               NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
           ELSE
-            ALTER ROLE "${appRole}" WITH LOGIN PASSWORD '${quoted}'
+            ALTER ROLE ${quotedRole} WITH LOGIN PASSWORD ${quoted}
               NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
           END IF;
         END $$;
       `).simple()
-      await admin.unsafe(`GRANT CONNECT ON DATABASE "${MANAGED_DATABASE}" TO "${appRole}"`).simple()
-      const quotedRole = `"${appRole.replaceAll('"', '""')}"`
+      await admin.unsafe(`GRANT CONNECT ON DATABASE "${MANAGED_DATABASE}" TO ${quotedRole}`).simple()
       const searchPath = schema !== undefined && schema !== 'public'
-        ? `"${schema.replaceAll('"', '""')}", public, basis, pg_temp`
+        ? `${quoteIdentifier(schema)}, public, basis, pg_temp`
         : 'public, basis, pg_temp'
       await admin.unsafe(
         `ALTER ROLE ${quotedRole} SET search_path TO ${searchPath}`,

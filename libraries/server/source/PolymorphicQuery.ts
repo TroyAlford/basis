@@ -6,6 +6,7 @@ import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant, ResolvedPredicatePath } from './PathResolution'
 import { MAX_GRAPH_PATH_DEPTH, resolvePredicatePath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
+import { quoteIdentifier as quote, quoteLiteral } from './PostgresTypes'
 import type { Filter } from './Predicate'
 import { arrayItemField, Predicate } from './Predicate'
 import { PredicateEligibility } from './PredicateEligibility'
@@ -4423,24 +4424,6 @@ function hydrateReference(
  */
 function lowerFirst(value: string): string {
   return value.length === 0 ? value : `${value[0]?.toLowerCase()}${value.slice(1)}`
-}
-
-/**
- * Quote a PostgreSQL identifier.
- * @param value - Identifier.
- * @returns Quoted identifier.
- */
-function quote(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`
-}
-
-/**
- * Quote a PostgreSQL string literal.
- * @param value - Literal value.
- * @returns Quoted literal.
- */
-function quoteLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`
 }
 
 /**

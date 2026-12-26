@@ -1,5 +1,6 @@
 import type { DerivedCollectionDefinition, EntityDefinitions, QueryFieldDefinition } from './EntityDefinitions'
 import { FieldType, relationshipView } from './EntityDefinitions'
+import { quoteIdentifier as quote } from './PostgresTypes'
 import type { QueryScope, SqlFragment, SQLPredicate } from './SQL'
 import { SQL } from './SQL'
 
@@ -207,13 +208,4 @@ function sourceField(
   const field = fields.get(name)
   if (!field) throw new Error(`Unknown collection source field "${name}"`)
   return field
-}
-
-/**
- * Quote a PostgreSQL identifier.
- * @param identifier - Identifier text.
- * @returns The quoted identifier.
- */
-function quote(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
 }
