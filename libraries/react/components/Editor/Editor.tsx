@@ -139,6 +139,45 @@ export abstract class Editor<
     return !this.controlled && !deepEquals(this.current, this.props.initialValue)
   }
 
+  #currentCommit?: ReturnType<typeof Promise.withResolvers<undefined>>
+
+  /** @returns The outstanding uncontrolled change, if React has yet to commit it. */
+  get pendingCurrent(): Promise<void> | undefined {
+    return this.#currentCommit?.promise
+  }
+
+  componentWillUnmount(): void {
+    this.#currentCommit?.resolve()
+    this.#currentCommit = undefined
+    super.componentWillUnmount()
+  }
+
+  /**
+   * Share the pending commit across batched writes. React drops state callbacks on unmount.
+   * @param value - Next working value.
+   * @param notify - Optional change notification after commit.
+   * @returns Completion of the outstanding write.
+   */
+  #commitCurrent(value: Value, notify?: () => void): Promise<void> {
+    const commit = this.#currentCommit ??= Promise.withResolvers<undefined>()
+    void this.setState({ current: value } as State extends TState<Value> ? State : State & TState<Value>, () => {
+      if (this.#currentCommit === commit) this.#currentCommit = undefined
+      commit.resolve()
+      notify?.()
+    })
+    return commit.promise
+  }
+
+  /**
+   * Replace an uncontrolled editor's working value without notifying its change handler.
+   * @param value - Complete replacement value.
+   * @returns A promise resolved after the replacement commits.
+   */
+  async replaceCurrent(value: Value): Promise<void> {
+    if (this.controlled) throw new Error('Controlled editors receive their value through props.')
+    await this.#commitCurrent(value)
+  }
+
   /**
    * Handles value changes in both controlled and uncontrolled modes
    * @param value - The new value
@@ -156,9 +195,7 @@ export abstract class Editor<
     if (this.controlled) {
       onChange(value, field, this)
     } else {
-      await this.setState({ current: value } as State extends TState<Value> ? State : State & TState<Value>, () => {
-        onChange(value, field, this)
-      })
+      await this.#commitCurrent(value, () => onChange(value, field, this))
     }
   }
 

@@ -149,6 +149,8 @@ export class EditorDocs extends DocumentationPage<Record<string, never>> {
         </section>
         <section>
           <h2>Advanced Editor Patterns</h2>
+          <h3>Replacing the working value</h3>
+          <p>On an uncontrolled editor, <code>await editor.replaceCurrent(value)</code> updates the working value without firing <code>onChange</code>. The original <code>initialValue</code> remains the baseline for <code>dirty</code>. Controlled editors receive replacements through their <code>value</code> prop.</p>
           <h3>Nested Field Updates</h3>
           <p>Editor provides built-in support for updating nested object fields:</p>
           {Code.format(`

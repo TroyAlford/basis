@@ -4,18 +4,16 @@ import { createElement, createRef, isValidElement } from 'react'
 import { Intent } from '../../types/Intent'
 import { createId } from '../../utilities/createId'
 import { Component } from '../Component/Component'
-import type { DialogButton, DialogEditorState, DialogHandle, DialogOptions, DialogRequest } from './Dialog'
+import type { DialogButton, DialogHandle, DialogOptions, DialogRequest } from './Dialog'
 import { Dialog } from './Dialog'
 import { Dialogs } from './Dialogs'
 import type { INotification, NotificationHandle } from './Notification'
 import { Notification } from './Notification'
 import { Notifications } from './Notifications'
 import { OverlayEntry } from './OverlayLifecycle'
-import { REQUIRED_MESSAGE } from './REQUIRED_MESSAGE.ts'
+export { requireOverlayProvider } from './REQUIRED_MESSAGE.ts'
 
 interface State {
-  /** Mounted native dialogs, bottom to top. */
-  dialogs: DialogRow<unknown>[],
   /** Live notifications, oldest first. */
   notifications: NotificationRow[],
 }
@@ -62,11 +60,17 @@ class DialogRow<Value = unknown> extends OverlayEntry<Value> {
   }
 
   /**
-   * The managed editor state, when this row is an editor dialog.
-   * @returns The editor state, or undefined for a regular dialog.
+   * Render the row's content with the editor's original initial value and stable ref.
+   * @returns The ordinary content or the uncontrolled editor.
    */
-  get editor(): DialogEditorState<Value> | undefined {
-    return this.request.editor
+  get content(): ReactNode {
+    const { content, editor } = this.request
+    if (!editor) return content
+    return createElement(editor.Component as unknown as ComponentClass<Record<string, unknown>>, {
+      ...editor.props,
+      initialValue: editor.initialValue,
+      ref: editor.ref,
+    })
   }
 }
 
@@ -102,7 +106,8 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
     return createId()
   }
 
-  #dialogOrder: DialogRow<unknown>[] = []
+  /** Synchronous stack shared by handles, rendering and focus restoration. */
+  #dialogs: DialogRow<unknown>[] = []
 
   #notificationTimeouts = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -112,7 +117,6 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
 
   get defaultState(): State {
     return {
-      dialogs: [],
       notifications: [],
     }
   }
@@ -129,9 +133,8 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
 
   componentWillUnmount(): void {
     this.#teardown = true
-    this.state.dialogs.forEach(row => row.forceDismiss())
+    this.#dialogs.forEach(row => row.forceDismiss())
     this.state.notifications.forEach(row => row.forceDismiss())
-    this.#dialogOrder = []
     this.#releases.forEach(release => release())
     this.#releases.clear()
     this.#notificationTimeouts.forEach(timeout => clearTimeout(timeout))
@@ -167,8 +170,8 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
       ? document.activeElement
       : null
 
-    this.#dialogOrder.push(row as DialogRow<unknown>)
-    this.setState(state => ({ dialogs: [...state.dialogs, row as DialogRow<unknown>] }))
+    this.#dialogs.push(row as DialogRow<unknown>)
+    this.forceUpdate()
 
     return Object.assign(done, {
       dismiss: () => this.#requestDialogDismiss(row),
@@ -221,44 +224,22 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
   #updateDialog<Value>(row: DialogRow<Value>, patch: Partial<DialogOptions<Value>>): void {
     if (row.settled) return
 
-    const entries = Object.entries(patch as Record<string, unknown>)
-
-    if (row.editor) {
-      const shell: Record<string, unknown> = {}
-      for (const [key, value] of entries) {
-        if (key !== 'props' && EDITOR_UPDATE_KEYS.has(key)) shell[key] = value
+    const editor = row.request.editor
+    const { props, ...shell } = patch as Partial<DialogOptions<Value>> & { props?: Record<string, unknown> }
+    if (editor && props) {
+      const { value, ...ordinary } = props
+      delete ordinary.content
+      delete ordinary.editor
+      delete ordinary.initialValue
+      editor.props = { ...editor.props, ...ordinary }
+      if (Object.hasOwn(props, 'value')) {
+        if (editor.ref.current) void editor.ref.current.replaceCurrent(value)
+        else this.forceUpdate(() => { void editor.ref.current?.replaceCurrent(value) })
       }
-
-      if (Object.keys(shell).length > 0) {
-        row.options = {
-          ...row.options,
-          ...shell,
-        } as unknown as DialogRequest<Value>
-      }
-
-      const unsafeProps = (patch as { props?: Record<string, unknown> }).props
-      if (unsafeProps) {
-        const props = { ...unsafeProps }
-        delete props.content
-        delete props.editor
-        delete props.initialValue
-        row.editor.updateProps(props)
-      }
-
-      this.forceUpdate()
-      return
     }
-
-    const shell = { ...patch }
-    delete (shell as { props?: unknown }).props
-
-    if (Object.keys(shell).length > 0) {
-      row.options = {
-        ...row.options,
-        ...shell,
-      } as unknown as DialogRequest<Value>
-    }
-
+    row.updateOptions(editor
+      ? Object.fromEntries(Object.entries(shell).filter(([key]) => EDITOR_UPDATE_KEYS.has(key)))
+      : shell)
     this.forceUpdate()
   }
 
@@ -296,21 +277,19 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
       return
     }
 
-    if (isValidElement(button)) {
-      const value = button.props['data-value'] as Value | false
-      if (value === false) void row.dismiss().catch(() => undefined)
-      else void row.resolve(value as Value).catch(() => undefined)
-      return
-    }
-
-    const definition = button as
-      | { action?: never, label: ReactNode, resolve: () => Value, value?: never }
-      | { action?: never, label: ReactNode, resolve?: never, value: Value }
-
-    if ('resolve' in definition && typeof definition.resolve === 'function') {
+    if (!isValidElement(button) && typeof button.resolve === 'function') {
+      const resolve = button.resolve
+      const pending = row.request.editor?.ref.current?.pendingCurrent
+      if (pending) {
+        void this.#runDialogAction(row, async () => {
+          await pending
+          if (!row.settled && this.#isTopDialog(row)) await row.resolve(resolve()).catch(() => undefined)
+        })
+        return
+      }
       let value: Value
       try {
-        value = definition.resolve()
+        value = resolve()
       } catch (error) {
         row.reportError(error)
         return
@@ -319,7 +298,7 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
       return
     }
 
-    const value = (definition as { value: Value }).value
+    const value = isValidElement(button) ? button.props['data-value'] as Value | false : button.value as Value | false
     if (value === false) void row.dismiss().catch(() => undefined)
     else void row.resolve(value).catch(() => undefined)
   }
@@ -359,8 +338,12 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
    * @returns Whether dismissal may continue.
    */
   async #confirmEditorDiscard<Value>(row: DialogRow<Value>): Promise<boolean> {
-    const editor = row.editor
-    if (!editor || !editor.dirty) return true
+    const editor = row.request.editor
+    if (!editor) return true
+    if (!editor.ref.current) await this.#afterCommit()
+    const pending = editor.ref.current?.pendingCurrent
+    if (pending) await pending
+    if (row.settled || !editor.ref.current?.dirty) return true
 
     return await Dialog.confirm({
       content: 'You have unsaved changes. Discard them?',
@@ -419,27 +402,31 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
    * @returns A promise resolved after the row is removed and focus is restored.
    */
   #removeDialog(row: DialogRow<unknown>): Promise<void> {
-    this.#dialogOrder = this.#dialogOrder.filter(candidate => candidate !== row)
+    this.#dialogs = this.#dialogs.filter(candidate => candidate !== row)
 
     const node = row.nodeRef.current
     if (node?.open) node.close()
 
-    if (this.#teardown) return Promise.resolve()
+    return this.#afterCommit(release => this.forceUpdate(() => {
+      this.#restoreFocus(row)
+      release()
+    }))
+  }
 
+  /**
+   * Wait for React to render the current stack or release the wait on teardown.
+   * @param schedule - Schedule the update and release its waiter after commit.
+   * @returns A promise settled after the commit or teardown.
+   */
+  #afterCommit(schedule: (release: () => void) => void = release => this.forceUpdate(release)): Promise<void> {
+    if (this.#teardown) return Promise.resolve()
     return new Promise<void>(resolve => {
       const release = (): void => {
         this.#releases.delete(release)
         resolve()
       }
-
       this.#releases.add(release)
-      this.setState(
-        state => ({ dialogs: state.dialogs.filter(candidate => candidate !== row) }),
-        () => {
-          this.#restoreFocus(row)
-          release()
-        },
-      )
+      schedule(release)
     })
   }
 
@@ -453,22 +440,10 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
     if (timeout) clearTimeout(timeout)
     this.#notificationTimeouts.delete(row.id)
 
-    if (this.#teardown) return Promise.resolve()
-
-    return new Promise<void>(resolve => {
-      const release = (): void => {
-        this.#releases.delete(release)
-        resolve()
-      }
-
-      this.#releases.add(release)
-      this.setState(
-        state => ({
-          notifications: state.notifications.filter(candidate => candidate !== row),
-        }),
-        release,
-      )
-    })
+    return this.#afterCommit(release => this.setState(
+      state => ({ notifications: state.notifications.filter(candidate => candidate !== row) }),
+      release,
+    ))
   }
 
   /**
@@ -478,7 +453,7 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
   #restoreFocus(row: DialogRow<unknown>): void {
     if (this.#teardown) return
 
-    const { dialogs } = this.state
+    const dialogs = this.#dialogs
     if (dialogs.length === 0) {
       if (row.focusBefore?.isConnected) row.focusBefore.focus()
       return
@@ -501,43 +476,12 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
    * @returns True for the last mounted dialog.
    */
   #isTopDialog(row: DialogRow<unknown>): boolean {
-    return this.#dialogOrder[this.#dialogOrder.length - 1] === row
-  }
-
-  /**
-   * Render an editor row's component with controlled value handling. Props and value updates
-   * re-render React's existing mounted instance rather than replacing it.
-   * @param row - Editor dialog row.
-   * @returns The mounted editor element.
-   */
-  #renderEditor<Value>(row: DialogRow<Value>): ReactNode {
-    const editor = row.editor
-    if (!editor) return null
-
-    const consumerChange = editor.props.onChange as
-      | ((value: Value, field: string, instance: unknown) => void)
-      | undefined
-
-    return createElement(
-      editor.Component as unknown as ComponentClass<Record<string, unknown>>,
-      {
-        ...editor.props,
-        initialValue: editor.baseline,
-        onChange: (next: Value, field: string, instance: unknown) => {
-          editor.value = next
-          try {
-            consumerChange?.(next, field, instance)
-          } finally {
-            this.forceUpdate()
-          }
-        },
-        value: editor.value,
-      },
-    )
+    return this.#dialogs[this.#dialogs.length - 1] === row
   }
 
   content(): ReactNode {
-    const { dialogs, notifications } = this.state
+    const { notifications } = this.state
+    const dialogs = this.#dialogs
     const top = dialogs.length - 1
 
     return (
@@ -560,7 +504,7 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
               active={index === top}
               busy={!!row.busyAction}
               buttons={row.request.buttons}
-              content={row.editor ? this.#renderEditor(row) : row.request.content}
+              content={row.content}
               id={row.id}
               nodeRef={row.nodeRef}
               onActivateButton={button => this.#activateDialogButton(row, button)}
@@ -571,13 +515,4 @@ export class OverlayProvider extends Component<object, HTMLDivElement, State> {
       </>
     )
   }
-}
-
-/**
- * Read the active overlay provider or fail with the documented message.
- * @returns The mounted provider.
- */
-export function requireOverlayProvider(): OverlayProvider {
-  if (typeof window === 'undefined' || !window.overlayProvider) throw new Error(REQUIRED_MESSAGE)
-  return window.overlayProvider
 }

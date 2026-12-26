@@ -6,7 +6,7 @@ import { Intent as IntentIcon } from '../../icons/Intent'
 import { Intent } from '../../types/Intent'
 import { Component } from '../Component/Component'
 import type { OverlayDismissGuard } from './OverlayLifecycle'
-import { REQUIRED_MESSAGE } from './REQUIRED_MESSAGE.ts'
+import { requireOverlayProvider } from './REQUIRED_MESSAGE.ts'
 
 import './Notification.styles.ts'
 
@@ -61,8 +61,7 @@ export class Notification extends Component<Props, HTMLElement> {
    * @returns Handle for update and dismiss (shape follows {@link OverlayProvider.createNotification}).
    */
   static create(request: Partial<INotification>): NotificationHandle {
-    if (typeof window === 'undefined' || !window.overlayProvider) throw new Error(REQUIRED_MESSAGE)
-    return window.overlayProvider.createNotification(request)
+    return requireOverlayProvider().createNotification(request)
   }
 
   get attributes() {
