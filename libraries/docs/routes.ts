@@ -56,6 +56,7 @@ import { TagsEditorDocs } from './pages/TagsEditor.docs.tsx'
 import { TextEditorDocs } from './pages/TextEditor.docs.tsx'
 import { ThemeDocs } from './pages/Theme.docs.tsx'
 import { ToggleEditorDocs } from './pages/ToggleEditor.docs.tsx'
+import { ToolbarDocs } from './pages/Toolbar.docs.tsx'
 import { TooltipDocs } from './pages/Tooltip.docs.tsx'
 
 export interface DocRoute {
@@ -421,6 +422,12 @@ export const routes = [
     parent: 'section:react-components',
     path: '/components/toggle-editor',
     title: 'ToggleEditor',
+  }),
+  docs({
+    component: ToolbarDocs,
+    parent: 'section:react-components',
+    path: '/components/toolbar',
+    title: 'Toolbar',
   }),
   docs({
     component: TooltipDocs,
