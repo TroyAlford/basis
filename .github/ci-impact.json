@@ -81,13 +81,7 @@
         "packages/**/*.e2e.ts",
         "packages/**/*.e2e.tsx"
       ],
-      "sourceGlobs": [
-        "libraries/**/*.ts",
-        "libraries/**/*.tsx",
-        "testing/**/*.ts",
-        "consumer/**/*.ts",
-        "packages/**/*.ts"
-      ],
+      "sourceGlobs": [],
       "alwaysRunGlobs": [
         ".github/ci-impact.json",
         ".github/actions/change-impact/**",
@@ -96,20 +90,18 @@
         "bun.lock",
         "bunfig.toml",
         "tsconfig*.json",
-        "mise.toml"
+        "mise.toml",
+        "libraries/**/assets/**",
+        "testing/e2e/**/assets/**"
       ],
       "ignoreGlobs": [
+        "**/*.test.*",
+        "**/*.screenshot.*",
         "docs/**",
         "**/*.md",
-        "**/*.mdx",
-        "**/*.css",
-        "**/*.scss",
-        "**/*.less",
-        "**/*.png",
-        "**/*.svg",
-        "**/*.woff*"
+        "**/*.mdx"
       ],
-      "unreachableSource": "run"
+      "mode": "paths"
     }
   }
 }

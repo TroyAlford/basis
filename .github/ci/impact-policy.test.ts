@@ -12,10 +12,11 @@ const config = JSON.parse(configText) as ImpactConfig
 /**
  * Analyze one changed path against Basis's lane policy.
  * @param path - Repository-relative changed path.
+ * @param change - Optional file status and previous path.
  * @returns The impact decision.
  */
-function decision(path: string) {
-  const changedFiles: ChangedFile[] = [{ path, status: 'M' }]
+function decision(path: string, change: Partial<ChangedFile> = {}) {
+  const changedFiles: ChangedFile[] = [{ path, status: 'M', ...change }]
   return analyze({
     changedFiles,
     config,
@@ -29,12 +30,12 @@ function decision(path: string) {
 describe('Basis change-impact policy', () => {
   test('database and application E2E files select the canonical E2E lane', () => {
     for (const path of [
-      'libraries/server/source/Database.e2e.ts',
-      'libraries/server/source/DatabaseSeed.e2e.ts',
+      'libraries/server/source/ServerDatabase.e2e.ts',
+      'libraries/server/source/MutationSet.e2e.ts',
       'libraries/server/source/Schema.e2e.ts',
-      'libraries/server/source/QueryPlanning.e2e.ts',
+      'libraries/server/source/Query.e2e.ts',
       'libraries/server/source/Authorization.e2e.ts',
-      'libraries/react/components/Table/Table.e2e.ts',
+      'libraries/react/components/Table/Table.e2e.tsx',
     ]) {
       const result = decision(path)
       expect(result.suites.e2e.needed).toBe(true)
@@ -53,6 +54,15 @@ describe('Basis change-impact policy', () => {
       expect(result.suites.unit.needed).toBe(true)
       expect(result.suites.e2e.needed).toBe(false)
     }
+  })
+
+  test('runs E2E for source, shared fixtures, assets and removed paths', () => {
+    const source = 'libraries/server/source/Schema.ts'
+    for (const path of [source, 'testing/e2e/graph.ts', 'libraries/react/assets/icon.svg']) {
+      expect(decision(path).suites.e2e.needed).toBe(true)
+    }
+    expect(decision(source, { status: 'D' }).suites.e2e.needed).toBe(true)
+    expect(decision('docs/old.md', { oldPath: source, status: 'R' }).suites.e2e.needed).toBe(true)
   })
 
   test('docs changes select docs without the E2E lane', () => {

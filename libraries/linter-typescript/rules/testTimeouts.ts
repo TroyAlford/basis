@@ -294,7 +294,7 @@ const expectTimeout = (
  * @param node - The call expression to inspect.
  * @returns Every timeout argument carried by the call.
  */
-export const testTimeouts = (
+const analyzeTimeouts = (
   context: Rule.RuleContext,
   node: ESTree.CallExpression,
 ): TestTimeout[] => {
@@ -317,4 +317,43 @@ export const testTimeouts = (
   if (api !== 'test') return []
   const entry = optionTimeout(node.arguments[2], 'test')
   return entry === null ? [] : [entry]
+}
+
+// ESLint shares each call node across the three rules in a single file.
+const analyzed = new WeakMap<ESTree.CallExpression, readonly TestTimeout[]>()
+
+/**
+ * Reuse the same call analysis across independently enabled timeout rules.
+ * @param context - The rule context.
+ * @param node - The call expression to inspect.
+ * @returns The timeout arguments for this call.
+ */
+export function testTimeouts(context: Rule.RuleContext, node: ESTree.CallExpression): readonly TestTimeout[] {
+  const cached = analyzed.get(node)
+  if (cached) return cached
+  const entries = analyzeTimeouts(context, node)
+  analyzed.set(node, entries)
+  return entries
+}
+
+/**
+ * Visit the timeout arguments owned by a rule under the file's lane budget.
+ * @param context - The rule context.
+ * @param kind - Test overrides or condition-wait overrides.
+ * @param report - The rule's diagnostic for each relevant argument.
+ * @returns The call visitor.
+ */
+export function timeoutVisitor(
+  context: Rule.RuleContext,
+  kind: 'test' | 'waitFor',
+  report: (timeout: TestTimeout, limit: number) => void,
+): Rule.RuleListener {
+  const limit = timeoutBudget(context.physicalFilename || context.filename)
+  return {
+    CallExpression(node: ESTree.CallExpression) {
+      for (const entry of testTimeouts(context, node)) {
+        if ((entry.api === 'waitFor') === (kind === 'waitFor')) report(entry, limit)
+      }
+    },
+  }
 }

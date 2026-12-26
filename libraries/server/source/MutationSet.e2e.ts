@@ -1,6 +1,6 @@
 import type { CollectionMutationTarget, Filter, MutationRecord, OwnerDatabase, PhysicalSchema } from 'basis/server'
 import { DDL, Graph, Operator } from 'basis/server'
-import { e2e } from 'basis/testing'
+import { e2e, waitFor } from 'basis/testing'
 import type { TransactionSQL } from 'bun'
 import { expect } from 'bun:test'
 import { randomUUID } from 'node:crypto'
@@ -101,29 +101,15 @@ async function measureTransaction<T>(
   actor: string | null,
   work: (database: OwnerDatabase, statements: MeasuredStatement[]) => Promise<T>,
 ): Promise<{ readonly result: T, readonly statements: readonly MeasuredStatement[] }> {
-  const environment = preparedE2E()
-  const appRole = environment.artifact.appRole ?? 'basis_app'
   const statements: MeasuredStatement[] = []
   const sentinel = new Error('measure transaction rollback')
   let result!: T
   try {
-    await environment.ownerDatabase.sql.begin(async native => {
-      await native.unsafe(
-        `set local search_path to ${quoteIdentifier(environment.graph.schema)}, public, basis, pg_temp`,
-      ).simple()
-      await native.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
-      const counted = countingTransaction(native, statements)
-      const database = new PostgresDatabase({
-        entities: environment.graph.definitions,
-        transaction: counted,
-      })
-      await runAsActor({ id: actor }, async () => {
-        await database.connect()
-        statements.length = 0
-        result = await work(databaseOperations(database), statements)
-      })
+    await independent(actor, async database => {
+      statements.length = 0
+      result = await work(database, statements)
       throw sentinel
-    })
+    }, { statements })
   } catch (error) {
     if (error !== sentinel) throw error
   }
@@ -131,14 +117,18 @@ async function measureTransaction<T>(
 }
 
 /**
- * Run one independent committed or rolled-back restricted-role transaction.
+ * Run an independent native transaction with the application role by default.
  * @param actor - Verified actor id, or null for anonymous.
  * @param work - Transaction work.
+ * @param options - Independent connection options.
+ * @param options.owner - Retain the owner role for privileged tests.
+ * @param options.statements - Capture statements for performance tests.
  * @returns The work result.
  */
 async function independent<T>(
   actor: string | null,
   work: (database: OwnerDatabase, pid: number) => Promise<T>,
+  options: { owner?: boolean, statements?: MeasuredStatement[] } = {},
 ): Promise<T> {
   const environment = preparedE2E()
   const appRole = environment.artifact.appRole ?? 'basis_app'
@@ -146,38 +136,13 @@ async function independent<T>(
     await native.unsafe(
       `set local search_path to ${quoteIdentifier(environment.graph.schema)}, public, basis, pg_temp`,
     ).simple()
-    await native.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+    if (!options.owner) {
+      await native.unsafe(`set local role ${quoteIdentifier(appRole)}`).simple()
+    }
     const [pidRow] = await native<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`
     const database = new PostgresDatabase({
       entities: environment.graph.definitions,
-      transaction: native,
-    })
-    return await runAsActor({ id: actor }, async () => {
-      await database.connect()
-      return await work(databaseOperations(database), Number(pidRow?.pid))
-    })
-  })
-}
-
-/**
- * Run one independent committed or rolled-back owner-role transaction.
- * @param actor - Verified actor bound to the transaction, or null.
- * @param work - Owner-role transaction work.
- * @returns The work result.
- */
-async function independentOwner<T>(
-  actor: string | null,
-  work: (database: OwnerDatabase, pid: number) => Promise<T>,
-): Promise<T> {
-  const environment = preparedE2E()
-  return await environment.ownerDatabase.sql.begin(async native => {
-    await native.unsafe(
-      `set local search_path to ${quoteIdentifier(environment.graph.schema)}, public, basis, pg_temp`,
-    ).simple()
-    const [pidRow] = await native<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`
-    const database = new PostgresDatabase({
-      entities: environment.graph.definitions,
-      transaction: native,
+      transaction: options.statements ? countingTransaction(native, options.statements) : native,
     })
     return await runAsActor({ id: actor }, async () => {
       await database.connect()
@@ -207,7 +172,7 @@ function deferred<T = void>(): {
  */
 async function waitForLockWait(pid: number): Promise<void> {
   const environment = preparedE2E()
-  for (let attempt = 0; attempt < 20_000; attempt += 1) {
+  await waitFor(async () => {
     const [row] = await environment.ownerDatabase.sql<{ waiting: boolean }[]>`
       SELECT EXISTS (
         SELECT 1
@@ -215,10 +180,8 @@ async function waitForLockWait(pid: number): Promise<void> {
         WHERE pid = ${pid} AND wait_event_type = 'Lock'
       ) AS waiting
     `
-    if (row?.waiting === true) return
-    await new Promise<void>(resolve => setImmediate(resolve))
-  }
-  throw new Error(`PostgreSQL backend ${pid} never entered a lock wait`)
+    return row?.waiting === true
+  })
 }
 
 /**
@@ -1354,10 +1317,10 @@ e2e('serializes concurrent conditional edits and rechecks stale preconditions', 
     const outcome = await second
     if (!('error' in outcome)) throw new Error('Expected concurrent edit to reject')
     expect(outcome.error).toMatchObject({ code: 'cardinality' })
-    const queried = await measureTransaction(null, async database => (
+    const queried = await independent(null, async database => (
       database.query<{ code: string }>('Label', { fields: ['code'], where: { id } })
     ))
-    expect(queried.result).toEqual([{ code: 'winner' }])
+    expect(queried).toEqual([{ code: 'winner' }])
 
     await independent(null, async database => {
       await database.edit('Label', { id }, { code: 'existing-base' })
@@ -1389,10 +1352,10 @@ e2e('serializes concurrent conditional edits and rechecks stale preconditions', 
     releaseExisting.resolve()
     expect(await existingFirst).toMatchObject({ edited: 1 })
     expect(await existingSecond).toEqual({ edited: 0 })
-    const existing = await measureTransaction(null, async database => (
+    const existing = await independent(null, async database => (
       database.query<{ code: string }>('Label', { fields: ['code'], where: { id } })
     ))
-    expect(existing.result).toEqual([{ code: 'existing-winner' }])
+    expect(existing).toEqual([{ code: 'existing-winner' }])
   } finally {
     await independent(null, async database => {
       await database.delete('Label', { id })
@@ -1493,7 +1456,7 @@ e2e('rechecks conditional owner User deletes after native row locking', async ()
   const id = randomUUID()
   const email = `owner-user-stale-${id}@example.com`
   const updatedEmail = `owner-user-stale-updated-${id}@example.com`
-  await independentOwner(users.ada, async database => {
+  await independent(users.ada, async database => {
     await database.create('Contractor', {
       company: null,
       email,
@@ -1501,36 +1464,36 @@ e2e('rechecks conditional owner User deletes after native row locking', async ()
       id,
       name: 'Owner stale User',
     })
-  })
+  }, { owner: true })
   try {
     const edited = deferred()
     const release = deferred()
-    const updater = independentOwner(users.ada, async database => {
+    const updater = independent(users.ada, async database => {
       const result = await database.edit('Contractor', { id }, { email: updatedEmail })
       edited.resolve()
       await release.promise
       return result
-    })
+    }, { owner: true })
     await edited.promise
     const pidReady = deferred<number>()
-    const deleter = independentOwner(users.ada, async (database, backendPid) => {
+    const deleter = independent(users.ada, async (database, backendPid) => {
       pidReady.resolve(backendPid)
       return await database.delete('User', equalityFilter({ email, id }))
-    })
+    }, { owner: true })
     const pid = await pidReady.promise
     await waitForLockWait(pid)
     release.resolve()
     expect(await updater).toMatchObject({ edited: 1 })
     expect(await deleter).toEqual({ deleted: 0 })
-    const rows = await independentOwner(users.ada, async database => await database.query(
+    const rows = await independent(users.ada, async database => await database.query(
       'User',
       { fields: ['deletedAt', 'email'], where: { id } },
-    ))
+    ), { owner: true })
     expect(rows).toEqual([{ deletedAt: null, email: updatedEmail }])
   } finally {
-    await independentOwner(users.ada, async database => {
+    await independent(users.ada, async database => {
       await database.delete('User', { id }, { hard: true })
-    }).catch(() => undefined)
+    }, { owner: true }).catch(() => undefined)
   }
 }, { timeout: 30_000 })
 

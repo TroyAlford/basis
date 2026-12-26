@@ -78,7 +78,7 @@ flowchart TD
     Compare --> Teardown["Preload afterAll<br/>close browser; remove container"]
 ```
 
-The runtime is memoised on `globalThis`, so every test file in the process resolves the same instance. There is no per-file, per-test, or per-capture browser startup; a run that never captures a screenshot never starts Docker at all.
+The runtime is memoised on `globalThis`, so every test file in the process resolves the same instance. There is no per-file, per-test, or per-capture browser startup; database-only E2E runs use PostgreSQL without starting Playwright.
 
 ## Component captures
 
@@ -90,7 +90,7 @@ Basis owns the deterministic capture mechanics: loading the document, waiting fo
 
 ## Application captures
 
-Application journeys use the transactional `e2e()` registration. Basis prepares the shared in-process server, managed PostgreSQL service, and browser; each callback runs on the restricted application role inside one transaction that always rolls back:
+Application journeys use the transactional `e2e()` registration. Basis prepares the shared in-process server, and managed PostgreSQL service. The first browser access prepares the shared browser. Each callback runs on the restricted application role inside one transaction that always rolls back:
 
 ```tsx
 // Deck.e2e.ts
@@ -154,7 +154,7 @@ Genuine internal proofs for actual commit visibility, DDL drift, or generated-mo
 | Lane                 | Owner of PostgreSQL        | Connection model                                                                     | Destructive container work | Concurrency                   | Command                                              |
 | -------------------- | -------------------------- | ------------------------------------------------------------------------------------ | -------------------------- | ----------------------------- | ---------------------------------------------------- |
 | Unit and screenshots | No PostgreSQL              | In-process; Playwright container for screenshots                                     | No                         | Bun `--parallel` file workers | `bun basis test unit` / `bun basis test screenshots` |
-| E2E                  | One shared managed service | One borrowed rollback transaction per feature test; seeded reference schema; browser | No                         | Independent journeys          | `bun basis test e2e`                                 |
+| E2E                  | One shared managed service | One borrowed rollback transaction per feature test; seeded reference schema; browser on demand | No                         | Independent journeys          | `bun basis test e2e`                                 |
 
 Every additional ordinary service is a regression. One shared managed service serves the canonical reference application and its feature E2E tests.
 

@@ -43,8 +43,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
-      decision: ${{ steps.impact.outputs.decision }}
-      decision-hash: ${{ steps.impact.outputs.decision-hash }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -240,56 +238,17 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.impact.outputs.lanes }}
-          DECISION: ${{ needs.impact.outputs.decision }}
-          DECISION_HASH: ${{ needs.impact.outputs.decision-hash }}
         run: |
           set -euo pipefail
-          failed=0
-          fail() { echo "::error::$*" >&2; failed=1; }
-          result() { jq -r --arg job "$1" '.[$job].result // "missing"' <<<"$NEEDS"; }
-
-          for job in compliance impact knip consumer-install toolchain; do
-            value=$(result "$job")
-            if [[ "$value" != "success" ]]; then fail "$job ($value)"; fi
-          done
-
-          if [[ -z "${DECISION:-}" || -z "${DECISION_HASH:-}" ]]; then
-            fail "impact decision or decision hash is missing"
-          fi
-          if ! jq -e 'type == "object"' <<<"${LANES:-null}" >/dev/null 2>&1; then
-            fail "impact lane decision is missing or malformed"
-            exit 1
-          fi
-          for lane in unit e2e docs; do
-            needed=$(jq -r --arg lane "$lane" 'if has($lane) then .[$lane] else "missing" end' <<<"$LANES")
-            if [[ "$needed" != "true" && "$needed" != "false" ]]; then
-              fail "impact decision for lane '$lane' is missing or malformed"
-            fi
-          done
-
-          check_group() {
-            local job=$1
-            shift
-            local value
-            value=$(result "$job")
-            if [[ "$value" == "success" ]]; then return; fi
-            if [[ "$value" != "skipped" ]]; then
-              fail "$job ($value)"
-              return
-            fi
-            for lane in "$@"; do
-              local needed
-              needed=$(jq -r --arg lane "$lane" 'if has($lane) then .[$lane] else "missing" end' <<<"$LANES")
-              if [[ "$needed" == "true" ]]; then
-                fail "$job was skipped but lane '$lane' was required"
-              elif [[ "$needed" != "false" ]]; then
-                fail "impact decision for lane '$lane' is missing or malformed"
-              fi
-            done
-          }
-
-          check_group unit unit docs
-          check_group e2e e2e
-
-          if [[ "$failed" -ne 0 ]]; then exit 1; fi
-          echo "All selected required code jobs succeeded in this run."
+          jq -e --argjson lanes "$LANES" '
+            def passed($job; $required):
+              .[$job].result == "success" or
+              (($required | not) and .[$job].result == "skipped");
+            . as $needs |
+            ($lanes | type == "object" and
+              ([.unit, .e2e, .docs] | all(type == "boolean"))) and
+            (["compliance", "impact", "knip", "consumer-install", "toolchain"] |
+              all(. as $job | $needs | passed($job; true))) and
+            passed("unit"; $lanes.unit or $lanes.docs) and
+            passed("e2e"; $lanes.e2e)
+          ' <<<"$NEEDS"

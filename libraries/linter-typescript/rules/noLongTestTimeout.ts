@@ -8,39 +8,27 @@
  */
 
 import type { Rule } from 'eslint'
-import type * as ESTree from 'estree'
-import { testTimeouts, timeoutBudget } from './testTimeouts'
+import { timeoutVisitor } from './testTimeouts'
 
 export const noLongTestTimeout: Rule.RuleModule = {
   create(context: Rule.RuleContext): Rule.RuleListener {
-    const limit = timeoutBudget(context.physicalFilename || context.filename)
-    return {
-      CallExpression(node: ESTree.CallExpression) {
-        for (const timeout of testTimeouts(context, node)) {
-          /*
-           * `waitFor` is stricter than a numeric ceiling: the condition-wait
-           * budget belongs to Basis and every explicit override is reported by
-           * `no-wait-for-timeout`, not by this size rule.
-           */
-          if (timeout.api === 'waitFor') continue
-          if (timeout.value === null) {
-            context.report({
-              data: { limit },
-              messageId: 'nonNumeric',
-              node: timeout.node,
-            })
-            continue
-          }
-          if (timeout.value > limit) {
-            context.report({
-              data: { limit, value: timeout.value },
-              messageId: 'tooLong',
-              node: timeout.node,
-            })
-          }
-        }
-      },
-    }
+    return timeoutVisitor(context, 'test', (timeout, limit) => {
+      if (timeout.value === null) {
+        context.report({
+          data: { limit },
+          messageId: 'nonNumeric',
+          node: timeout.node,
+        })
+        return
+      }
+      if (timeout.value > limit) {
+        context.report({
+          data: { limit, value: timeout.value },
+          messageId: 'tooLong',
+          node: timeout.node,
+        })
+      }
+    })
   },
   meta: {
     docs: {

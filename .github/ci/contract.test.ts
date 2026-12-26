@@ -1,3 +1,4 @@
+import { run as runProcess } from 'basis/utilities'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -367,20 +368,33 @@ describe('Basis canonical CI workflow', () => {
     ))).toBe(false)
   })
 
-  test('requires only the canonical jobs and lanes', () => {
+  test('requires successful jobs and permits only unselected skips', () => {
     const required = workflow.jobs?.required
-    expect(required?.needs).toContain('unit')
-    expect(required?.needs).toContain('e2e')
-    expect(required?.needs).not.toContain('database')
-    expect(required?.needs).not.toContain('lifecycle')
-    expect(required?.needs).not.toContain('production-hmr')
-    const run = (required?.steps ?? []).map(step => step.run ?? '').join('\n')
-    expect(run).toContain('for lane in unit e2e docs')
-    expect(run).toContain('check_group unit unit docs')
-    expect(run).toContain('check_group e2e e2e')
+    const jobs = ['compliance', 'impact', 'knip', 'consumer-install', 'toolchain', 'unit', 'e2e']
+    expect(required?.needs).toEqual(expect.arrayContaining(jobs))
+    const gate = required?.steps?.[0]?.run ?? ''
+    const needs = Object.fromEntries(jobs.map(job => [job, { result: 'success' }]))
+    const lanes = { docs: false, e2e: false, unit: false }
+    const skipped = { ...needs, e2e: { result: 'skipped' }, unit: { result: 'skipped' } }
+    const check = (selection: unknown, results: unknown) => runProcess('bash', ['-c', gate], {
+      env: { LANES: JSON.stringify(selection), NEEDS: JSON.stringify(results) },
+    }).exitCode
+
+    expect(check(lanes, skipped)).toBe(0)
+    expect(check({ docs: true, e2e: true, unit: true }, needs)).toBe(0)
+    expect(check({ ...lanes, docs: true }, skipped)).not.toBe(0)
+    expect(check({ ...lanes, unit: true }, skipped)).not.toBe(0)
+    expect(check({ ...lanes, e2e: true }, skipped)).not.toBe(0)
+    for (const invalid of [null, {}, { ...lanes, unit: 'false' }]) {
+      expect(check(invalid, needs)).not.toBe(0)
+    }
+    for (const job of jobs) {
+      expect(check(lanes, { ...needs, [job]: undefined })).not.toBe(0)
+      expect(check(lanes, { ...needs, [job]: { result: 'failure' } })).not.toBe(0)
+    }
   })
 
-  test('delegates trusted legacy base decisions to the canonical lane reducer', () => {
+  test('delegates trusted base decisions to the canonical lane reducer', () => {
     const derive = workflow.jobs?.impact?.steps?.find(step => step.id === 'lanes')
     expect(derive?.run).toBe('bash .github/ci/derive-lanes.sh')
   })

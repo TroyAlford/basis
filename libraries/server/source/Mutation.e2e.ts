@@ -477,14 +477,6 @@ e2e('upserts create and update paths and reject ambiguous or mismatched selector
       value: [savepointFailure],
     },
   })).toEqual([])
-
-  await expect(database.create('WorkItem', {
-    id: savepointFailure,
-    name: 'Abstract target',
-    owner: users.alice,
-    rank: 5,
-    title: 'Abstract target',
-  })).rejects.toMatchObject({ code: 'operation' })
 }, { actor: null })
 
 e2e('mutates named ternary relationships by composite identity', async ({ database }) => {

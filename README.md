@@ -27,10 +27,12 @@ Root, `consumer/`, and workspace READMEs are front doors. They describe the pack
 
 ```bash
 bun install
-bun test
+bun run test
 bun run docs:check
 bun run docs:build
 ```
+
+Use `bun run test` for unit tests and `bun run test:all` for unit, screenshot and E2E verification.
 
 The docs app lives in [`libraries/docs`](./libraries/docs). The durable documentation source is [`docs/`](./docs/index.mdx). [`AGENTS.md`](./AGENTS.md) is the coding-agent entry point.
 

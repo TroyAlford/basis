@@ -8,27 +8,20 @@
  */
 
 import type { Rule } from 'eslint'
-import type * as ESTree from 'estree'
-import { testTimeouts, timeoutBudget } from './testTimeouts'
+import { timeoutVisitor } from './testTimeouts'
 
 export const noTestTimeout: Rule.RuleModule = {
   create(context: Rule.RuleContext): Rule.RuleListener {
-    const limit = timeoutBudget(context.physicalFilename || context.filename)
-    return {
-      CallExpression(node: ESTree.CallExpression) {
-        for (const timeout of testTimeouts(context, node)) {
-          if (timeout.api === 'waitFor') continue
-          context.report({
-            data: {
-              limit,
-              value: timeout.value === null ? 'a dynamic value' : `${timeout.value}ms`,
-            },
-            messageId: 'testTimeout',
-            node: timeout.node,
-          })
-        }
-      },
-    }
+    return timeoutVisitor(context, 'test', (timeout, limit) => {
+      context.report({
+        data: {
+          limit,
+          value: timeout.value === null ? 'a dynamic value' : `${timeout.value}ms`,
+        },
+        messageId: 'testTimeout',
+        node: timeout.node,
+      })
+    })
   },
   meta: {
     docs: {
