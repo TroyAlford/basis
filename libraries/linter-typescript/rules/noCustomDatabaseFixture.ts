@@ -6,10 +6,9 @@
  * clients, or start database processes.
  */
 
-import type { Rule } from 'eslint'
-import type * as ESTree from 'estree'
 import type { ResolvedReference } from './imports'
-import { exportPath, fromSource, resolveReference, staticStrings } from './imports'
+import { exportPath, fromSource, staticStrings } from './imports'
+import { invocationRule } from './invocationRule'
 import { isBasisRunner, isProcessExecution } from './processes'
 
 const CLIENT_SOURCES: readonly string[] = ['pg', 'pg-pool', 'pg-promise', 'postgres', 'slonik']
@@ -51,38 +50,16 @@ const provisionsContainer = (strings: readonly string[]): boolean => {
   return CONTAINER_COMMAND.test(command) && POSTGRES_IMAGE.test(command)
 }
 
-export const noCustomDatabaseFixture: Rule.RuleModule = {
-  create(context: Rule.RuleContext): Rule.RuleListener {
-    const report = (node: ESTree.Node): void => {
-      context.report({ messageId: 'noCustomDatabaseFixture', node })
-    }
-
-    const checkCall = (node: ESTree.CallExpression | ESTree.NewExpression): void => {
-      const reference = resolveReference(context, node.callee)
-      if (isDatabaseClient(reference) || isContainer(reference)) {
-        report(node)
-        return
-      }
-      if (!isProcessExecution(reference) && !isBasisRunner(reference)) return
-      if (provisionsContainer(staticStrings(node.arguments))) report(node)
-    }
-
-    return {
-      CallExpression: checkCall,
-      NewExpression: checkCall,
-    }
-  },
-  meta: {
-    docs: {
-      description: 'Require the Basis database fixture instead of a consumer-owned database.',
-    },
-    messages: {
-      noCustomDatabaseFixture: [
-        'Consumer-owned database containers, clients, and fixtures are not allowed.',
-        ' Use `e2e()` from `basis/testing` instead.',
-      ].join(''),
-    },
-    schema: [],
-    type: 'problem',
-  },
-}
+export const noCustomDatabaseFixture = invocationRule({
+  description: 'Require the Basis database fixture instead of a consumer-owned database.',
+  message: [
+    'Consumer-owned database containers, clients, and fixtures are not allowed.',
+    ' Use `e2e()` from `basis/testing` instead.',
+  ].join(''),
+  messageId: 'noCustomDatabaseFixture',
+  prohibited: (reference, node) => (
+    isDatabaseClient(reference) || isContainer(reference)
+    || ((isProcessExecution(reference) || isBasisRunner(reference))
+      && provisionsContainer(staticStrings(node.arguments)))
+  ),
+})

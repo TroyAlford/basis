@@ -15,21 +15,12 @@
 
 import type { Rule, Scope } from 'eslint'
 import type * as ESTree from 'estree'
+import { exportPath, findVariable, importReference, isObject, literalName, memberProperty, nodeType, resolveReference, unwrapExpression } from './imports'
 
 // Node shapes the rule needs from both ESTree and the TypeScript parser.
 interface ASTNode {
   parent?: ASTNode,
   type?: string,
-}
-
-// A resolved ECMAScript import binding.
-interface ImportInfo {
-  /** The original export name (`*` for a namespace import). */
-  imported: string,
-  /** The import form. */
-  kind: 'default' | 'namespace' | 'named',
-  /** The module specifier. */
-  source: string,
 }
 
 // A function node that can be a component.
@@ -90,24 +81,6 @@ const SKIPPED_DIRECTORY = new RegExp([
   '([\\\\/]|$)',
 ].join(''), 'i')
 
-// Whether a node is a non-null object.
-const isObject = (value: unknown): value is Record<string, unknown> => (
-  typeof value === 'object' && value !== null
-)
-
-// Read a node's string `type`.
-const nodeType = (node: unknown): string | null => (
-  isObject(node) && typeof node.type === 'string' ? node.type : null
-)
-
-// Read an identifier or string-literal name.
-const identifierName = (node: unknown): string | null => {
-  if (!isObject(node)) return null
-  if (nodeType(node) === 'Identifier' && typeof node.name === 'string') return node.name
-  if (nodeType(node) === 'Literal' && typeof node.value === 'string') return node.value
-  return null
-}
-
 // Whether a name is a PascalCase component-like identifier.
 const isPascalCase = (name: string): boolean => /^[A-Z]/.test(name)
 
@@ -116,112 +89,13 @@ const isSkippedFile = (filename: string): boolean => (
   TEST_FILE.test(filename) || SKIPPED_DIRECTORY.test(filename)
 )
 
-// Unwrap TypeScript and optional-chain expression wrappers.
-const unwrapExpression = (node: unknown): unknown => {
-  let current = node
-  while (isObject(current)) {
-    const type = nodeType(current)
-    if (
-      type === 'ChainExpression'
-      || type === 'ParenthesizedExpression'
-      || type === 'TSAsExpression'
-      || type === 'TSNonNullExpression'
-      || type === 'TSSatisfiesExpression'
-      || type === 'TSTypeAssertion'
-    ) {
-      current = current.expression
-      continue
-    }
-    break
-  }
-  return current
-}
-
-// Read a member expression's static property name.
-const memberProperty = (node: unknown): string | null => {
-  const expression = unwrapExpression(node)
-  if (nodeType(expression) !== 'MemberExpression' || !isObject(expression)) return null
-  const property = expression.property
-  if (!isObject(property)) return null
-  if (!expression.computed && nodeType(property) === 'Identifier' && typeof property.name === 'string') {
-    return property.name
-  }
-  if (nodeType(property) === 'Literal' && typeof property.value === 'string') return property.value
-  return null
-}
-
-// Resolve a variable by walking outward through the scope chain.
-const findVariable = (scope: Scope.Scope, name: string): Scope.Variable | null => {
-  let current: Scope.Scope | null = scope
-  while (current) {
-    const variable = current.set.get(name)
-    if (variable) return variable
-    current = current.upper
-  }
-  return null
-}
-
-// Read the import binding behind a variable, if any.
-const importInfo = (variable: Scope.Variable): ImportInfo | null => {
-  for (const definition of variable.defs) {
-    if (definition.type !== 'ImportBinding') continue
-    const source = definition.parent.source.value
-    if (typeof source !== 'string') continue
-    if (definition.node.type === 'ImportNamespaceSpecifier') {
-      return { imported: '*', kind: 'namespace', source }
-    }
-    if (definition.node.type === 'ImportDefaultSpecifier') {
-      return { imported: 'default', kind: 'default', source }
-    }
-    if (definition.node.type === 'ImportSpecifier') {
-      const { imported } = definition.node
-      return {
-        imported: imported.type === 'Identifier' ? imported.name : String(imported.value),
-        kind: 'named',
-        source,
-      }
-    }
-  }
-  return null
-}
-
 // Resolve the React export name behind an expression, following local aliases.
-const reactExport = (
-  context: Rule.RuleContext,
-  node: unknown,
-  seen: Set<Scope.Variable> = new Set(),
-): string | null => {
-  const expression = unwrapExpression(node)
-  if (!isObject(expression)) return null
-
-  if (nodeType(expression) === 'Identifier' && typeof expression.name === 'string') {
-    const variable = findVariable(context.sourceCode.getScope(expression as unknown as ESTree.Node), expression.name)
-    if (!variable || seen.has(variable)) return null
-    seen.add(variable)
-
-    const imported = importInfo(variable)
-    if (imported?.source === REACT_SOURCE) {
-      if (imported.kind === 'named') return imported.imported
-      if (imported.kind === 'default') return 'default'
-      return '*'
-    }
-
-    for (const definition of variable.defs) {
-      if (definition.type === 'Variable' && definition.node.init) {
-        return reactExport(context, definition.node.init, seen)
-      }
-    }
-    return null
-  }
-
-  if (nodeType(expression) === 'MemberExpression') {
-    const property = memberProperty(expression)
-    if (!property) return null
-    const object = reactExport(context, expression.object, seen)
-    return object === '*' || object === 'default' ? property : null
-  }
-
-  return null
+const reactExport = (context: Rule.RuleContext, node: unknown): string | null => {
+  const reference = resolveReference(context, node)
+  if (reference?.origin.kind !== 'module' || reference.origin.source !== REACT_SOURCE) return null
+  const path = exportPath(reference)
+  if (path.length === 0) return reference.path[0] ?? '*'
+  return path.length === 1 ? path[0] ?? null : null
 }
 
 // Resolve an expression to a locally declared function node.
@@ -310,8 +184,10 @@ const typeReferenceName = (context: Rule.RuleContext, node: unknown): string | n
 
   if (nodeType(typeName) === 'Identifier' && typeof typeName.name === 'string') {
     const variable = findVariable(context.sourceCode.getScope(typeName as unknown as ESTree.Node), typeName.name)
-    const imported = variable ? importInfo(variable) : null
-    if (imported?.source === REACT_SOURCE && imported.kind === 'named') return imported.imported
+    const imported = variable ? importReference(variable, true) : null
+    if (imported?.origin.kind === 'module' && imported.origin.source === REACT_SOURCE) {
+      return exportPath(imported)[0] ?? null
+    }
     return null
   }
 
@@ -319,6 +195,13 @@ const typeReferenceName = (context: Rule.RuleContext, node: unknown): string | n
     const property = typeName.right
     const object = typeName.left
     if (!isObject(property) || !isObject(object) || typeof property.name !== 'string') return null
+    const variable = typeof object.name === 'string'
+      ? findVariable(context.sourceCode.getScope(object as unknown as ESTree.Node), object.name)
+      : null
+    const imported = variable ? importReference(variable, true) : null
+    if (imported?.origin.kind === 'module' && imported.origin.source === REACT_SOURCE) {
+      if (exportPath(imported).length === 0) return property.name
+    }
     const resolved = reactExport(context, object)
     return resolved === '*' || resolved === 'default' ? property.name : null
   }
@@ -415,7 +298,7 @@ const objectPropertyValue = (node: unknown, key: string): unknown => {
 
   for (const property of node.properties) {
     if (!isObject(property) || nodeType(property) !== 'Property' || property.computed) continue
-    if (identifierName(property.key) === key) return property.value
+    if (literalName(property.key) === key) return property.value
   }
   return undefined
 }
@@ -515,7 +398,7 @@ const functionIdentifier = (node: unknown): string | null => {
   }
 
   if (type !== 'ArrowFunctionExpression') {
-    const id = identifierName(node.id)
+    const id = literalName(node.id)
     if (id) return id
   }
 
@@ -524,11 +407,11 @@ const functionIdentifier = (node: unknown): string | null => {
   const parentType = nodeType(parent)
 
   if (parentType === 'VariableDeclarator' || parentType === 'AssignmentExpression') {
-    return identifierName(parentType === 'VariableDeclarator' ? parent.id : parent.left)
+    return literalName(parentType === 'VariableDeclarator' ? parent.id : parent.left)
   }
 
   if (parentType === 'MethodDefinition' || parentType === 'Property' || parentType === 'PropertyDefinition') {
-    return identifierName(parent.key)
+    return literalName(parent.key)
   }
 
   return null
@@ -591,11 +474,11 @@ const isBasisComponentClass = (
     const variable = findVariable(context.sourceCode.getScope(superClass as unknown as ESTree.Node), superClass.name)
     if (!variable) return false
 
-    const imported = importInfo(variable)
-    if (imported) {
-      if (imported.source === 'basis/react') return true
-      return imported.source.startsWith('.') && (
-        /(?:^|\/)(?:Component|Editor)\/(?:Component|Editor)(?:\.[cm]?[jt]sx?)?$/.test(imported.source)
+    const imported = importReference(variable, true)
+    if (imported?.origin.kind === 'module') {
+      if (imported.origin.source === 'basis/react') return true
+      return imported.origin.source.startsWith('.') && (
+        /(?:^|\/)(?:Component|Editor)\/(?:Component|Editor)(?:\.[cm]?[jt]sx?)?$/.test(imported.origin.source)
       )
     }
 
@@ -656,7 +539,7 @@ const isBasisComponentMember = (context: Rule.RuleContext, node: unknown): boole
 const callName = (context: Rule.RuleContext, callee: unknown): string | null => {
   const react = reactExport(context, callee)
   if (react) return react
-  if (nodeType(callee) === 'Identifier') return identifierName(callee)
+  if (nodeType(callee) === 'Identifier') return literalName(callee)
   if (nodeType(callee) === 'MemberExpression') return memberProperty(callee)
   return null
 }
@@ -754,14 +637,14 @@ const collectNamedExports = (program: unknown, exports: Map<string, string>): vo
     if (type === 'ExportNamedDeclaration' && !statement.source && Array.isArray(statement.specifiers)) {
       for (const specifier of statement.specifiers) {
         if (!isObject(specifier) || nodeType(specifier) !== 'ExportSpecifier') continue
-        const local = identifierName(specifier.local)
-        const exported = identifierName(specifier.exported)
+        const local = literalName(specifier.local)
+        const exported = literalName(specifier.exported)
         if (local && exported) exports.set(local, exported)
       }
     }
 
     if (type === 'ExportDefaultDeclaration') {
-      const local = identifierName(statement.declaration)
+      const local = literalName(statement.declaration)
       if (local) exports.set(local, 'default')
     }
   }
@@ -917,8 +800,8 @@ export const componentArchitecture: Rule.RuleModule = {
 
       const name = (node.callee as ESTree.Identifier).name
       const variable = findVariable(context.sourceCode.getScope(node.callee as unknown as ESTree.Node), name)
-      const imported = variable ? importInfo(variable) : null
-      const exposedName = imported?.imported ?? name
+      const imported = variable ? importReference(variable, true) : null
+      const exposedName = imported?.path[0] ?? name
       if (!HOOK_NAME.test(exposedName)) return
 
       const fn = resolveFunction(context, node.callee)
