@@ -32,6 +32,26 @@ describe('DropdownMenu', () => {
     expect(node.textContent).toContain('Item 2')
   })
 
+  test('closes only when focus leaves the entire dropdown', async () => {
+    const onClose = mock()
+    const { node, update } = await render(
+      <DropdownMenu trigger="Open" onClose={onClose}>
+        <DropdownMenu.Item>Item</DropdownMenu.Item>
+      </DropdownMenu>,
+    )
+    const trigger = node.querySelector<HTMLButtonElement>('.trigger')
+    trigger?.click()
+    await update()
+    const item = node.querySelector<HTMLElement>('[role="menuitem"]')
+    trigger?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: item }))
+    await update()
+    expect(onClose).not.toHaveBeenCalled()
+    item?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await update()
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(node.querySelector('[role="menuitem"]')).toBeNull()
+  })
+
   test('renders only trigger when readOnly', async () => {
     const { node } = await render(
       <DropdownMenu trigger="Read Only">

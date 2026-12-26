@@ -1,6 +1,7 @@
 import type * as React from 'react'
 import type { IAccessible } from '../../mixins/Accessible'
 import { Accessible } from '../../mixins/Accessible'
+import { Activatable } from '../../mixins/Activatable'
 import type { IFocusable } from '../../mixins/Focusable'
 import { Focusable } from '../../mixins/Focusable'
 import type { Mixin } from '../../types/Mixin'
@@ -36,27 +37,17 @@ export class ToggleEditor extends Editor<boolean, HTMLButtonElement, Props> {
   static get mixins(): Set<Mixin> {
     return super.mixins
       .add(Accessible)
+      .add(Activatable)
       .add(Focusable)
   }
 
   /**
-   * Handles toggle state change
+   * Toggle the working value.
+   * @returns Whether the toggle handled activation.
    */
-  #handleClick = (): void => {
-    if (!this.props.readOnly) {
-      this.handleChange(!this.current)
-    }
-  }
-
-  /**
-   * Handles keyboard activation (Space/Enter)
-   * @param event The keyboard event
-   */
-  #handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
-    if (event.key === ' ' || event.key === 'Enter') {
-      event.preventDefault()
-      this.#handleClick()
-    }
+  activate(): boolean {
+    void this.handleChange(!this.current)
+    return true
   }
 
   override get attributes() {
@@ -67,8 +58,6 @@ export class ToggleEditor extends Editor<boolean, HTMLButtonElement, Props> {
       'data-disabled': this.props.readOnly || this.props.disabled || undefined,
       'data-state': currentValue ? 'on' : 'off',
       'disabled': this.props.readOnly || this.props.disabled || undefined,
-      'onClick': this.props.readOnly ? undefined : this.#handleClick,
-      'onKeyDown': this.props.readOnly ? undefined : this.#handleKeyDown,
       'tabIndex': this.props.readOnly ? -1 : 0,
     }
   }

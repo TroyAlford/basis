@@ -1,5 +1,6 @@
-import { match, noop } from '../../../utilities'
-import { Keyboard } from '../../types/Keyboard'
+import { noop } from '../../../utilities'
+import { Activatable } from '../../mixins/Activatable'
+import type { Mixin } from '../../types/Mixin'
 import { Component } from '../Component/Component'
 
 /** Props for Menu.Item component. */
@@ -13,6 +14,7 @@ interface ItemProps<P = unknown> {
 }
 
 export class MenuItem<P = unknown> extends Component<ItemProps<P> & P> {
+  static get mixins(): Set<Mixin> { return super.mixins.add(Activatable) }
   static displayName = 'Menu.Item'
   static defaultProps = {
     ...Component.defaultProps,
@@ -30,8 +32,6 @@ export class MenuItem<P = unknown> extends Component<ItemProps<P> & P> {
       'aria-disabled': disabled,
       'aria-selected': selected === undefined ? undefined : String(selected),
       'disabled': disabled ? 'disabled' : undefined,
-      'onClick': this.handleActivate,
-      'onKeyDown': this.handleActivate,
       'role': forward.role ?? 'menuitem',
       'tabIndex': disabled ? -1 : (forward.tabIndex ?? 0),
     }
@@ -39,19 +39,12 @@ export class MenuItem<P = unknown> extends Component<ItemProps<P> & P> {
   get tag(): keyof React.JSX.IntrinsicElements { return 'li' }
 
   /**
-   * Handles all activation events (click, key).
-   * @param event - The synthetic event.
+   * Deliver the activated item alongside its original event.
+   * @param event - The activation event.
+   * @returns Whether the item handled activation.
    */
-  private handleActivate = (event: React.SyntheticEvent): void => {
-    const { disabled, onActivate } = this.props
-    if (disabled) return
-
-    match(event.type)
-      .when('click').then(() => onActivate(event, this))
-      .when('keydown').then(() => {
-        const { key } = event as React.KeyboardEvent
-        if (![Keyboard.Enter, Keyboard.Space].includes(key as Keyboard)) return
-        onActivate(event, this)
-      })
+  activate(event: React.SyntheticEvent): boolean {
+    this.props.onActivate(event, this)
+    return true
   }
 }

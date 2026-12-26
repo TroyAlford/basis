@@ -2,6 +2,7 @@ import type * as React from 'react'
 import { match } from '../../../utilities'
 import { Keyboard } from '../../types/Keyboard'
 import { Orientation } from '../../types/Orientation'
+import { nextIndex } from '../../utilities/nextIndex'
 import { Component } from '../Component/Component'
 import { MenuItem } from './MenuItem'
 
@@ -85,12 +86,8 @@ export class Menu extends Component<Props, HTMLUListElement> {
     if (!menuItems.length) return
 
     const currentIndex = menuItems.findIndex(item => item.matches(':focus, :focus-within'))
-    const nextIndex = currentIndex === -1 ? 0 : match(direction)
-      .when('next').then(currentIndex === menuItems.length - 1 ? 0 : currentIndex + 1)
-      .when('previous').then(currentIndex === 0 ? menuItems.length - 1 : currentIndex - 1)
-      .else(currentIndex)
-
-    menuItems[nextIndex]?.focus()
+    const index = currentIndex === -1 ? 0 : nextIndex(currentIndex, menuItems.length, direction === 'next' ? 1 : -1)
+    menuItems[index]?.focus()
   }
 
   /** Menu item component that extends Component for proper semantic HTML. */

@@ -3,7 +3,7 @@ import { isNil, match, noop } from '../../../utilities'
 import type { IPopup } from '../../mixins/Popup'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { Keyboard } from '../../types/Keyboard'
-import { Event, events } from '../../utilities/EventManager'
+import { focusBoundary } from '../../utilities/focusBoundary'
 import { Button } from '../Button/Button'
 import { Component } from '../Component/Component'
 import { Menu } from '../Menu/Menu'
@@ -60,7 +60,6 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
   }
 
   private button = React.createRef<HTMLButtonElement>()
-  private unsubscribeBlur?: () => void
 
   get attributes() {
     const attributes = { ...super.attributes } as Record<string, unknown>
@@ -72,6 +71,7 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
       'aria-expanded': this.isOpen,
       'aria-haspopup': 'true',
       'disabled': this.props.disabled ? 'disabled' : undefined,
+      'onBlur': focusBoundary(this.handleClose),
       'onKeyDown': this.handleKeyDown,
     }
   }
@@ -90,16 +90,6 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
       : !!this.props.open
   }
   get tag(): keyof React.JSX.IntrinsicElements { return 'div' }
-
-  componentDidMount(): void {
-    super.componentDidMount()
-    this.unsubscribeBlur = events.on(Event.Blur, this.rootNode, this.handleClose)
-  }
-
-  componentWillUnmount(): void {
-    super.componentWillUnmount()
-    this.unsubscribeBlur?.()
-  }
 
   private handleClose = (): void => {
     if (!this.isOpen) return

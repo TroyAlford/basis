@@ -461,12 +461,13 @@ describe('AutoComplete', () => {
 
     test('gives each instance distinct, non-sequential listbox ids', async () => {
       const first = await renderOpen(['alpha'])
-      const second = await renderOpen(['beta'])
-
       const firstId = first.node.querySelector('[role="listbox"]')?.id ?? ''
+      const second = await renderOpen(['beta'])
       const secondId = second.node.querySelector('[role="listbox"]')?.id ?? ''
 
+      await waitFor(() => first.input.getAttribute('aria-expanded') === 'false')
       expect(firstId).not.toBe('')
+      expect(secondId).not.toBe('')
       expect(firstId).not.toBe(secondId)
       expect(firstId).not.toMatch(/^basis:auto-complete:\d+:listbox$/)
     })
