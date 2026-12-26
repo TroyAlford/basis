@@ -28,13 +28,13 @@ interface Props {
  *   <Menu.Item onActivate={() => console.log('Item 2 clicked')}>Item 2</Menu.Item>
  * </Menu>
  */
-export class Menu extends Component<Props, HTMLUListElement> {
+export class Menu<P = unknown> extends Component<Props & P, HTMLUListElement> {
   static Orientation = Orientation
 
   static displayName = 'Menu'
   static get defaultProps() {
     return {
-      ...Component.defaultProps,
+      ...super.defaultProps,
       disabled: false,
       orientation: Orientation.Vertical,
       readOnly: false,
@@ -42,13 +42,14 @@ export class Menu extends Component<Props, HTMLUListElement> {
   }
 
   get attributes() {
+    const inherited = super.attributes
     return {
-      ...super.attributes,
+      ...inherited,
       'aria-disabled': this.props.disabled ? 'true' : undefined,
       'data-orientation': this.props.orientation,
       'disabled': this.props.disabled ? 'disabled' : undefined,
       'onKeyDown': this.handleKeyDown,
-      'role': this.props.role ?? 'menu',
+      'role': inherited.role ?? 'menu',
     }
   }
   get tag(): keyof React.JSX.IntrinsicElements { return 'ul' }

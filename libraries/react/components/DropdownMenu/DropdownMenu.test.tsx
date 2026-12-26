@@ -209,6 +209,9 @@ describe('DropdownMenu', () => {
     expect(node.textContent).toContain('Item 2')
     expect(node.textContent).not.toContain('Item 1')
     const popupMenu = node.querySelector('.popup-menu.component')
+    expect(popupMenu?.tagName).toBe('UL')
+    expect(popupMenu).toHaveClass('menu', 'popup-menu', 'component')
+    expect(popupMenu).toHaveAttribute('role', 'menu')
     // Check that the PopupMenu has the correct anchorPoint attribute
     expect(popupMenu?.getAttribute('data-popup-anchor-point')).toBe(AnchorPoint.TopEnd)
   })

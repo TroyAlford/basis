@@ -18,6 +18,29 @@ describe('TextEditor', () => {
     onKeyDown = mock()
   })
 
+  test('preserves input focus behavior with prefix and suffix in both modes', async () => {
+    for (const multiline of [false, true]) {
+      const onFocus = mock()
+      const { node } = await render(
+        <TextEditor
+          label="Name"
+          multiline={multiline}
+          placeholder="Enter name"
+          prefix="["
+          suffix="]"
+          value="Alice"
+          onFocus={onFocus}
+        />,
+      )
+      const control = node.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')
+      expect(control).toHaveAttribute('aria-label', 'Name')
+      expect(control).toHaveAttribute('placeholder', 'Enter name')
+      control?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      expect(onFocus).toHaveBeenCalledTimes(1)
+      expect(control?.selectionEnd).toBe(5)
+    }
+  })
+
   describe('element rendering', () => {
     test.each([
       { expectedDataMultiline: 'false', expectedElement: 'input', multiline: false },
