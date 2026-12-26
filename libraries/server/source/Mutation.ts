@@ -2,12 +2,13 @@ import type { SQL as BunSQL, TransactionSQL } from 'bun'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { ArrayFieldDefinition, DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, EntityDefinitions, FieldDefinition, RelationshipDefinition, ScalarArrayElementDefinition } from './EntityDefinitions'
-import { FieldType, isCanonicalSnowflake, isCanonicalUUID, relationshipRecordFields, relationshipView } from './EntityDefinitions'
+import { fieldColumn, FieldType, relationshipRecordFields, relationshipView } from './EntityDefinitions'
 import { ADMIN_ROLE_ID, mutationDeleteLockFunctionName } from './Graph'
 import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
-import { postgresScalarType } from './PostgresTypes'
+import { postgresScalarType, quoteIdentifier as quote } from './PostgresTypes'
 import type { Filter } from './Predicate'
+import { isPlainRecord, normalizeJSON, normalizeScalar } from './ScalarNormalization'
 import type { SqlFragment } from './SQL'
 import { sqlConcat, sqlFragment, sqlParameter, sqlText, sqlValue } from './SQL'
 
@@ -2378,7 +2379,7 @@ function validateValue(
   if (field.type === FieldType.Array) return validateArray(field, value, path)
   if (field.type === FieldType.JSON) {
     try {
-      return normalizeJSON(value)
+      return normalizeJSON(value, 'value')
     } catch (error) {
       throw new MutationError('validation', `Field "${field.name}" must be valid JSON`, {
         cause: error,
@@ -2387,10 +2388,11 @@ function validateValue(
     }
   }
   if (field.type === FieldType.String) {
-    if (typeof value !== 'string') {
+    const normalized = normalizeScalar(field, value)
+    if (typeof normalized !== 'string') {
       throw new MutationError('validation', `Field "${field.name}" must be a string`, { path })
     }
-    const length = [...value].length
+    const length = [...normalized].length
     if (field.minLength !== undefined && length < field.minLength) {
       throw new MutationError(
         'validation',
@@ -2405,33 +2407,35 @@ function validateValue(
         { path },
       )
     }
-    return value
+    return normalized
   }
   if (field.type === FieldType.Number) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const normalized = normalizeScalar(field, value)
+    if (typeof normalized !== 'number') {
       throw new MutationError('validation', `Field "${field.name}" must be a finite number`, { path })
     }
-    if (field.minimum !== undefined && value < field.minimum) {
+    if (field.minimum !== undefined && normalized < field.minimum) {
       throw new MutationError(
         'validation',
         `Field "${field.name}" must be at least ${field.minimum}`,
         { path },
       )
     }
-    if (field.maximum !== undefined && value > field.maximum) {
+    if (field.maximum !== undefined && normalized > field.maximum) {
       throw new MutationError(
         'validation',
         `Field "${field.name}" must be at most ${field.maximum}`,
         { path },
       )
     }
-    return value
+    return normalized
   }
   if (field.type === FieldType.Boolean) {
-    if (typeof value !== 'boolean') {
+    const normalized = normalizeScalar(field, value)
+    if (typeof normalized !== 'boolean') {
       throw new MutationError('validation', `Field "${field.name}" must be a boolean`, { path })
     }
-    return value
+    return normalized
   }
   if (field.type === FieldType.Date) {
     if (value instanceof Date) return value.toISOString().slice(0, 10)
@@ -2498,19 +2502,19 @@ function validateScalarElement(
   path: string,
 ): unknown {
   if (item.type === FieldType.String) {
-    if (typeof value !== 'string') {
+    if (typeof normalizeScalar(item, value) !== 'string') {
       throw new MutationError('validation', `Array "${field}" elements must be strings`, { path })
     }
     return value
   }
   if (item.type === FieldType.Number) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    if (typeof normalizeScalar(item, value) !== 'number') {
       throw new MutationError('validation', `Array "${field}" elements must be finite numbers`, { path })
     }
     return value
   }
   if (item.type === FieldType.Boolean) {
-    if (typeof value !== 'boolean') {
+    if (typeof normalizeScalar(item, value) !== 'boolean') {
       throw new MutationError('validation', `Array "${field}" elements must be booleans`, { path })
     }
     return value
@@ -2580,9 +2584,7 @@ function generateIdentity(definition: EntityDefinition, path: string): string {
  * @returns Whether the value is canonical for the format.
  */
 function matchesFormat(value: string, format: EntityDefinition['idFormat']): boolean {
-  if (format === 'UUID') return isCanonicalUUID(value)
-  if (format === 'Snowflake') return isCanonicalSnowflake(value)
-  return isCanonicalUUID(value) || isCanonicalSnowflake(value)
+  return normalizeScalar({ format, type: FieldType.ID }, value) !== undefined
 }
 
 /**
@@ -3382,15 +3384,6 @@ function requireConcrete(entities: EntityDefinitions, name: string): EntityDefin
     throw new MutationError('operation', `Entity "${name}" is abstract and cannot hold rows`)
   }
   return definition
-}
-
-/**
- * Resolve one logical field's physical column.
- * @param field - Effective field metadata.
- * @returns The physical column name.
- */
-function fieldColumn(field: EffectiveFieldDefinition): string {
-  return field.type === FieldType.Entity ? field.column : field.name
 }
 
 /**
@@ -4316,44 +4309,6 @@ function databaseFailure(error: unknown): MutationError {
 }
 
 /**
- * Normalize a JSON-compatible mutation value.
- * @param value - Candidate value.
- * @param seen - Cycle detector.
- * @returns A JSON-compatible clone.
- */
-function normalizeJSON(value: unknown, seen = new Set<object>()): unknown {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('JSON numbers must be finite')
-    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw new Error('JSON integers exceed the safe integer range')
-    }
-    return value
-  }
-  if (Array.isArray(value)) {
-    if (seen.has(value)) throw new Error('JSON values cannot be cyclic')
-    seen.add(value)
-    const normalized = value.map(item => normalizeJSON(item, seen))
-    seen.delete(value)
-    return normalized
-  }
-  if (typeof value !== 'object') throw new Error('JSON values must be JSON-compatible')
-  if (seen.has(value)) throw new Error('JSON values cannot be cyclic')
-  const prototype = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null) {
-    throw new Error('JSON values must contain only plain objects')
-  }
-  seen.add(value)
-  const normalized = Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, normalizeJSON(entry, seen)]),
-  )
-  seen.delete(value)
-  return normalized
-}
-
-/**
  * Copy one record without a computed key.
  * @param record - Source record.
  * @param key - Key to omit.
@@ -4361,17 +4316,6 @@ function normalizeJSON(value: unknown, seen = new Set<object>()): unknown {
  */
 function omitKey(record: Readonly<Record<string, unknown>>, key: string): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
-}
-
-/**
- * Whether a value is a plain object.
- * @param value - Candidate value.
- * @returns Whether it is a non-array plain object.
- */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const prototype = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
 }
 
 /**
@@ -4392,13 +4336,4 @@ function isCalendarDate(value: string): boolean {
  */
 function pointer(value: string): string {
   return value.replaceAll('~', '~0').replaceAll('/', '~1')
-}
-
-/**
- * Quote one PostgreSQL identifier.
- * @param identifier - Identifier text.
- * @returns The quoted identifier.
- */
-function quote(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
 }

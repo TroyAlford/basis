@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import { collectionSqlRelation } from './CollectionSql'
 import type { DerivedCollectionDefinition, EffectiveFieldDefinition, EntityDefinition, QueryFieldDefinition, RelationshipDefinition } from './EntityDefinitions'
-import { collectionIdentity, Constraint, EntityDefinitions, FieldType, identityDefinition, isCanonicalUUID } from './EntityDefinitions'
+import { collectionIdentity, Constraint, EntityDefinitions, fieldColumn, FieldType, identityDefinition, isCanonicalUUID } from './EntityDefinitions'
 import type { AuthoredDocument, AuthoredEntity, AuthoredEnumSource, AuthoredRelationship, AuthoredSecurity } from './GraphAuthoring'
 import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant } from './PathResolution'
 import { resolveCollectionMember, resolvePredicatePath } from './PathResolution'
-import { postgresScalarType } from './PostgresTypes'
+import { postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'
 import type { ArrayFilterScope, CollectionFilterScope, Filter } from './Predicate'
 import { ACTOR_FIELD_NAME, Predicate } from './Predicate'
 import { PredicateEligibility } from './PredicateEligibility'
@@ -1056,7 +1056,7 @@ export class Graph {
     allowSubqueries: boolean,
     nextPolicyFieldAlias: () => string,
   ): string {
-    const column = field.type === FieldType.Entity ? field.column : field.name
+    const column = fieldColumn(field)
     if (field.type !== FieldType.Entity && field.name === 'id' && baseAlias !== undefined) {
       return `${baseAlias}.${quoteIdentifier('id')}`
     }
@@ -1387,7 +1387,7 @@ export class Graph {
     const scalarPairs: string[] = []
     const jsonParts: string[] = []
     for (const field of entity.effectiveFields) {
-      const column = field.type === FieldType.Entity ? field.column : field.name
+      const column = fieldColumn(field)
       if (field.type === FieldType.JSON) {
         jsonParts.push(
           `CASE WHEN ${alias}.${quoteIdentifier(column)} IS NULL THEN '{}'::jsonb ` +
@@ -1437,7 +1437,7 @@ export class Graph {
       predicate = `((${read.join(' OR ')}) AND (${conditions.join(' OR ')}))`
     }
     const fields = entity.effectiveFields.map(field => {
-      const column = field.type === FieldType.Entity ? field.column : field.name
+      const column = fieldColumn(field)
       const key = literal(column)
       const type = this.#policyType(field)
       let value: string
@@ -1578,7 +1578,7 @@ export class Graph {
     const name = this.#createHelperName(leaf)
     const qualified = this.#qualified(name)
     const fields = entity.effectiveFields.map(field => {
-      const column = field.type === FieldType.Entity ? field.column : field.name
+      const column = fieldColumn(field)
       const key = literal(column)
       const type = this.#policyType(field)
       let value: string
@@ -2579,15 +2579,6 @@ function roleCondition(role: string, schema: string): string {
 }
 
 /**
- * Quote a PostgreSQL identifier.
- * @param identifier - Identifier text.
- * @returns The quoted identifier.
- */
-function quoteIdentifier(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
-}
-
-/**
  * Build one SECURITY DEFINER SQL function with a body-safe dollar delimiter.
  * @param options - Function name, signature, search path and body.
  * @param options.body - Complete SQL function body.
@@ -2623,7 +2614,7 @@ function securityDefinerFunction(options: {
 }
 
 /**
- * Choose a dollar-quote delimiter absent from one function body.
+ * Choose a dollar-quoteIdentifier delimiter absent from one function body.
  * @param body - Complete SQL function body.
  * @returns A delimiter that does not occur in the body.
  */
@@ -2649,12 +2640,12 @@ function literal(value: unknown): string {
   if (typeof value === 'bigint') return String(value)
   if (value instanceof Date) return `'${value.toISOString()}'::timestamptz`
   if (Array.isArray(value)) {
-    return `'${JSON.stringify(value).replaceAll("'", "''")}'`
+    return quoteLiteral(JSON.stringify(value))
   }
   if (typeof value === 'object') {
-    return `'${JSON.stringify(value).replaceAll("'", "''")}'::jsonb`
+    return `${quoteLiteral(JSON.stringify(value))}::jsonb`
   }
-  return `'${String(value).replaceAll("'", "''")}'`
+  return quoteLiteral(String(value))
 }
 
 /**

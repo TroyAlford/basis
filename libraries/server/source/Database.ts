@@ -12,9 +12,11 @@ import type { MutationDatabase } from './Mutation'
 import { assertOutsideSavepoint, MutationLifecycle, mutationRunner, runSavepoint, validateTransactionState } from './Mutation'
 export { runSavepoint } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
+import { quoteIdentifier } from './PostgresTypes'
 import type { Filter } from './Predicate'
 export { managedDatabaseIdentity } from './ManagedPostgresService'
 import type { OrderBy } from './SQL'
+export { quoteIdentifier } from './PostgresTypes'
 
 /** A transaction-scoped SQL client with the Graph mutation vocabulary. */
 export interface DatabaseTransactionExtensions {
@@ -611,15 +613,6 @@ export interface ExecutionTransactionOptions {
   readonly owner: object,
   /** Application schema selected for the transaction search path. */
   readonly schema: string,
-}
-
-/**
- * Quote one PostgreSQL identifier.
- * @param identifier - Role or schema name.
- * @returns The quoted identifier.
- */
-export function quoteIdentifier(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`
 }
 
 /** Options for one guarded owner-role callback on a native transaction. */

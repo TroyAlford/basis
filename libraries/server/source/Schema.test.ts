@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { EntityDefinitions } from './EntityDefinitions'
+import { quoteIdentifier, quoteLiteral, quoteQualifiedIdentifier } from './PostgresTypes'
 import { DDL, orderMigrationOperations } from './Schema'
 
 describe('migration operation ordering', () => {
@@ -40,4 +41,11 @@ describe('schema column naming', () => {
     expect(plan.operations.find(operation => operation.id === 'column:Note:owner.id')?.sql)
       .toBe('ALTER TABLE "Note" ADD COLUMN "owner.id" text')
   })
+})
+
+test('quotes physical columns, qualified names and string literals independently', () => {
+  expect(quoteIdentifier('user.id')).toBe('"user.id"')
+  expect(quoteQualifiedIdentifier('public.User')).toBe('"public"."User"')
+  expect(quoteQualifiedIdentifier('a"b.c"d')).toBe('"a""b"."c""d"')
+  expect(quoteLiteral("O'Brien")).toBe("'O''Brien'")
 })
