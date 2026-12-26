@@ -172,6 +172,14 @@ describe('Editor', () => {
       })
     })
 
+    test('updates an existing dotted key without changing the nested value', async () => {
+      const initialValue = { 'a': { b: { c: 'nested' } }, 'a.b.c': 'literal' }
+      const { instance } = await render<NestedEditor>(<NestedEditor initialValue={initialValue} />)
+      await instance.testHandleField('updated', 'a.b.c')
+      expect(instance.current).toMatchObject({ ...initialValue, 'a.b.c': 'updated' })
+      expect(initialValue['a.b.c']).toBe('literal')
+    })
+
     test('safely handles invalid paths', async () => {
       const initialValue = {
         a: {

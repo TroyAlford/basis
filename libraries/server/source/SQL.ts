@@ -2,7 +2,7 @@ import type { ArrayFieldDefinition, EntityDefinition, EntityDefinitions, EnumFie
 import { FieldType } from './FieldType'
 import { Operator } from './Operator'
 import { comparableFieldType } from './PathResolution'
-import { postgresScalarType } from './PostgresTypes'
+import { postgresScalarType, quoteIdentifier } from './PostgresTypes'
 import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayItemField, ComparisonOperators, isFieldOperand, Predicate } from './Predicate'
 import { SortDirection } from './SortDirection'
@@ -901,13 +901,4 @@ function definition(entities: EntityDefinitions, name: string): EntityDefinition
   const entity = entities.entity(name)
   if (!entity) throw new Error(`Unknown entity "${name}"`)
   return entity
-}
-
-/**
- * Quote a PostgreSQL identifier.
- * @param identifier - Entity or field name.
- * @returns The quoted identifier.
- */
-function quoteIdentifier(identifier: string): string {
-  return `"${identifier.replace(/"/g, '""')}"`
 }

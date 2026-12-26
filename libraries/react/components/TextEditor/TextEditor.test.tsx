@@ -364,77 +364,23 @@ describe('TextEditor', () => {
     })
   })
 
-  describe('mixin integration', () => {
-    test('applies Accessible mixin to input', async () => {
+  test('applies mixins to both editable controls', async () => {
+    for (const multiline of [false, true]) {
       const { node } = await render(
         <TextEditor
-          label="Test label"
+          label="Name"
+          multiline={multiline}
+          placeholder="Enter name"
+          prefix="["
+          suffix="]"
           onChange={onChange}
         />,
       )
-      const input = getInput(node)
-      expect(input.getAttribute('aria-label')).toBe('Test label')
-    })
-
-    test('applies Accessible mixin to textarea', async () => {
-      const { node } = await render(
-        <TextEditor
-          multiline
-          label="Test label"
-          onChange={onChange}
-        />,
-      )
-      const textarea = getTextarea(node)
-      expect(textarea.getAttribute('aria-label')).toBe('Test label')
-    })
-
-    test('applies PrefixSuffix mixin to input', async () => {
-      const { node } = await render(
-        <TextEditor
-          prefix="Prefix"
-          suffix="Suffix"
-          onChange={onChange}
-        />,
-      )
-      expect(node.textContent).toContain('Prefix')
-      expect(node.textContent).toContain('Suffix')
-    })
-
-    test('applies PrefixSuffix mixin to textarea', async () => {
-      const { node } = await render(
-        <TextEditor
-          multiline
-          prefix="Prefix"
-          suffix="Suffix"
-          onChange={onChange}
-        />,
-      )
-      expect(node.textContent).toContain('Prefix')
-      expect(node.textContent).toContain('Suffix')
-    })
-
-    test('applies Placeholder mixin to input', async () => {
-      const { node } = await render(
-        <TextEditor
-          placeholder="Test placeholder"
-          onChange={onChange}
-        />,
-      )
-      const input = getInput(node)
-      expect(input.getAttribute('placeholder')).toBe('Test placeholder')
-    })
-
-    test('applies Placeholder mixin to textarea', async () => {
-      const { node } = await render(
-        <TextEditor
-          multiline
-          placeholder="Test placeholder"
-          onChange={onChange}
-        />,
-      )
-      const textarea = getTextarea(node)
-      expect(textarea.getAttribute('placeholder')).toBe('Test placeholder')
-    })
+      const control = multiline ? getTextarea(node) : getInput(node)
+      expect(control).toHaveAttribute('aria-label', 'Name')
+      expect(control).toHaveAttribute('placeholder', 'Enter name')
+      expect(node.textContent).toBe('[]')
+    }
   })
 
   describe('default props', () => {

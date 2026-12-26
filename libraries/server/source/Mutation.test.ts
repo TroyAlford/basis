@@ -30,6 +30,13 @@ const definitions = EntityDefinitions.load(JSON.stringify({
       fields: [{ field: 'status', type: 'String' }],
       name: 'Job',
     },
+    {
+      fields: [
+        { field: 'dueOn', nullable: true, type: 'Date' },
+        { field: 'payload', nullable: true, type: 'JSON' },
+      ],
+      name: 'Entry',
+    },
   ],
   relationships: [{
     between: [
@@ -228,6 +235,22 @@ describe('Mutation', () => {
     ])
     expect(writes[0]?.values[1]).toBe('Toby')
     expect(writes[0]?.values[2]).toBe('Pet')
+  })
+
+  test('keeps mutation-specific JSON paths and calendar validation', async () => {
+    const sql = new FakeSQL()
+    const mutations = runner(sql)
+    const cycle: unknown[] = []
+    cycle.push(cycle)
+    for (const payload of [cycle, Infinity, Number.MAX_SAFE_INTEGER + 1, new Date(), { nested: undefined }]) {
+      const error = await failure(() => mutations.create('Entry', { name: 'Entry', payload }))
+      expect(error.code).toBe('validation')
+      expect(error.path).toBe('/values/payload')
+      expect(error.message).toContain('must be valid JSON')
+    }
+    const invalid = await failure(() => mutations.create('Entry', { dueOn: '2026-02-30', name: 'Entry' }))
+    expect(invalid.path).toBe('/values/dueOn')
+    expect(sql.calls).toEqual([])
   })
 
   test('inserts the complete MTI chain with owned fields only', async () => {

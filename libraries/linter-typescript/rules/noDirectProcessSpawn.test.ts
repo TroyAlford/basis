@@ -1,97 +1,116 @@
 import { describe, expect, test } from 'bun:test'
-import { lintRule } from './complianceTestUtils'
-
-const lint = (code: string, filename = 'fixture.ts') => lintRule('noDirectProcessSpawn', code, filename)
-
-const expectsReport = (code: string): void => {
-  const messages = lint(code)
-  expect(messages).toHaveLength(1)
-  expect(messages[0]?.messageId).toBe('noDirectProcessSpawn')
-  expect(messages[0]?.message).toContain('basis/utilities')
-}
+import { lintCases } from './complianceTestUtils'
 
 describe('noDirectProcessSpawn', () => {
-  test('reports Bun.spawn', () => {
-    expectsReport('Bun.spawn([\'bun\', \'test\'])')
-  })
-
-  test('reports Bun.spawnSync', () => {
-    expectsReport('Bun.spawnSync([\'bun\', \'test\'])')
-  })
-
-  test('reports a Bun shell template', () => {
-    expectsReport('Bun.$`bun test`')
-  })
-
-  test('reports a named child_process import', () => {
-    expectsReport('import { spawn } from \'node:child_process\'\nspawn(\'bun\', [\'test\'])')
-  })
-
-  test('reports an aliased child_process import', () => {
-    expectsReport('import { spawn as launch } from \'node:child_process\'\nlaunch(\'bun\', [\'test\'])')
-  })
-
-  test('reports a namespace child_process import', () => {
-    expectsReport('import * as cp from \'node:child_process\'\ncp.execSync(\'bun test\')')
-  })
-
-  test('reports a default child_process import', () => {
-    expectsReport('import cp from \'node:child_process\'\ncp.spawn(\'bun\', [\'test\'])')
-  })
-
-  test('reports a destructured require', () => {
-    expectsReport('const { exec } = require(\'node:child_process\')\nexec(\'bun test\')')
-  })
-
-  test('reports an aliased destructured require', () => {
-    expectsReport('const { execFile: launch } = require(\'child_process\')\nlaunch(\'bun\')')
-  })
-
-  test('reports a static require member', () => {
-    expectsReport('require(\'node:child_process\').spawn(\'bun\', [\'test\'])')
-  })
-
-  test('reports a variable alias', () => {
-    expectsReport('const launch = Bun.spawn\nlaunch([\'bun\', \'test\'])')
-  })
-
-  test('reports a namespace alias', () => {
-    expectsReport([
-      'import * as cp from \'node:child_process\'',
-      'const child = cp',
-      'child.fork(\'worker.ts\')',
-    ].join('\n'))
-  })
-
-  test('reports destructuring from a namespace alias', () => {
-    expectsReport([
-      'import * as cp from \'node:child_process\'',
-      'const { spawnSync } = cp',
-      'spawnSync(\'bun\', [\'test\'])',
-    ].join('\n'))
-  })
-
-  test('reports destructuring from Bun', () => {
-    expectsReport('const { spawn } = Bun\nspawn([\'bun\', \'test\'])')
-  })
-
-  test('reports a wrapper package import', () => {
-    expectsReport('import { execa } from \'execa\'\nexeca(\'bun\', [\'test\'])')
-  })
-
-  test('allows the Basis run helpers', () => {
-    expect(lint([
-      'import { run, runAsync } from \'basis/utilities\'',
-      'run(\'bun\', [\'test\'])',
-      'await runAsync(\'bun\', [\'test\'])',
-    ].join('\n'))).toHaveLength(0)
-  })
-
-  test('allows an unrelated local spawn function', () => {
-    expect(lint('const spawn = (command: string) => command\nspawn(\'bun\')')).toHaveLength(0)
-  })
-
-  test('allows member access that is not called', () => {
-    expect(lint('const api = Bun')).toHaveLength(0)
+  const cases = lintCases('noDirectProcessSpawn', 'fixture.ts', [
+    {
+      code: 'Bun.spawn([\'bun\', \'test\'])',
+      expected: 1,
+      name: 'reports Bun.spawn',
+    },
+    {
+      code: 'Bun.spawnSync([\'bun\', \'test\'])',
+      expected: 1,
+      name: 'reports Bun.spawnSync',
+    },
+    {
+      code: 'Bun.$`bun test`',
+      expected: 1,
+      name: 'reports a Bun shell template',
+    },
+    {
+      code: 'import { spawn } from \'node:child_process\'\nspawn(\'bun\', [\'test\'])',
+      expected: 1,
+      name: 'reports a named child_process import',
+    },
+    {
+      code: 'import { spawn as launch } from \'node:child_process\'\nlaunch(\'bun\', [\'test\'])',
+      expected: 1,
+      name: 'reports an aliased child_process import',
+    },
+    {
+      code: 'import * as cp from \'node:child_process\'\ncp.execSync(\'bun test\')',
+      expected: 1,
+      name: 'reports a namespace child_process import',
+    },
+    {
+      code: 'import cp from \'node:child_process\'\ncp.spawn(\'bun\', [\'test\'])',
+      expected: 1,
+      name: 'reports a default child_process import',
+    },
+    {
+      code: 'const { exec } = require(\'node:child_process\')\nexec(\'bun test\')',
+      expected: 1,
+      name: 'reports a destructured require',
+    },
+    {
+      code: 'const { execFile: launch } = require(\'child_process\')\nlaunch(\'bun\')',
+      expected: 1,
+      name: 'reports an aliased destructured require',
+    },
+    {
+      code: 'require(\'node:child_process\').spawn(\'bun\', [\'test\'])',
+      expected: 1,
+      name: 'reports a static require member',
+    },
+    {
+      code: 'const launch = Bun.spawn\nlaunch([\'bun\', \'test\'])',
+      expected: 1,
+      name: 'reports a variable alias',
+    },
+    {
+      code: [
+        'import * as cp from \'node:child_process\'',
+        'const child = cp',
+        'child.fork(\'worker.ts\')',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports a namespace alias',
+    },
+    {
+      code: [
+        'import * as cp from \'node:child_process\'',
+        'const { spawnSync } = cp',
+        'spawnSync(\'bun\', [\'test\'])',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports destructuring from a namespace alias',
+    },
+    {
+      code: 'const { spawn } = Bun\nspawn([\'bun\', \'test\'])',
+      expected: 1,
+      name: 'reports destructuring from Bun',
+    },
+    {
+      code: 'import { execa } from \'execa\'\nexeca(\'bun\', [\'test\'])',
+      expected: 1,
+      name: 'reports a wrapper package import',
+    },
+    {
+      code: [
+        'import { run, runAsync } from \'basis/utilities\'',
+        'run(\'bun\', [\'test\'])',
+        'await runAsync(\'bun\', [\'test\'])',
+      ].join('\n'),
+      expected: 0,
+      name: 'allows the Basis run helpers',
+    },
+    {
+      code: 'const spawn = (command: string) => command\nspawn(\'bun\')',
+      expected: 0,
+      name: 'allows an unrelated local spawn function',
+    },
+    {
+      code: 'const api = Bun',
+      expected: 0,
+      name: 'allows member access that is not called',
+    },
+  ])
+  test.each(cases)('$name', ({ expected, messages }) => {
+    expect(messages).toHaveLength(expected)
+    if (expected) {
+      expect(messages[0]?.messageId).toBe('noDirectProcessSpawn')
+      expect(messages[0]?.message).toContain('basis/utilities')
+    }
   })
 })

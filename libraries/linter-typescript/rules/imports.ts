@@ -48,12 +48,12 @@ const TRACKED_GLOBALS: ReadonlySet<string> = new Set([
 ])
 
 // Whether a value is a non-null object.
-const isObject = (value: unknown): value is NodeLike => (
+export const isObject = (value: unknown): value is NodeLike => (
   typeof value === 'object' && value !== null
 )
 
 // Read a node's string `type`.
-const nodeType = (node: unknown): string | null => (
+export const nodeType = (node: unknown): string | null => (
   isObject(node) && typeof node.type === 'string' ? node.type : null
 )
 
@@ -61,7 +61,7 @@ const nodeType = (node: unknown): string | null => (
 const child = (node: NodeLike, key: string): unknown => node[key]
 
 // Read an identifier or string-literal name.
-const literalName = (node: unknown): string | null => {
+export const literalName = (node: unknown): string | null => {
   if (!isObject(node)) return null
   if (nodeType(node) === 'Identifier' && typeof node.name === 'string') return node.name
   if (nodeType(node) === 'Literal' && typeof node.value === 'string') return node.value
@@ -109,7 +109,6 @@ export const memberProperty = (node: unknown): string | null => {
   if (nodeType(expression) !== 'MemberExpression' || !isObject(expression)) return null
   const property = child(expression, 'property')
   if (!isObject(property)) return null
-  if (child(expression, 'computed') !== true) return literalName(property)
   return literalName(property)
 }
 
@@ -152,7 +151,7 @@ export const normalizeSource = (source: string): string => source.replace(/^node
  * @param name The variable name.
  * @returns The variable, or `null`.
  */
-const findVariable = (scope: Scope.Scope, name: string): Scope.Variable | null => {
+export const findVariable = (scope: Scope.Scope, name: string): Scope.Variable | null => {
   let current: Scope.Scope | null = scope
   while (current) {
     const variable = current.set.get(name)
@@ -163,18 +162,18 @@ const findVariable = (scope: Scope.Scope, name: string): Scope.Variable | null =
 }
 
 // Read the import binding behind a variable.
-const importReference = (variable: Scope.Variable): ResolvedReference | null => {
+export const importReference = (variable: Scope.Variable, includeTypes = false): ResolvedReference | null => {
   for (const definition of variable.defs) {
     if (definition.type !== 'ImportBinding') continue
     const declaration = definition.parent
-    if (isObject(declaration) && child(declaration, 'importKind') === 'type') continue
+    if (!includeTypes && isObject(declaration) && child(declaration, 'importKind') === 'type') continue
     const source = isObject(declaration) && isObject(child(declaration, 'source'))
       ? literalString(child(declaration, 'source'))
       : null
     if (source === null) continue
     const specifier = definition.node
     if (!isObject(specifier)) continue
-    if (child(specifier, 'importKind') === 'type') continue
+    if (!includeTypes && child(specifier, 'importKind') === 'type') continue
     const type = nodeType(specifier)
     if (type === 'ImportNamespaceSpecifier') {
       return { origin: { kind: 'module', source }, path: [] }
@@ -192,7 +191,7 @@ const importReference = (variable: Scope.Variable): ResolvedReference | null => 
 }
 
 // Read the static property path that binds a destructured name.
-const patternPath = (pattern: unknown, name: string): string[] | null => {
+export const patternPath = (pattern: unknown, name: string): string[] | null => {
   if (!isObject(pattern)) return null
   const type = nodeType(pattern)
   if (type === 'Identifier') return child(pattern, 'name') === name ? [] : null
@@ -232,7 +231,6 @@ const variableReference = (
     const name = variable.name
     const base = resolveReference(context, init, seen)
     if (!base) continue
-    if (nodeType(id) === 'Identifier') return base
     const path = patternPath(id, name)
     if (path === null) continue
     return { origin: base.origin, path: [...base.path, ...path] }
