@@ -1,22 +1,8 @@
-import * as React from 'react'
-import { IconBase } from './IconBase/IconBase'
-import { Circle } from './parts/Circle'
+import { gripIcon } from './gripIcon'
 
-export class GripBottomRight extends IconBase {
+export class GripBottomRight extends gripIcon([
+  [0, 0], [50, 50], [50, 0],
+  [0, 50], [50, -50], [-50, 50],
+], 12.5) {
   static displayName = 'GripBottomRightIcon'
-
-  renderContent = (): React.ReactNode => {
-    const { filled } = this.props
-
-    return (
-      <>
-        <Circle fill={filled} position={[0, 0]} radius={12.5} />
-        <Circle fill={filled} position={[50, 50]} radius={12.5} />
-        <Circle fill={filled} position={[50, 0]} radius={12.5} />
-        <Circle fill={filled} position={[0, 50]} radius={12.5} />
-        <Circle fill={filled} position={[50, -50]} radius={12.5} />
-        <Circle fill={filled} position={[-50, 50]} radius={12.5} />
-      </>
-    )
-  }
 }
