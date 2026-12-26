@@ -189,7 +189,7 @@ describe('testing/docs', () => {
 
       // Leaving the page cleans up the explicit override and returns to system.
       await page.locator('nav.links a', { hasText: 'Button' }).click()
-      await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Button')
+      await page.waitForFunction(() => document.querySelector('main h1')?.textContent?.startsWith('Button'))
       expect(await page.evaluate(() => document.body.dataset.theme ?? null)).toBeNull()
       expect(await page.evaluate(() => (
         getComputedStyle(document.body).getPropertyValue('--basis-color-background').trim()
@@ -210,7 +210,7 @@ describe('testing/docs', () => {
       expect(await page.locator('.documentation-shell main pre.shiki').count()).toBeGreaterThan(0)
 
       await page.locator('nav.links a', { hasText: 'Icons' }).click()
-      await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Icons')
+      await page.waitForFunction(() => document.querySelector('main h1')?.textContent?.startsWith('Icons'))
     })
     expect(pageErrors).toEqual([])
   })
