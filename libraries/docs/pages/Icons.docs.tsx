@@ -322,6 +322,8 @@ export class IconsDocs extends DocumentationPage<State> {
           </div>
           <Search disabled={true} />
         `)}
+        <h2>Single-path icons</h2>
+        <p>Extend <code>IconBase.fromPath(path)</code> and declare a display name to create an icon with the usual fill, overlay and accessibility behavior. An optional second argument sets the stroke width when filled.</p>
         <h2>Group/Set Icons</h2>
         {this.renderSpecialIcons()}
         <p>Some icons are more than simple graphics - they're interactive components with their own props and behavior. The following components follow the same pattern of grouping icon variants into a single component:</p>
