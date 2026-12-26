@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { CutoverJournal, CutoverRecoveryService, ManagedContainerState } from './ManagedPostgresService'
-import { managedDatabaseIdentity, ManagedPostgresService, reconcileCutoverJournal } from './ManagedPostgresService'
+import { managedDatabaseIdentity, ManagedPostgresService, reconcileCutoverJournal, restoreRecoveryVolume } from './ManagedPostgresService'
 
 describe('managed database identity', () => {
   test('is stable for one installation and distinct for another', () => {
@@ -115,6 +115,22 @@ describe('interrupted cutover reconciliation', () => {
     const { calls, service } = cutoverService(false, false)
     await expect(reconcileCutoverJournal(journal('detached'), service))
       .rejects.toThrow('recovery volume "recovery" is missing')
+    expect(calls).toEqual([])
+  })
+
+  test('checks the copy and existing credentials before removing a stable source', async () => {
+    const { calls, service } = cutoverService(true, false)
+    await expect(restoreRecoveryVolume(service, 'missing', 'postgres:17-alpine'))
+      .rejects.toThrow('recovery volume "missing" is missing')
+    await expect(restoreRecoveryVolume(service, service.volumeName, 'postgres:17-alpine'))
+      .rejects.toThrow('Invalid PostgreSQL recovery source')
+    const withoutCredentials = {
+      ...service,
+      secret: async () => { throw new Error('missing credentials') },
+      volumeExists: async () => true,
+    }
+    await expect(restoreRecoveryVolume(withoutCredentials, 'recovery', 'postgres:17-alpine'))
+      .rejects.toThrow('missing credentials')
     expect(calls).toEqual([])
   })
 

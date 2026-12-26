@@ -111,8 +111,7 @@ export async function reconcileCutoverJournal(
     await service.clearCutover()
     return
   }
-  const hasSource = await service.volumeExists()
-  if (journal.phase === 'prepared' && hasSource) {
+  if (journal.phase === 'prepared' && await service.volumeExists()) {
     const state = await service.containerState()
     if (state === 'missing') {
       const secret = await service.secret(false)
@@ -127,25 +126,42 @@ export async function reconcileCutoverJournal(
     await service.clearCutover()
     return
   }
-  if (!await service.volumeExists(journal.recoveryVolume)) {
+  await restoreRecoveryVolume(service, journal.recoveryVolume, journal.sourceImage)
+  await service.clearCutover()
+}
+
+/**
+ * Rebuild the stable service from its preserved copy, leaving that copy in place.
+ * @param service - Managed installation that owns the stable resources.
+ * @param recoveryVolume - Preserved source copy.
+ * @param sourceImage - Previous PostgreSQL image.
+ */
+export async function restoreRecoveryVolume(
+  service: CutoverRecoveryService,
+  recoveryVolume: string,
+  sourceImage: string,
+): Promise<void> {
+  if (!recoveryVolume || recoveryVolume === service.volumeName || !sourceImage.trim()) {
+    throw new Error('Invalid PostgreSQL recovery source; refusing to replace the stable volume')
+  }
+  if (!await service.volumeExists(recoveryVolume)) {
     throw new Error(
-      `Interrupted database cutover recovery volume "${journal.recoveryVolume}" is missing; ` +
+      `Interrupted database cutover recovery volume "${recoveryVolume}" is missing; ` +
       'refusing to provision an empty replacement',
     )
   }
+  const secret = await service.secret(false)
   await service.removeContainer()
   await service.removeVolume()
   await service.createVolume()
-  await service.copyVolume(journal.recoveryVolume, service.volumeName, journal.sourceImage)
-  const secret = await service.secret(false)
+  await service.copyVolume(recoveryVolume, service.volumeName, sourceImage)
   await service.createContainer(
     service.containerName,
     service.volumeName,
-    journal.sourceImage,
+    sourceImage,
     secret.file,
   )
   await service.waitReady()
-  await service.clearCutover()
 }
 
 /**
@@ -451,7 +467,7 @@ export class ManagedPostgresService {
       const detail = result.stderr.trim() || `docker volume ls exited with ${result.exitCode}`
       throw new Error(`PostgreSQL volume discovery failed: ${detail}`)
     }
-    return result.lines.length > 0
+    return result.lines.includes(name)
   }
 
   /**

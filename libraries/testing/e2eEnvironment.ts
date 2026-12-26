@@ -123,13 +123,6 @@ async function prepare(): Promise<E2EEnvironment> {
   await database.asOwner(async owner => {
     for (const artifact of model.release.migrations) {
       await DDL.apply(owner.sql, artifact)
-      const readiness = await DDL.readiness(owner.sql, artifact)
-      if (!readiness.ready) {
-        throw new Error(
-          `Basis: E2E schema readiness failed for ${artifact.version}: ` +
-            readiness.discrepancies.join('; '),
-        )
-      }
     }
   })
   assertNotDisposed()

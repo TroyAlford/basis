@@ -5,7 +5,7 @@ import { chmod, readFile, rm } from 'node:fs/promises'
 import type { Directory } from '../../utilities'
 import { checksum, directories } from '../../utilities'
 import { canonicalDataDigest } from './CanonicalData'
-import { MANAGED_APP_ROLE, ManagedPostgresService } from './ManagedPostgresService'
+import { MANAGED_APP_ROLE, ManagedPostgresService, restoreRecoveryVolume } from './ManagedPostgresService'
 import type { MigrationArtifact } from './Schema'
 import { DDL } from './Schema'
 
@@ -506,38 +506,23 @@ export class ManagedPostgresOperations {
     } catch (error) {
       const branch = postgresCutoverBranch(sourceDetached, sourceCommitted)
       if (branch === 'committed') throw error
-      if (branch === 'before-detach') {
-        try {
-          await recoverBeforeCommit(
-            () => this.#recoverBeforeDetach(recoveryVolume, previousImage, recovery),
-            () => this.#service.clearCutover(),
-            () => this.#dispose(restore),
-            () => this.#service.removeVolume(recoveryVolume),
-          )
-        } catch (recoveryError) {
-          throw new Error(
-            'PostgreSQL cutover failed before detaching the source ' +
-            `(${error instanceof Error ? error.message : String(error)}) and recovery failed ` +
-            `(${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}); ` +
-            `recovery volume "${recoveryVolume}" and candidate volume "${restore.volume}" were preserved`,
-            { cause: recoveryError },
-          )
-        }
-        throw error
-      }
+      const beforeDetach = branch === 'before-detach'
       try {
         await recoverBeforeCommit(
-          () => this.#restoreRecovery(recoveryVolume, previousImage, recovery),
+          () => this.#recoverSource(sourceDetached, recoveryVolume, previousImage, recovery),
           () => this.#service.clearCutover(),
-          () => this.#service.removeVolume(restore.volume),
+          () => (beforeDetach ? this.#dispose(restore) : this.#service.removeVolume(restore.volume)),
           () => this.#service.removeVolume(recoveryVolume),
         )
-      } catch (rollbackError) {
+      } catch (recoveryError) {
+        const operation = beforeDetach
+          ? 'PostgreSQL cutover failed before detaching the source'
+          : 'PostgreSQL upgrade failed'
         throw new Error(
-          `PostgreSQL upgrade failed (${error instanceof Error ? error.message : String(error)}) ` +
-          `and recovery failed (${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}); ` +
+          `${operation} (${error instanceof Error ? error.message : String(error)}) ` +
+          `and recovery failed (${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}); ` +
           `recovery volume "${recoveryVolume}" and candidate volume "${restore.volume}" were preserved`,
-          { cause: rollbackError },
+          { cause: recoveryError },
         )
       }
       throw error
@@ -593,18 +578,19 @@ export class ManagedPostgresOperations {
   }
 
   /**
-   * Recover a source that was not yet detached, without discarding its volume.
+   * Restart an intact source or restore its copy, then verify the recovered service.
+   * @param detached - Whether the original source volume was removed.
    * @param recoveryVolume - Proven recovery copy.
    * @param previousImage - Previous source image.
    * @param manifest - Recovery point manifest.
    */
-  async #recoverBeforeDetach(
+  async #recoverSource(
+    detached: boolean,
     recoveryVolume: string,
     previousImage: string,
-    manifest: PostgresVerification,
+    manifest: PostgresVerification | null,
   ): Promise<void> {
-    const hasVolume = await this.#service.volumeExists()
-    if (hasVolume) {
+    if (!detached && await this.#service.volumeExists()) {
       const state = await this.#service.containerState()
       if (state === 'missing') {
         const secret = await this.#service.secret(false)
@@ -620,10 +606,10 @@ export class ManagedPostgresOperations {
       } else {
         await this.#service.waitReady()
       }
-      if (manifest !== null) await this.#verifyService(manifest)
     } else {
-      await this.#restoreRecovery(recoveryVolume, previousImage, manifest)
+      await restoreRecoveryVolume(this.#service, recoveryVolume, previousImage)
     }
+    if (manifest !== null) await this.#verifyService(manifest)
   }
 
   /**
@@ -637,32 +623,6 @@ export class ManagedPostgresOperations {
     if (await this.#service.volumeExists()) {
       throw new Error('PostgreSQL source volume is still present after removal')
     }
-  }
-
-  /**
-   * Restore the preserved source volume and recreate the previous service.
-   * @param recoveryVolume - Preserved source volume.
-   * @param previousImage - Previous source image.
-   * @param manifest - Recovery point manifest.
-   */
-  async #restoreRecovery(
-    recoveryVolume: string,
-    previousImage: string,
-    manifest: PostgresVerification | null,
-  ): Promise<void> {
-    await this.#service.removeContainer()
-    await this.#service.removeVolume()
-    await this.#service.createVolume()
-    await this.#service.copyVolume(recoveryVolume, this.#service.volumeName, previousImage)
-    const secret = await this.#service.secret(false)
-    await this.#service.createContainer(
-      this.#service.containerName,
-      this.#service.volumeName,
-      previousImage,
-      secret.file,
-    )
-    await this.#service.waitReady()
-    if (manifest !== null) await this.#verifyService(manifest)
   }
 
   /**

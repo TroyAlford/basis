@@ -1989,7 +1989,7 @@ export function verifyMigrationArtifact(artifact: MigrationArtifact): void {
 
 /** Options for applying one reviewed migration artifact. */
 export interface MigrationApplyOptions {
-  /** Verify the live source catalog against the artifact source hash; defaults to true. */
+  /** Verify the source hash by default. Nontransactional migrations always require verification. */
   readonly verifySource?: boolean,
 }
 
@@ -2052,6 +2052,14 @@ export async function installBasis(sql: BunSQL, appRole = 'basis_app'): Promise<
 }
 
 /**
+ * @param operation - Reviewed migration operation.
+ * @returns Whether the operation needs a session outside a transaction.
+ */
+function requiresSession(operation: SchemaOperation): boolean {
+  return /\bconcurrently\b/iu.test(operation.sql)
+}
+
+/**
  * Apply one reviewed migration artifact through the administrative connection.
  * @param sql - Trusted PostgreSQL capability with DDL privileges.
  * @param artifact - Reviewed immutable migration artifact.
@@ -2064,15 +2072,9 @@ export async function applyMigration(
   artifact: MigrationArtifact,
   options: MigrationApplyOptions = {},
 ): Promise<MigrationApplyResult> {
-  if (artifactChecksum(artifact) !== artifact.checksum) {
-    throw new MigrationError('MIGRATION_CHECKSUM', 'Migration artifact checksum does not match its contents')
-  }
-  if (artifact.operations.some(operation => /\bconcurrently\b/iu.test(operation.sql))) {
-    return applyNontransactional(sql, artifact)
-  }
+  verifyMigrationArtifact(artifact)
+  const nontransactional = artifact.operations.some(requiresSession)
   const execute = async (tx: BunSQL): Promise<MigrationApplyResult> => {
-    if (artifact.schema) await tx.unsafe(`SET LOCAL search_path TO ${quote(artifact.schema)}`).simple()
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended('basis.schema_migration', 0))`
     await tx`CREATE SCHEMA IF NOT EXISTS basis`
     await tx`
       CREATE TABLE IF NOT EXISTS basis.schema_migration (
@@ -2094,7 +2096,8 @@ export async function applyMigration(
     if (duplicate[0]) {
       throw new MigrationError('MIGRATION_DUPLICATE', `Migration ${artifact.version} was already applied`)
     }
-    if (options.verifySource !== false) {
+    // A session-scoped migration cannot roll back a partial application.
+    if (nontransactional || options.verifySource !== false) {
       const source = await introspect(tx)
       if (physicalHash(source, true) !== artifact.sourceHash) {
         throw new MigrationError(
@@ -2105,7 +2108,7 @@ export async function applyMigration(
     }
     if (artifact.appRole) await installBasis(tx, artifact.appRole)
     for (const operation of artifact.operations) {
-      if (/\bconcurrently\b/iu.test(operation.sql)) {
+      if (!nontransactional && requiresSession(operation)) {
         throw new MigrationError(
           'MIGRATION_NONTRANSACTIONAL',
           `Nontransactional migration operation is not supported: ${operation.id}`,
@@ -2113,37 +2116,14 @@ export async function applyMigration(
       }
       await tx.unsafe(operation.sql).simple()
     }
-    const actual = withoutSubstrateFunctions(stripMigrationLedger(await introspect(tx)))
-    const expected = withoutSubstrateFunctions(artifact.expected)
-    const verification = plan({
-      actual,
-      appRole: artifact.appRole,
-      desired: { physicalSchema: () => expected },
-      previousPhysical: expected,
-      superuser: artifact.superuser,
-    })
-    if (verification.drift.length > 0 || verification.operations.length > 0) {
+    const verification = await catalogReadiness(tx, artifact)
+    if (!verification.ready) {
       throw new MigrationError(
         'MIGRATION_VERIFICATION',
-        `Migration verification failed: ${[
-          ...verification.drift,
-          ...verification.operations.map(operation => operation.id),
-        ].join('; ')}`,
+        `Migration verification failed: ${verification.discrepancies.join('; ')}`,
       )
     }
-    await tx`
-      INSERT INTO basis.schema_migration
-        (id, version, checksum, source_hash, target_hash, artifact, status)
-      VALUES (
-        ${artifact.checksum},
-        ${artifact.version},
-        ${artifact.checksum},
-        ${artifact.sourceHash},
-        ${artifact.targetHash},
-        ${JSON.stringify(artifact)}::jsonb,
-        'applied'
-      )
-    `
+    await recordMigration(tx, artifact, 'applied')
     return {
       applied: true,
       checksum: artifact.checksum,
@@ -2152,23 +2132,90 @@ export async function applyMigration(
       version: artifact.version,
     }
   }
-  return withMigrationContext(sql, execute)
+  if (!nontransactional) {
+    return withMigrationContext(sql, artifact.schema, async tx => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended('basis.schema_migration', 0))`
+      return execute(tx)
+    })
+  }
+
+  const reserved = await sql.reserve()
+  try {
+    const db = reserved as unknown as BunSQL
+    const [previous] = await db<{ path: string }[]>`SELECT current_setting('search_path') AS path`
+    if (artifact.schema) await db`SELECT set_config('search_path', ${quote(artifact.schema)}, FALSE)`
+    try {
+      await db`SELECT pg_advisory_lock(hashtextextended('basis.schema_migration', 0))`
+      try {
+        return await execute(db)
+      } catch (error) {
+        // The ledger may be unavailable or already contain this migration.
+        await recordMigration(db, artifact, 'failed').catch(() => undefined)
+        throw error
+      } finally {
+        await db`SELECT pg_advisory_unlock(hashtextextended('basis.schema_migration', 0))`
+      }
+    } finally {
+      if (previous?.path !== undefined) await db`SELECT set_config('search_path', ${previous.path}, FALSE)`
+    }
+  } finally {
+    reserved.release()
+  }
+}
+
+/**
+ * Record the outcome in the same scope as the migration.
+ * @param sql - Transaction or reserved session.
+ * @param artifact - Reviewed migration.
+ * @param status - Verified success or a failure that could not be rolled back.
+ */
+async function recordMigration(
+  sql: BunSQL,
+  artifact: MigrationArtifact,
+  status: 'applied' | 'failed',
+): Promise<void> {
+  await sql`
+    INSERT INTO basis.schema_migration (
+      id,
+      version,
+      checksum,
+      source_hash,
+      target_hash,
+      artifact,
+      status
+    )
+    VALUES (
+      ${artifact.checksum},
+      ${artifact.version},
+      ${artifact.checksum},
+      ${artifact.sourceHash},
+      ${artifact.targetHash},
+      ${JSON.stringify(artifact)}::JSONB,
+      ${status}
+    )
+  `
 }
 
 /**
  * Run migration work in the caller transaction when one exists, otherwise start one.
  * @param sql - Administrative SQL capability.
+ * @param schema - Optional application search path.
  * @param work - Transaction-scoped migration work.
  * @returns The work result.
  */
 async function withMigrationContext<T>(
   sql: BunSQL,
+  schema: string | undefined,
   work: (tx: BunSQL) => Promise<T>,
 ): Promise<T> {
+  const execute = async (tx: BunSQL): Promise<T> => {
+    if (schema) await tx.unsafe(`SET LOCAL search_path TO ${quote(schema)}`).simple()
+    return work(tx)
+  }
   const savepoint = (sql as Partial<TransactionSQL>).savepoint
   return typeof savepoint === 'function'
-    ? await savepoint.call(sql, work) as T
-    : sql.begin(work)
+    ? await savepoint.call(sql, execute) as T
+    : sql.begin(execute)
 }
 
 /**
@@ -2191,115 +2238,6 @@ export function artifactChecksum(artifact: MigrationArtifact): string {
 }
 
 /**
- * Apply an artifact containing PostgreSQL operations that cannot run in a transaction.
- * @param sql - Administrative PostgreSQL capability.
- * @param artifact - Reviewed immutable migration artifact.
- * @returns The apply result.
- */
-async function applyNontransactional(
-  sql: BunSQL,
-  artifact: MigrationArtifact,
-): Promise<MigrationApplyResult> {
-  const reserved = await sql.reserve()
-  try {
-    const db = reserved as unknown as BunSQL
-    const [previous] = await db<{ path: string }[]>`
-      SELECT current_setting('search_path') AS path
-    `
-    if (artifact.schema) await db`SELECT set_config('search_path', ${artifact.schema}, FALSE)`
-    await db`SELECT pg_advisory_lock(hashtextextended('basis.schema_migration', 0))`
-    try {
-      await db`CREATE SCHEMA IF NOT EXISTS basis`
-      await db`
-        CREATE TABLE IF NOT EXISTS basis.schema_migration (
-          id text PRIMARY KEY,
-          version text NOT NULL,
-          checksum text NOT NULL UNIQUE,
-          source_hash text NOT NULL,
-          target_hash text NOT NULL,
-          artifact jsonb NOT NULL,
-          status text NOT NULL,
-          applied_at timestamptz NOT NULL DEFAULT now()
-        )
-      `
-      const duplicate = await db<{ id: string }[]>`
-        SELECT id FROM basis.schema_migration
-      WHERE checksum = ${artifact.checksum} OR version = ${artifact.version}
-      LIMIT 1
-      `
-      if (duplicate[0]) {
-        throw new MigrationError('MIGRATION_DUPLICATE', `Migration ${artifact.version} was already applied`)
-      }
-      const source = await introspect(db)
-      if (physicalHash(source, true) !== artifact.sourceHash) {
-        throw new MigrationError(
-          'MIGRATION_SOURCE_DRIFT',
-          'Migration source catalog has drifted from the reviewed plan',
-        )
-      }
-      if (artifact.appRole) await installBasis(db, artifact.appRole)
-      for (const operation of artifact.operations) await db.unsafe(operation.sql).simple()
-      const actual = withoutSubstrateFunctions(stripMigrationLedger(await introspect(db)))
-      const expected = withoutSubstrateFunctions(artifact.expected)
-      const verification = plan({
-        actual,
-        appRole: artifact.appRole,
-        desired: { physicalSchema: () => expected },
-        previousPhysical: expected,
-        superuser: artifact.superuser,
-      })
-      if (verification.drift.length > 0 || verification.operations.length > 0) {
-        throw new MigrationError(
-          'MIGRATION_VERIFICATION',
-          `Migration verification failed: ${[
-            ...verification.drift,
-            ...verification.operations.map(operation => operation.id),
-          ].join('; ')}`,
-        )
-      }
-      await db`
-        INSERT INTO basis.schema_migration
-          (id, version, checksum, source_hash, target_hash, artifact, status)
-        VALUES (
-          ${artifact.checksum}, ${artifact.version}, ${artifact.checksum},
-          ${artifact.sourceHash}, ${artifact.targetHash}, ${JSON.stringify(artifact)}::jsonb,
-          'applied'
-        )
-      `
-      return {
-        applied: true,
-        checksum: artifact.checksum,
-        operationCount: artifact.operations.length,
-        targetHash: artifact.targetHash,
-        version: artifact.version,
-      }
-    } catch (error) {
-      try {
-        await db`
-          INSERT INTO basis.schema_migration
-            (id, version, checksum, source_hash, target_hash, artifact, status)
-          VALUES (
-            ${artifact.checksum}, ${artifact.version}, ${artifact.checksum},
-            ${artifact.sourceHash}, ${artifact.targetHash}, ${JSON.stringify(artifact)}::jsonb,
-            'failed'
-          )
-        `
-      } catch {
-        // Preserve the original failure; the ledger may not exist yet.
-      }
-      throw error
-    } finally {
-      await db`SELECT pg_advisory_unlock(hashtextextended('basis.schema_migration', 0))`
-      if (previous?.path !== undefined) {
-        await db`SELECT set_config('search_path', ${previous.path}, FALSE)`
-      }
-    }
-  } finally {
-    reserved.release()
-  }
-}
-
-/**
  * Check whether the live catalog matches an approved migration expectation.
  * @param sql - Connected PostgreSQL capability.
  * @param artifact - Approved immutable migration artifact.
@@ -2309,31 +2247,46 @@ export async function readiness(
   sql: BunSQL,
   artifact: MigrationArtifact,
 ): Promise<MigrationReadiness> {
-  if (artifactChecksum(artifact) !== artifact.checksum) {
-    throw new MigrationError('MIGRATION_CHECKSUM', 'Migration artifact checksum does not match its contents')
+  verifyMigrationArtifact(artifact)
+  return withMigrationContext(sql, artifact.schema, tx => catalogReadiness(tx, artifact))
+}
+
+/**
+ * Compare the catalog within the caller's active transaction or reserved session.
+ * @param sql - Connection with the artifact search path already selected.
+ * @param artifact - Checksum-validated migration.
+ * @returns Readiness status and concrete discrepancies.
+ */
+async function catalogReadiness(sql: BunSQL, artifact: MigrationArtifact): Promise<MigrationReadiness> {
+  const catalog = await introspect(sql)
+  const actual = withoutSubstrateFunctions(catalog)
+  const expected = withoutSubstrateFunctions(artifact.expected)
+  const verification = plan({
+    actual,
+    appRole: artifact.appRole,
+    desired: { physicalSchema: () => expected },
+    previousPhysical: expected,
+    superuser: artifact.superuser,
+  })
+  const discrepancies = [
+    ...verification.drift,
+    ...verification.operations.map(operation => operation.id),
+  ]
+  // A concurrent operation can leave the expected catalog behind before a later statement fails.
+  if (discrepancies.length === 0 && catalog.tables.some(table => table.name === 'basis.schema_migration')
+    && artifact.operations.some(requiresSession)) {
+    const [failed] = await sql<{ id: string }[]>`
+      SELECT id
+      FROM basis.schema_migration
+      WHERE checksum = ${artifact.checksum} AND status = 'failed'
+    `
+    if (failed) discrepancies.push(`failed migration: ${artifact.version}`)
   }
-  const execute = async (tx: BunSQL): Promise<MigrationReadiness> => {
-    if (artifact.schema) await tx.unsafe(`SET LOCAL search_path TO ${quote(artifact.schema)}`).simple()
-    const actual = withoutSubstrateFunctions(stripMigrationLedger(await introspect(tx)))
-    const expected = withoutSubstrateFunctions(artifact.expected)
-    const verification = plan({
-      actual,
-      appRole: artifact.appRole,
-      desired: { physicalSchema: () => expected },
-      previousPhysical: expected,
-      superuser: artifact.superuser,
-    })
-    const discrepancies = [
-      ...verification.drift,
-      ...verification.operations.map(operation => operation.id),
-    ]
-    return {
-      discrepancies,
-      ready: discrepancies.length === 0,
-      targetHash: artifact.targetHash,
-    }
+  return {
+    discrepancies,
+    ready: discrepancies.length === 0,
+    targetHash: artifact.targetHash,
   }
-  return withMigrationContext(sql, execute)
 }
 
 /**

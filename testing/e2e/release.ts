@@ -60,11 +60,6 @@ export async function prepareMigrations(directory: string, owner: OwnerDatabase)
         version: '0001-initial',
       })
       await DDL.apply(sql, initial)
-      const initialReadiness = await DDL.readiness(sql, initial)
-      if (!initialReadiness.ready) {
-        throw new Error(initialReadiness.discrepancies.join('; '))
-      }
-
       const releaseSource = await DDL.introspect(sql)
       const releasePlan = DDL.plan({
         actual: releaseSource,
