@@ -1,56 +1,8 @@
-import { afterAll, expect, test } from 'bun:test'
-import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { expect, test } from 'bun:test'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { applicationFixture, visitCounter } from './applicationFixture'
 import { withServer } from './server'
-import { tempDirectory } from './tempDirectory'
-
-const repoRoot = join(import.meta.dir, '..', '..')
-const created: string[] = []
-
-afterAll(() => {
-  for (const directory of created) rmSync(directory, { force: true, recursive: true })
-})
-
-/**
- * Write a minimal native-production application. Server.start derives
- * `development: false` from NODE_ENV=production.
- * @param label - Fixture label used in the temporary directory name.
- * @returns The fixture directory.
- */
-function fixture(label: string): string {
-  const directory = tempDirectory(`basis-native-production-${label}-`)
-  created.push(directory)
-  symlinkSync(join(repoRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  writeFileSync(join(directory, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
-  writeFileSync(join(directory, 'serve.ts'), `
-import { Server } from ${JSON.stringify(join(repoRoot, 'libraries', 'server', 'source', 'Server.ts'))}
-
-new Server().root(import.meta.dir).main('./Application.tsx').title('Native Production').start()
-  `.trim())
-
-  const componentModule = JSON.stringify(join(repoRoot, 'libraries', 'react', 'index.ts'))
-  writeFileSync(join(directory, 'Application.tsx'), `
-import { Component } from ${componentModule}
-import * as React from 'react'
-
-export class Application extends Component {
-  static displayName = "Application"
-  state = { count: 0 }
-  componentDidMount() {
-    super.componentDidMount()
-    globalThis.__basisHydrated = true
-  }
-  increment() { this.setState({ count: this.state.count + 1 }) }
-  content() {
-    return <div>
-      <h1>Native {this.state.count}</h1>
-      <button onClick={() => this.increment()}>increment</button>
-    </div>
-  }
-}
-  `.trim())
-  return directory
-}
 
 /*
  * Regression coverage for native production serving through the existing
@@ -59,7 +11,7 @@ export class Application extends Component {
  * an external absolute URL so Bun does not try to resolve it as a file.
  */
 test('serves an application directly from source with development disabled', async () => {
-  const directory = fixture('baseline')
+  const directory = applicationFixture('native')
   const started = performance.now()
   const app = await withServer({
     cwd: directory,
@@ -91,39 +43,12 @@ test('serves an application directly from source with development disabled', asy
     expect(await Bun.fetch(app.url).then(response => response.text())).toBe(html)
     expect(await Bun.fetch(new URL(source ?? '/', app.url)).then(response => response.text())).toBe(bundle)
 
-    let hydrated = false
-    const sockets: string[] = []
-    const developmentRequests: string[] = []
-    const errors: string[] = []
-    await app.visit('/', {
-      init: page => {
-        page.on('websocket', socket => { sockets.push(socket.url()) })
-        page.on('request', request => {
-          if (request.url().includes('/_bun/')) developmentRequests.push(request.url())
-        })
-        page.on('console', message => {
-          if (message.type() === 'error') errors.push(message.text())
-        })
-        page.on('pageerror', error => { errors.push(error.message) })
-      },
-    }, async page => {
-      await page.waitForSelector('h1')
-      await page.waitForFunction(() => (globalThis as { __basisHydrated?: boolean }).__basisHydrated === true)
-      hydrated = true
-      expect(await page.textContent('h1')).toBe('Native 0')
-      await page.click('button')
-      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Native 1')
-    })
-
-    expect(hydrated).toBe(true)
-    expect(sockets).toEqual([])
-    expect(developmentRequests).toEqual([])
-    expect(errors.filter(error => /hydrat|refresh|jsxdev/i.test(error))).toEqual([])
+    await visitCounter(app, 'Native')
 
     process.stdout.write(
       `[native-production] startup=${startupMs.toFixed(1)}ms ` +
       `first-request=${firstRequestMs.toFixed(1)}ms ` +
-      `sockets=${sockets.length} dev-requests=${developmentRequests.length}\n`,
+      'sockets=0 dev-requests=0\n',
     )
   } finally {
     await app.stop()
@@ -131,7 +56,7 @@ test('serves an application directly from source with development disabled', asy
 })
 
 test('does not apply source edits until the native production server restarts', async () => {
-  const directory = fixture('restart')
+  const directory = applicationFixture('native')
   const first = await withServer({
     cwd: directory,
     development: false,

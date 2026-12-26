@@ -151,9 +151,14 @@ export abstract class Component<
 
   /**
    * Getter for the initial state of the component.
-   * @returns The initial state of the component.
+   * @returns The initial state of the component, including mixin defaults.
    */
-  get defaultState(): State { return {} as State }
+  get defaultState(): State {
+    return this.mixins.reduce((state, mixin) => ({
+      ...state,
+      ...(mixin.defaultState ?? {}),
+    }), {}) as State
+  }
   readonly state = this.defaultState
 
   #hmrGeneration = hmrGeneration()

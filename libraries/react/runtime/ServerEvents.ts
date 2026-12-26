@@ -1,5 +1,4 @@
-import type { ServerEvent, ServerEventsStatus } from './ServerEvent'
-import { parseServerEvent } from './ServerEvent'
+import { ServerEventSubscription } from './ServerEventSubscription'
 
 /**
  * A reusable Server-Sent Events subscription to one endpoint.
@@ -9,82 +8,37 @@ import { parseServerEvent } from './ServerEvent'
  * constructs an `EventSource`. The connection opens on first `subscribe` and
  * closes with {@link ServerEvents.close}.
  */
-export class ServerEvents {
-  #handlers = new Set<(event: ServerEvent) => void>()
+export class ServerEvents extends ServerEventSubscription {
   #source: EventSource | null = null
-  #status: ServerEventsStatus = 'closed'
-
-  constructor(private readonly url: string) {}
-
-  /**
-   * Connection status.
-   * @returns The current status.
-   */
-  get status(): ServerEventsStatus {
-    return this.#status
-  }
-
-  /**
-   * The subscribed endpoint.
-   * @returns The endpoint URL.
-   */
-  get endpoint(): string {
-    return this.url
-  }
-
-  /**
-   * Register an event handler, opening the connection on first use.
-   * @param handler - Called for each server-published event.
-   * @returns A disposer that removes the handler.
-   */
-  subscribe(handler: (event: ServerEvent) => void): () => void {
-    this.#handlers.add(handler)
-    if (this.#source === null) this.#connect()
-    return () => {
-      this.#handlers.delete(handler)
-    }
-  }
 
   /** Close the connection and release the handlers. */
-  close(): void {
+  override close(): void {
     this.#source?.close()
     this.#source = null
-    this.#handlers.clear()
-    this.#status = 'closed'
-  }
-
-  /**
-   * Publish one frame to the handlers.
-   * @param raw - Raw frame text.
-   */
-  #dispatch(raw: string): void {
-    const event = parseServerEvent(raw)
-    if (event === null) return
-    for (const handler of Array.from(this.#handlers)) {
-      try {
-        handler(event)
-      } catch {
-        // A failing subscriber must not tear down the transport.
-      }
-    }
+    super.close()
   }
 
   /** Open the underlying `EventSource`. */
-  #connect(): void {
+  protected connect(): void {
+    if (this.#source !== null) return
     if (typeof EventSource === 'undefined') {
-      this.#status = 'closed'
+      this.connectionStatus = 'closed'
       return
     }
-    const source = new EventSource(this.url)
+    const source = new EventSource(this.endpoint)
     this.#source = source
-    this.#status = 'connecting'
+    this.connectionStatus = 'connecting'
     source.onopen = () => {
-      this.#status = 'open'
+      if (this.#source !== source) return
+      this.connectionStatus = 'open'
     }
     source.onerror = () => {
+      if (this.#source !== source) return
       // `EventSource` reconnects on its own; reflect the transient state.
-      this.#status = 'connecting'
+      this.connectionStatus = 'connecting'
     }
-    source.onmessage = event => this.#dispatch(String(event.data))
+    source.onmessage = event => {
+      if (this.#source === source) this.dispatch(String(event.data))
+    }
   }
 }
