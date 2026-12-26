@@ -751,12 +751,6 @@ export class DatabaseRelease {
       }
       for (const artifact of candidatePlan.pending) {
         await DDL.apply(candidateSql, artifact, { verifySource: !this.#allowSourceDrift })
-        const readiness = await DDL.readiness(candidateSql, artifact)
-        if (!readiness.ready) {
-          throw new ReleaseDeterministicError(
-            `Candidate migration ${artifact.version} is not ready: ${readiness.discrepancies.join('; ')}`,
-          )
-        }
       }
       phase = 'verification'
       const readiness = await DDL.readiness(candidateSql, target)

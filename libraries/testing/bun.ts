@@ -62,6 +62,7 @@ const preparation = (async () => {
   if (lane === 'e2e') {
     await import('../react/testing/bun/register')
     await prepareE2E()
+    await prepareBrowser()
     return
   }
   await import('./happydom')

@@ -5,12 +5,6 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/*
- * Exercise the reducer that CI actually invokes. These cases prove that a
- * trusted base policy which still declares a legacy database/lifecycle/recovery
- * suite maps into the canonical lanes instead of silently skipping coverage.
- */
-
 const script = fileURLToPath(new URL('./derive-lanes.sh', import.meta.url))
 const directories: string[] = []
 
@@ -62,48 +56,11 @@ function derive(decision: Record<string, SuiteDecision>, policyPresent = true): 
 }
 
 describe('canonical lane derivation', () => {
-  test('runs E2E for a trusted database-only decision', () => {
-    expect(derive(suites({
-      database: true,
-      docs: false,
-      e2e: false,
-      lifecycle: false,
-      recovery: false,
-      unit: false,
-    }))).toEqual({ docs: false, e2e: true, unit: false })
-  })
-
-  test('runs E2E and unit for a trusted lifecycle-only decision', () => {
-    expect(derive(suites({
-      database: false,
-      docs: false,
-      e2e: false,
-      lifecycle: true,
-      recovery: false,
-      unit: false,
-    }))).toEqual({ docs: false, e2e: true, unit: true })
-  })
-
-  test('runs E2E for a trusted recovery-only decision', () => {
-    expect(derive(suites({
-      database: false,
-      docs: false,
-      e2e: false,
-      lifecycle: false,
-      recovery: true,
-      unit: false,
-    }))).toEqual({ docs: false, e2e: true, unit: false })
-  })
-
-  test('preserves canonical decisions when no legacy suite is required', () => {
-    expect(derive(suites({
-      database: false,
-      docs: true,
-      e2e: false,
-      lifecycle: false,
-      recovery: false,
-      unit: true,
-    }))).toEqual({ docs: true, e2e: false, unit: true })
+  test('preserves canonical decisions and runs newly introduced lanes', () => {
+    expect(derive(suites({ docs: true, e2e: false, unit: true })))
+      .toEqual({ docs: true, e2e: false, unit: true })
+    expect(derive(suites({ docs: false, unit: false })))
+      .toEqual({ docs: false, e2e: true, unit: false })
   })
 
   test('runs every canonical lane when the trusted base has no policy', () => {

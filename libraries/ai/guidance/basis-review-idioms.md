@@ -16,14 +16,14 @@ Inspect `Schema.test.ts` for complete plan operations and drift assertions; `Ser
 
 ## Authorization and identity
 
-Inspect `libraries/server/source/Authorization.e2e.ts`, `CreateAuthorization.e2e.ts`, `MutationAuthorization.e2e.ts`, and `RelationshipAuthorization.e2e.ts`.
+Inspect `libraries/server/source/Authorization.e2e.ts`, `MutationSet.e2e.ts`, and `Collection.e2e.ts`.
 
 ## Transaction mutation
 
-`Mutation.e2e.ts:563-588` shows an already mutation-aware transaction using `sql.create`, `sql.edit`, `sql.delete`, and `sql.upsert`. The raw-client setup at lines 510-560 is not a pattern for wrapping a managed transaction again. `CollectionMutation.e2e.ts` shows relationship and collection mutations through the bound client.
+`Mutation.e2e.ts:563-588` shows an already mutation-aware transaction using `sql.create`, `sql.edit`, `sql.delete`, and `sql.upsert`. The raw-client setup at lines 510-560 is not a pattern for wrapping a managed transaction again. `Collection.e2e.ts` shows relationship and collection mutations through the bound client.
 
 ## Complete generated output
 
-Use the exact existing matchers: `toMatchSQL` for complete SQL plus ordered bindings (`SQL.test.ts:970-998`), `toMatchIndented` for the checked-in `FlatCollection.expected.sql` fixture (`CollectionPlanning.test.ts:280-287`) and `FlatFilteredCollection.expected.sql` fixture (`CollectionFilterContract.e2e.ts:158`), and complete ordered statement lists for mutation writes (`Mutation.test.ts:136-148`).
+Use the exact existing matchers: `toMatchSQL` for complete SQL plus ordered bindings (`SQL.test.ts:970-998`), `toMatchIndented` for the checked-in `FlatCollection.expected.sql` fixture (`CollectionPlanning.test.ts:280-287`) and `FlatFilteredCollection.expected.sql` fixture (`CollectionPlanning.test.ts`), and complete ordered statement lists for mutation writes (`Mutation.test.ts:136-148`).
 
 Fragment assertions are appropriate only when the test intentionally verifies one independent fragment, not the complete deterministic artifact. Keep independent assertions for independent invariants.

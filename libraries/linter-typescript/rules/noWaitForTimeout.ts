@@ -8,23 +8,17 @@
  */
 
 import type { Rule } from 'eslint'
-import type * as ESTree from 'estree'
-import { testTimeouts } from './testTimeouts'
+import { timeoutVisitor } from './testTimeouts'
 
 export const noWaitForTimeout: Rule.RuleModule = {
   create(context: Rule.RuleContext): Rule.RuleListener {
-    return {
-      CallExpression(node: ESTree.CallExpression) {
-        for (const timeout of testTimeouts(context, node)) {
-          if (timeout.api !== 'waitFor') continue
-          context.report({
-            data: { value: timeout.value === null ? 'a dynamic value' : `${timeout.value}ms` },
-            messageId: 'waitForTimeout',
-            node: timeout.node,
-          })
-        }
-      },
-    }
+    return timeoutVisitor(context, 'waitFor', timeout => {
+      context.report({
+        data: { value: timeout.value === null ? 'a dynamic value' : `${timeout.value}ms` },
+        messageId: 'waitForTimeout',
+        node: timeout.node,
+      })
+    })
   },
   meta: {
     docs: {

@@ -372,9 +372,9 @@ async function startRuntime(): Promise<SnapshotRuntime> {
 }
 
 /**
- * Resolve the already-prepared runtime without starting anything.
+ * Resolve the runtime prepared by the testing preload.
  * @returns The shared runtime.
- * @throws {Error} When the preload did not prepare the browser lane.
+ * @throws {Error} When browser access is unavailable or the run has stopped.
  */
 function readyRuntime(): Promise<SnapshotRuntime> {
   const scope = registry()
@@ -392,7 +392,7 @@ function readyRuntime(): Promise<SnapshotRuntime> {
 /**
  * Start the shared browser runtime and await readiness.
  *
- * This is the only path that starts the runtime; every accessor is ready-only.
+ * The screenshot and E2E preloads prepare the browser before tests run.
  */
 export async function prepareBrowser(): Promise<void> {
   const scope = registry()
@@ -410,7 +410,7 @@ export async function prepareBrowser(): Promise<void> {
 /**
  * The one browser every capture in the run shares.
  * @returns The connected browser.
- * @throws {Error} When the preload did not prepare the browser lane.
+ * @throws {Error} When browser access is unavailable or the run has stopped.
  */
 export async function withBrowser(): Promise<Browser> {
   return (await readyRuntime()).browser

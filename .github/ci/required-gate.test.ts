@@ -182,31 +182,13 @@ describe('required gate result reduction', () => {
     expect(result.stdout).toContain('All required jobs passed')
   })
 
-  test('fails a failing dependency', async () => {
-    const result = await runGate({
-      needs: { quality: { result: 'failure' }, test: { result: 'success' } },
+  for (const result of ['failure', 'cancelled', 'timed_out', undefined]) {
+    test(`rejects dependency result ${result}`, async () => {
+      const gate = await runGate({ needs: { quality: { result }, test: { result: 'success' } } })
+      expect(gate.exitCode).toBe(1)
+      expect(gate.stdout).toContain('required jobs did not pass: quality')
     })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('required jobs did not pass: quality')
-  })
-
-  test('fails a cancelled dependency', async () => {
-    const result = await runGate({ needs: { test: { result: 'cancelled' } } })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('required jobs did not pass: test')
-  })
-
-  test('fails a timed-out dependency', async () => {
-    const result = await runGate({ needs: { test: { result: 'timed_out' } } })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('required jobs did not pass: test')
-  })
-
-  test('fails a dependency with no result at all', async () => {
-    const result = await runGate({ needs: { test: {} } })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('required jobs did not pass: test')
-  })
+  }
 
   test('rejects an empty dependency set', async () => {
     const result = await runGate({ needs: {} })
@@ -236,35 +218,17 @@ describe('required gate skip reuse', () => {
     expect(result.stdout).toContain('missing')
   })
 
-  test('fails when the prior result was neutral', async () => {
-    const result = await runGate({
-      eventAction: 'edited',
-      needs: { test: { result: 'skipped' } },
-      pages: [{ check_runs: [check('test', 'neutral')] }],
+  for (const conclusion of ['neutral', 'skipped', 'failure']) {
+    test(`rejects a prior ${conclusion} result`, async () => {
+      const result = await runGate({
+        eventAction: 'edited',
+        needs: { test: { result: 'skipped' } },
+        pages: [{ check_runs: [check('test', conclusion)] }],
+      })
+      expect(result.exitCode).toBe(1)
+      expect(result.stdout).toContain(conclusion === 'skipped' ? 'missing' : conclusion)
     })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('neutral')
-  })
-
-  test('fails when the prior result was skipped', async () => {
-    const result = await runGate({
-      eventAction: 'edited',
-      needs: { test: { result: 'skipped' } },
-      pages: [{ check_runs: [check('test', 'skipped')] }],
-    })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('missing')
-  })
-
-  test('fails when the prior result was a failure', async () => {
-    const result = await runGate({
-      eventAction: 'edited',
-      needs: { test: { result: 'skipped' } },
-      pages: [{ check_runs: [check('test', 'failure')] }],
-    })
-    expect(result.exitCode).toBe(1)
-    expect(result.stdout).toContain('failure')
-  })
+  }
 
   test("does not reuse this run's own completed result", async () => {
     const result = await runGate({

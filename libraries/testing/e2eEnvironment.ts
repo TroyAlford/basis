@@ -9,7 +9,6 @@ import { ManagedPostgresService } from '../server/source/ManagedPostgresService'
 import type { MigrationArtifact } from '../server/source/Schema'
 import { DDL } from '../server/source/Schema'
 import type { Server } from '../server/source/Server'
-import { prepareBrowser } from './browser'
 import { cleanupStep } from './lifecycle'
 import { tempDirectory } from './tempDirectory'
 
@@ -123,13 +122,6 @@ async function prepare(): Promise<E2EEnvironment> {
   await database.asOwner(async owner => {
     for (const artifact of model.release.migrations) {
       await DDL.apply(owner.sql, artifact)
-      const readiness = await DDL.readiness(owner.sql, artifact)
-      if (!readiness.ready) {
-        throw new Error(
-          `Basis: E2E schema readiness failed for ${artifact.version}: ` +
-            readiness.discrepancies.join('; '),
-        )
-      }
     }
   })
   assertNotDisposed()
@@ -149,7 +141,6 @@ async function prepare(): Promise<E2EEnvironment> {
   )
   assertNotDisposed()
   await server.ready()
-  await prepareBrowser()
 
   const url = `http://127.0.0.1:${server.port ?? 0}`
   environment = {

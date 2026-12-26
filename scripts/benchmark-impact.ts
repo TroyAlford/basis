@@ -3,17 +3,9 @@
 import { run } from 'basis/utilities'
 import { join } from 'node:path'
 
-/*
- * Measure the change-impact preflight on the current branch.
- *
- * This is a local diagnostic, not the production policy path: it reads the
- * example policy from the working tree because Basis does not yet commit a
- * `.github/ci-impact.json`. The GitHub Action always reads the policy from the
- * exact merge base.
- */
-
+// Measure the proposed policy locally. CI reads the trusted merge-base version.
 const root = join(import.meta.dir, '..')
-const baseRef = process.argv[2] ?? 'upstream/main'
+const baseRef = process.argv[2] ?? 'origin/main'
 const start = performance.now()
 const result = run(process.execPath, [
   join(root, '.github/actions/change-impact/main.ts'),
@@ -24,7 +16,7 @@ const result = run(process.execPath, [
   '--head-sha',
   'HEAD',
   '--config-path',
-  'docs/examples/ci-impact.json',
+  '.github/ci-impact.json',
   '--config-source',
   'head',
 ], { cwd: root })
@@ -54,6 +46,3 @@ for (const [key, suite] of Object.entries(decision.suites)) {
   console.log(`| ${key} | ${suite.needed} | ${suite.reason} | ${suite.selectedTests.length} |`)
 }
 console.log('')
-console.log('The hosted preflight also pays checkout, base fetch and Bun setup, so it bills as one minute.')
-console.log('A visual job is reported at 62–81 s plus a 36–55 s pinned-image pull;')
-console.log('skipping it is the saving that pays for the preflight.')
