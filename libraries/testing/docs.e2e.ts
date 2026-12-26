@@ -67,6 +67,36 @@ describe('testing/docs', () => {
     })
   })
 
+  test('focuses the PopupMenu example, navigates it with arrows, and closes on Escape', async () => {
+    await app.visit('/components/menu', { ...NETWORK }, async page => {
+      const demo = page.locator('[data-popup-menu-demo]')
+      const trigger = demo.locator('[data-popup-trigger]')
+      await trigger.waitFor()
+      await trigger.click()
+
+      const menu = demo.locator('.popup-menu.component')
+      const items = menu.locator('[role="menuitem"]')
+      await items.first().waitFor()
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('View Profile')
+      expect(await items.first().evaluate(element => {
+        const style = getComputedStyle(element)
+        return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth }
+      })).toEqual({ outlineStyle: 'solid', outlineWidth: '1px' })
+
+      await page.keyboard.press('ArrowDown')
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Settings')
+      await page.keyboard.press('ArrowUp')
+      await page.keyboard.press('ArrowUp')
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Logout')
+
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'detached' })
+      expect(await page.evaluate(() => (
+        document.activeElement?.hasAttribute('data-popup-trigger')
+      ))).toBe(true)
+    })
+  })
+
   test('follows the system color scheme and toggles the theme page presets', async () => {
     await app.visit('/components/theme', {
       ...NETWORK,

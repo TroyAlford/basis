@@ -168,12 +168,14 @@ export class DropdownMenuDocs extends DocumentationPage<State> {
           <h2>Keyboard Navigation</h2>
           <p>DropdownMenu provides full keyboard accessibility:</p>
           <ul>
+            <li><strong>Trigger focus</strong>: Opening the menu keeps focus on the trigger</li>
+            <li><strong>ArrowDown / ArrowUp on the trigger</strong>: Move focus into the first or last menu item</li>
+            <li><strong>Arrow Keys in the menu</strong>: Navigate between menu items and wrap around at the ends</li>
             <li><strong>Enter/Space</strong>: Activates the focused menu item</li>
-            <li><strong>Arrow Keys</strong>: Navigate between menu items</li>
-            <li><strong>Escape</strong>: Closes the dropdown menu</li>
+            <li><strong>Escape</strong>: Closes the dropdown menu and returns focus to the trigger</li>
             <li><strong>Tab</strong>: Moves focus to the next focusable element</li>
           </ul>
-          <p>When opened, focus automatically moves to the first menu item, and the menu can be navigated entirely with the keyboard.</p>
+          <p>When opened, focus stays on the trigger. ArrowDown enters the menu at its first item, and ArrowUp wraps from the first item back to the last item rather than returning to the trigger.</p>
         </section>
         <section>
           <h2>Positioning and Anchor Points</h2>

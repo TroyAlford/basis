@@ -52,6 +52,58 @@ describe('DropdownMenu', () => {
     expect(node.querySelector('[role="menuitem"]')).toBeNull()
   })
 
+  test('keeps focus on the trigger when opened and enters the menu with arrow keys', async () => {
+    const { node, root, update } = await render(
+      <DropdownMenu trigger="Open Menu">
+        <DropdownMenu.Item>Item 1</DropdownMenu.Item>
+        <DropdownMenu.Item>Item 2</DropdownMenu.Item>
+      </DropdownMenu>,
+    )
+    document.body.appendChild(root)
+    const trigger = node.querySelector<HTMLButtonElement>('.trigger') as HTMLButtonElement
+    trigger.focus()
+    trigger.click()
+    await update()
+
+    expect(node.querySelector('[role="menuitem"]')).not.toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }))
+    await update()
+    const items = node.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    expect(document.activeElement).toBe(items[0])
+
+    items[0].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp' }))
+    await update()
+    expect(document.activeElement).toBe(items[1])
+    root.remove()
+  })
+
+  test('closes on Escape from a menu item and returns focus to the trigger', async () => {
+    const { node, root, update } = await render(
+      <DropdownMenu trigger="Open Menu">
+        <DropdownMenu.Item>Item 1</DropdownMenu.Item>
+        <DropdownMenu.Item>Item 2</DropdownMenu.Item>
+      </DropdownMenu>,
+    )
+    document.body.appendChild(root)
+    const trigger = node.querySelector<HTMLButtonElement>('.trigger') as HTMLButtonElement
+    trigger.focus()
+    trigger.click()
+    await update()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }))
+    await update()
+    const first = node.querySelector<HTMLElement>('[role="menuitem"]') as HTMLElement
+    expect(document.activeElement).toBe(first)
+
+    first.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }))
+    await update()
+
+    expect(node.querySelector('[role="menuitem"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    root.remove()
+  })
+
   test('renders only trigger when readOnly', async () => {
     const { node } = await render(
       <DropdownMenu trigger="Read Only">
@@ -119,7 +171,7 @@ describe('DropdownMenu', () => {
     expect(node.textContent).toContain('Item 1')
 
     // Press Escape key
-    node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+    trigger?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
     await update()
 
     // Verify menu is closed
@@ -199,7 +251,7 @@ describe('DropdownMenu', () => {
     await update()
 
     // Press Escape key
-    node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+    trigger?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
     await update()
 
     // Verify onClose was called
