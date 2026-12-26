@@ -1,8 +1,8 @@
 import * as React from 'react'
 import type { PathOf } from '../../../utilities'
 import { Sort } from '../../icons/Sort'
+import { Activatable } from '../../mixins/Activatable'
 import { Pinnable } from '../../mixins/Pinnable'
-import { Keyboard } from '../../types/Keyboard'
 import type { Mixin } from '../../types/Mixin'
 import { SortBy } from '../../types/SortBy'
 import { SortDirection } from '../../types/SortDirection'
@@ -39,7 +39,7 @@ export class HeaderCell<TRow, TField extends PathOf<TRow>>
   extends Editor<ColumnProps<TRow, TField>, HTMLTableCellElement, ColumnProps<TRow, TField>> {
   static displayName = 'Table.HeaderCell'
   static get mixins(): Set<Mixin> {
-    return super.mixins.add(Pinnable)
+    return super.mixins.add(Activatable).add(Pinnable)
   }
 
   get attributes() {
@@ -51,8 +51,6 @@ export class HeaderCell<TRow, TField extends PathOf<TRow>>
       'data-field': this.current.field,
       'data-sort-direction': sortDirection || undefined,
       'data-sortable': sortable ? 'true' : 'false',
-      'onClick': sortable ? this.handleSort : undefined,
-      'onKeyDown': this.handleSortKeyDown,
       'style': {
         minWidth: this.current.width ?? undefined,
         width: this.current.width ?? '100%',
@@ -100,9 +98,19 @@ export class HeaderCell<TRow, TField extends PathOf<TRow>>
     return target instanceof Element && target.closest(INTERACTIVE_SELECTOR) !== null
   }
 
-  private handleSort = (event: React.MouseEvent<HTMLTableCellElement>): void => {
-    if (this.isInteractiveTarget(event.target)) return
+  /**
+   * Leave keyboard activation to focused descendants and clicks to nested controls.
+   * @param event - The activation event.
+   * @returns Whether the column sorted.
+   */
+  activate(event: React.SyntheticEvent): boolean {
+    if (!this.current.sortable || this.isInteractiveTarget(event.target)) return false
+    if (event.type === 'keydown') {
+      if (event.target !== event.currentTarget) return false
+      event.preventDefault()
+    }
     this.sort()
+    return true
   }
 
   private sort = (): void => {
@@ -125,21 +133,6 @@ export class HeaderCell<TRow, TField extends PathOf<TRow>>
      * editor value, which must not walk arbitrary React content in a title.
      */
     void this.handleChange({ ...this.current, sortDirection: direction })
-  }
-
-  /**
-   * Sort from the keyboard only when the header cell itself has focus, leaving
-   * Enter and Space to controls nested in a rich title.
-   * @param event - The keydown event on the header cell.
-   */
-  private handleSortKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
-    this.props.onKeyDown?.(event)
-    if (event.defaultPrevented || !this.current.sortable) return
-    if (event.target !== event.currentTarget) return
-    if (event.key !== Keyboard.Enter && event.key !== Keyboard.Space) return
-
-    event.preventDefault()
-    this.sort()
   }
 
   content(): React.ReactNode {

@@ -1,6 +1,8 @@
 import type * as React from 'react'
-import { match, noop } from '../../../utilities'
-import { Keyboard } from '../../types/Keyboard'
+import { noop } from '../../../utilities'
+import type { IActivatable } from '../../mixins/Activatable'
+import { Activatable } from '../../mixins/Activatable'
+import type { Mixin } from '../../types/Mixin'
 import { Component } from '../Component/Component'
 
 import './Button.styles.ts'
@@ -12,11 +14,7 @@ enum ButtonType {
 }
 
 /** Props for the Button component. */
-interface Props {
-  /** Whether the button is disabled. */
-  disabled?: boolean,
-  /** The handler for the unified activation event. */
-  onActivate?: (event: React.SyntheticEvent) => void,
+interface Props extends IActivatable {
   /** The type of the button. */
   type?: ButtonType,
 }
@@ -40,6 +38,9 @@ interface Props {
  * }
  */
 export class Button extends Component<Props, HTMLButtonElement> {
+  static get mixins(): Set<Mixin> { return super.mixins.add(Activatable) }
+  readonly consumeActivation = true
+
   static readonly Type = ButtonType
 
   static displayName = 'Button'
@@ -55,38 +56,9 @@ export class Button extends Component<Props, HTMLButtonElement> {
       ...super.attributes,
       'aria-disabled': !!disabled,
       'disabled': !!disabled,
-      'onClick': this.handleActivate,
-      'onKeyDown': this.handleActivate,
       'type': type,
     }
   }
 
   get tag(): keyof React.JSX.IntrinsicElements { return 'button' }
-
-  /**
-   * Handles all activation events (click, key).
-   * @param event - The synthetic event.
-   */
-  private handleActivate = (event: React.SyntheticEvent): void => {
-    const { disabled, onActivate } = this.props
-    if (disabled) return
-
-    const handled = match(event.type)
-      .when('click').then(() => {
-        onActivate(event)
-        return true
-      })
-      .when('keydown').then(() => {
-        const { key } = event as React.KeyboardEvent
-        if (![Keyboard.Enter, Keyboard.Space].includes(key as Keyboard)) return false
-
-        onActivate(event)
-        return true
-      })
-      .else(noop)
-
-    if (!handled) return
-    event.preventDefault()
-    event.stopPropagation()
-  }
 }

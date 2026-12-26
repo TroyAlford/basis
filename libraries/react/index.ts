@@ -53,6 +53,8 @@ export { BASIS_FONTS_URL } from './utilities/fonts'
 export { DARK_THEME, DEFAULT_THEME, LIGHT_THEME, Theme } from './components/Theme/Theme'
 export { Tooltip } from './components/Tooltip/Tooltip'
 
+export { Activatable } from './mixins/Activatable'
+export type { IActivatable } from './mixins/Activatable'
 export { Accessible } from './mixins/Accessible'
 export { Focusable } from './mixins/Focusable'
 export { Overflow, OverflowMode } from './mixins/Overflow'

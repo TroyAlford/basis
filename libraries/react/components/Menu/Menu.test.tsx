@@ -61,6 +61,32 @@ describe('Menu', () => {
     expect(onActivate).toHaveBeenLastCalledWith(expect.objectContaining({ target: node }), instance)
   })
 
+  test('allows item activation to bubble to the menu', async () => {
+    const onActivate = mock()
+    const onKeyDown = mock()
+    const { node } = await render(
+      <Menu onKeyDown={onKeyDown}><Menu.Item onActivate={onActivate}>Item</Menu.Item></Menu>,
+    )
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: ' ' })
+    node.querySelector('li')?.dispatchEvent(event)
+    expect(onActivate).toHaveBeenCalledTimes(1)
+    expect(onKeyDown).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  test('wraps focus around the menu in both directions', async () => {
+    const { node, root } = await render(
+      <Menu><Menu.Item>First</Menu.Item><Menu.Item>Last</Menu.Item></Menu>,
+    )
+    document.body.appendChild(root)
+    const [first, last] = node.querySelectorAll<HTMLElement>('li')
+    first?.focus()
+    first?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: Keyboard.ArrowUp }))
+    expect(document.activeElement).toBe(last)
+    last?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: Keyboard.ArrowDown }))
+    expect(document.activeElement).toBe(first)
+  })
+
   test('supports Menu.Divider', async () => {
     const { node } = await render(
       <Menu>

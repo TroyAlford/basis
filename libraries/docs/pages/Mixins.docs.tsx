@@ -87,6 +87,8 @@ export class MixinsDocs extends DocumentationPage<Record<string, never>> {
         </Section>
         <Section title="Render Mixins">
           <p>Render mixins modify the component's root element. They are applied after content mixins to ensure the final element has all necessary attributes and styles.</p>
+          <h2>Activatable Mixin</h2>
+          <p>Add <code>Activatable</code> to a component’s mixins to handle primary clicks, Enter and Space through <code>onActivate</code>. Disabled and read-only controls ignore activation. Native buttons prevent the extra keyboard-generated click. Menu items allow events to bubble, while Button consumes them.</p>
           <h2>Popup Mixin</h2>
           <p>Provides flexible positioning support using Floating UI primitives for components like tooltips, dropdowns, and popovers. Supports both anchor-based and parent-based positioning with automatic repositioning on updates.</p>
           <p><strong>Usage:</strong> Automatically handles positioning using Floating UI with support for all anchor points, automatic repositioning, and arrow positioning.</p>

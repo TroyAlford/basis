@@ -7,7 +7,8 @@ import type { IPopup } from '../../mixins/Popup'
 import type { IPrefixSuffix } from '../../mixins/PrefixSuffix'
 import { Keyboard } from '../../types/Keyboard'
 import { createId } from '../../utilities/createId'
-import { Event, events } from '../../utilities/EventManager'
+import { focusBoundary } from '../../utilities/focusBoundary'
+import { nextIndex } from '../../utilities/nextIndex'
 import type { EditorProps } from '../Editor/Editor'
 import { Editor } from '../Editor/Editor'
 import { Menu } from '../Menu/Menu'
@@ -92,7 +93,6 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
   private input = React.createRef<TextEditor>()
   private debounceTimeout?: ReturnType<typeof setTimeout>
   private searchCounter = 0
-  private unsubscribeBlur?: () => void
 
   get attributes() {
     const attributes = { ...super.attributes } as Record<string, unknown>
@@ -103,6 +103,7 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
       ...attributes,
       'data-loading': this.state.loading,
       'data-open': this.isOpen,
+      'onBlur': focusBoundary(this.handleClose),
     }
   }
 
@@ -173,14 +174,8 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
    */
   optionId(index: number): string { return `${this.#id}:option:${index}` }
 
-  override componentDidMount(): void {
-    super.componentDidMount()
-    this.unsubscribeBlur = events.on(Event.Blur, this.rootNode, this.handleClose)
-  }
-
   override componentWillUnmount(): void {
     super.componentWillUnmount()
-    this.unsubscribeBlur?.()
     clearTimeout(this.debounceTimeout)
   }
 
@@ -281,12 +276,7 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
     const count = this.state.options.length
     if (count === 0) return
 
-    const current = this.state.activeIndex
-    const next = current < 0
-      ? (delta > 0 ? 0 : count - 1)
-      : (current + delta + count) % count
-
-    this.setActiveIndex(next)
+    this.setActiveIndex(nextIndex(this.state.activeIndex, count, delta))
   }
 
   /**

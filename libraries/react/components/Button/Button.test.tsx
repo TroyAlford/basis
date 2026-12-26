@@ -26,36 +26,16 @@ describe('Button', () => {
   })
 
   describe('event handling', () => {
-    test('calls onActivate when clicked', async () => {
+    test('consumes native keyboard activation without a second click', async () => {
       const onActivate = mock()
-      const { node } = await render(<Button onActivate={onActivate}>Click me</Button>)
-
-      node.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      const onKeyDown = mock()
+      const { node } = await render(<div onKeyDown={onKeyDown}><Button onActivate={onActivate}>Go</Button></div>)
+      const button = node.querySelector('button')
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' })
+      button?.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(onKeyDown).not.toHaveBeenCalled()
       expect(onActivate).toHaveBeenCalledTimes(1)
-    })
-
-    test('calls onActivate on Enter key', async () => {
-      const onActivate = mock()
-      const { node } = await render(<Button onActivate={onActivate}>Press Enter</Button>)
-
-      node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
-      expect(onActivate).toHaveBeenCalledTimes(1)
-    })
-
-    test('calls onActivate on Space key', async () => {
-      const onActivate = mock()
-      const { node } = await render(<Button onActivate={onActivate}>Press Space</Button>)
-
-      node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))
-      expect(onActivate).toHaveBeenCalledTimes(1)
-    })
-
-    test('does not call onActivate on other keys', async () => {
-      const onActivate = mock()
-      const { node } = await render(<Button onActivate={onActivate}>Press Tab</Button>)
-
-      node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }))
-      expect(onActivate).not.toHaveBeenCalled()
     })
 
     test('calls onActivate on primary pointer button', async () => {

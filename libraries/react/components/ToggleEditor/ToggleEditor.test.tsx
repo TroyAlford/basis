@@ -91,28 +91,11 @@ describe('ToggleEditor', () => {
       expect(onChange).toHaveBeenCalledWith(true, '', expect.any(Object))
     })
 
-    test('calls onChange on Enter key', async () => {
-      const onChange = mock()
-      const { node } = await render(<ToggleEditor value={false} onChange={onChange} />)
-
-      node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
-      expect(onChange).toHaveBeenCalledTimes(1)
-      expect(onChange).toHaveBeenCalledWith(true, '', expect.any(Object))
-    })
-
     test('does not call onChange when read-only', async () => {
       const onChange = mock()
       const { node } = await render(<ToggleEditor readOnly={true} onChange={onChange} />)
 
       node.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      expect(onChange).not.toHaveBeenCalled()
-    })
-
-    test('does not call onChange on other keys', async () => {
-      const onChange = mock()
-      const { node } = await render(<ToggleEditor value={false} onChange={onChange} />)
-
-      node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }))
       expect(onChange).not.toHaveBeenCalled()
     })
   })

@@ -5,7 +5,7 @@ import { Component } from '../components/Component/Component'
 import { AnchorPoint } from '../types/AnchorPoint'
 import { Keyboard } from '../types/Keyboard'
 import type { Mixin } from '../types/Mixin'
-import { Event, events } from '../utilities/EventManager'
+import { focusBoundary } from '../utilities/focusBoundary'
 import type { IPopup } from './Popup'
 import { Popup } from './Popup'
 
@@ -84,27 +84,15 @@ export class OverflowMenu extends Component<Props, HTMLDivElement, State> {
   }
 
   private button = React.createRef<HTMLButtonElement>()
-  private unsubscribeBlur?: () => void
 
   get defaultState(): State {
     return { open: false }
   }
 
-  componentDidMount(): void {
-    super.componentDidMount()
-    if (this.rootNode) {
-      this.unsubscribeBlur = events.on(Event.Blur, this.rootNode, this.handleBlur)
-    }
-  }
-
-  componentWillUnmount(): void {
-    super.componentWillUnmount()
-    this.unsubscribeBlur?.()
-  }
-
   override get attributes() {
     return {
       ...super.attributes,
+      onBlur: focusBoundary(this.handleClose),
       onKeyDown: this.handleKeyDown,
     }
   }
@@ -112,21 +100,6 @@ export class OverflowMenu extends Component<Props, HTMLDivElement, State> {
   private handleClose = (): void => {
     if (!this.state.open) return
     this.setState({ open: false })
-  }
-
-  private handleBlur = (event: FocusEvent): void => {
-    const related = event.relatedTarget as Node | null
-    if (related && this.rootNode?.contains(related)) return
-    /*
-     * Some environments report focusout before activeElement moves to the new
-     * focus target, so confirm after the focus transition before closing.
-     */
-    queueMicrotask(() => {
-      if (!this.state.open) return
-      const active = typeof document === 'undefined' ? null : document.activeElement
-      if (active && this.rootNode?.contains(active)) return
-      this.handleClose()
-    })
   }
 
   private handleToggle = (): void => {
