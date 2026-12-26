@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
 import { Simulate } from '../../testing/Simulate'
+import type { Mixin } from '../../types/Mixin'
 import { Component } from './Component'
 
 type Tag = keyof React.JSX.IntrinsicElements
@@ -115,6 +116,26 @@ describe('Component', () => {
       await instance.setState({ count: 1 })
 
       expect(renderMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('mixin state', () => {
+    test('merges defaultState from mixins into the component initial state', async () => {
+      const StatefulMixin: Mixin<object> = {
+        defaultProps: {},
+        defaultState: {
+          count: 1,
+        },
+      }
+
+      class StatefulComponent extends Component<object, HTMLDivElement, { count: number }> {
+        static get mixins(): Set<Mixin> {
+          return super.mixins.add(StatefulMixin)
+        }
+      }
+
+      const { instance } = await render<StatefulComponent>(<StatefulComponent />)
+      expect(instance.state.count).toBe(1)
     })
   })
 
