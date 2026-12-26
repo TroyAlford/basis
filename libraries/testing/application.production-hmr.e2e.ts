@@ -1,58 +1,11 @@
-import { afterAll, expect, test } from 'bun:test'
-import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { expect, test } from 'bun:test'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { applicationFixture, visitCounter } from './applicationFixture'
 import { withServer } from './server'
-import { tempDirectory } from './tempDirectory'
 
-const repoRoot = join(import.meta.dir, '..', '..')
-const created: string[] = []
-
-afterAll(() => {
-  for (const directory of created) rmSync(directory, { force: true, recursive: true })
-})
-
-/**
- * Write a minimal production application with a stateful class component and
- * the ordinary Basis serve plugin stack, including vendor resolution.
- * @returns The fixture directory.
- */
-function fixture(): string {
-  const directory = tempDirectory('basis-production-hmr-')
-  created.push(directory)
-  symlinkSync(join(repoRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  writeFileSync(join(directory, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
-  writeFileSync(join(directory, 'serve.ts'), `
-import { Server } from ${JSON.stringify(join(repoRoot, 'libraries', 'server', 'source', 'Server.ts'))}
-
-new Server().root(import.meta.dir).main('./Application.tsx').title('Production HMR').start({ hmr: true })
-  `.trim())
-
-  const componentModule = JSON.stringify(join(repoRoot, 'libraries', 'react', 'index.ts'))
-  writeFileSync(join(directory, 'Application.tsx'), `
-import { Component } from ${componentModule}
-import * as React from 'react'
-
-export class Application extends Component {
-  static displayName = "Application"
-  state = { count: 0 }
-  componentDidMount() {
-    super.componentDidMount()
-    globalThis.__basisHydrated = true
-  }
-  increment() { this.setState({ count: this.state.count + 1 }) }
-  content() {
-    return <div>
-      <h1>Application {this.state.count}</h1>
-      <button onClick={() => this.increment()}>increment</button>
-    </div>
-  }
-}
-  `.trim())
-  return directory
-}
-
-test('keeps production React and hot-replaces a mounted class component', async () => {
-  const directory = fixture()
+test.each(['hmr', 'isolated'] as const)('hot-replaces the mounted class component with %s plugins', async mode => {
+  const directory = applicationFixture(mode)
   const app = await withServer({
     cwd: directory,
     development: false,
@@ -68,31 +21,15 @@ test('keeps production React and hot-replaces a mounted class component', async 
     const bundle = await Bun.fetch(new URL(source, app.url)).then(response => response.text())
     expect(bundle).not.toContain('react-refresh')
     expect(bundle).not.toContain('jsxDEV')
-    expect(bundle).not.toContain('react.production')
-    expect(bundle).toContain('__basisVendor')
     expect(bundle).toContain('Application.tsx:Application')
-    expect(html.indexOf('/assets/vendor/vendor.js')).toBeGreaterThan(-1)
-    expect(html.indexOf(source)).toBeGreaterThan(html.indexOf('/assets/vendor/vendor.js'))
+    if (mode === 'hmr') {
+      expect(bundle).not.toContain('react.production')
+      expect(bundle).toContain('__basisVendor')
+      expect(html.indexOf('/assets/vendor/vendor.js')).toBeGreaterThan(-1)
+      expect(html.indexOf(source)).toBeGreaterThan(html.indexOf('/assets/vendor/vendor.js'))
+    }
 
-    let hydrated = false
-    const errors: string[] = []
-
-    await app.visit('/', {
-      init: page => {
-        page.on('console', message => {
-          if (message.type() === 'error') errors.push(message.text())
-        })
-        page.on('pageerror', error => { errors.push(error.message) })
-      },
-    }, async page => {
-      await page.waitForSelector('h1')
-      await page.waitForFunction(() => (globalThis as { __basisHydrated?: boolean }).__basisHydrated === true)
-      hydrated = true
-      expect(await page.textContent('h1')).toBe('Application 0')
-
-      await page.click('button')
-      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Application 1')
-
+    await visitCounter(app, 'Application', async page => {
       await page.evaluate(() => {
         (globalThis as { __basisHMRSurvived?: string }).__basisHMRSurvived = 'yes'
       })
@@ -120,8 +57,6 @@ test('keeps production React and hot-replaces a mounted class component', async 
       )
     })
 
-    expect(hydrated).toBe(true)
-    expect(errors.filter(error => /hydrat|refresh|jsxdev/i.test(error))).toEqual([])
   } finally {
     await app.stop()
   }
