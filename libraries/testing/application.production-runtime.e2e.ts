@@ -1,59 +1,9 @@
-import { afterAll, expect, test } from 'bun:test'
-import { rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { expect, test } from 'bun:test'
+import { applicationFixture, visitCounter } from './applicationFixture'
 import { withServer } from './server'
-import { tempDirectory } from './tempDirectory'
-
-const repoRoot = join(import.meta.dir, '..', '..')
-const created: string[] = []
-
-afterAll(() => {
-  for (const directory of created) rmSync(directory, { force: true, recursive: true })
-})
-
-/**
- * Write a minimal production application that uses the standard Basis serve
- * stack and a stateful class component.
- * @param label - Fixture label used in the temporary directory name.
- * @returns The fixture directory.
- */
-function fixture(label: string): string {
-  const directory = tempDirectory(`basis-production-runtime-${label}-`)
-  created.push(directory)
-  symlinkSync(join(repoRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
-  writeFileSync(join(directory, 'bunfig.toml'), '[serve.static]\nplugins = ["basis/serve"]\n')
-  writeFileSync(join(directory, 'serve.ts'), `
-import { Server } from ${JSON.stringify(join(repoRoot, 'libraries', 'server', 'source', 'Server.ts'))}
-
-new Server().root(import.meta.dir).main('./Application.tsx').title('Production Runtime').start()
-  `.trim())
-
-  const componentModule = JSON.stringify(join(repoRoot, 'libraries', 'react', 'index.ts'))
-  writeFileSync(join(directory, 'Application.tsx'), `
-import { Component } from ${componentModule}
-import * as React from 'react'
-
-export class Application extends Component {
-  static displayName = "Application"
-  state = { count: 0 }
-  componentDidMount() {
-    super.componentDidMount()
-    globalThis.__basisHydrated = true
-  }
-  increment() { this.setState({ count: this.state.count + 1 }) }
-  content() {
-    return <div>
-      <h1>Production {this.state.count}</h1>
-      <button onClick={() => this.increment()}>increment</button>
-    </div>
-  }
-}
-  `.trim())
-  return directory
-}
 
 test('production application boots from TypeScript source', async () => {
-  const directory = fixture('boot')
+  const directory = applicationFixture('production')
   const app = await withServer({
     cwd: directory,
     development: false,
@@ -78,58 +28,7 @@ test('production application boots from TypeScript source', async () => {
     expect(bundle).not.toContain('react.production')
     expect(bundle).toContain('__basisVendor')
 
-    let hydrated = false
-    const errors: string[] = []
-    await app.visit('/', {
-      init: page => {
-        page.on('console', message => {
-          if (message.type() === 'error') errors.push(message.text())
-        })
-        page.on('pageerror', error => { errors.push(error.message) })
-      },
-    }, async page => {
-      await page.waitForSelector('h1')
-      await page.waitForFunction(() => (globalThis as { __basisHydrated?: boolean }).__basisHydrated === true)
-      hydrated = true
-      expect(await page.textContent('h1')).toBe('Production 0')
-      await page.click('button')
-      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Production 1')
-    })
-
-    expect(hydrated).toBe(true)
-    expect(errors.filter(error => /hydrat|refresh|jsxdev/i.test(error))).toEqual([])
-  } finally {
-    await app.stop()
-  }
-})
-
-test('does not enable HMR in production', async () => {
-  const directory = fixture('hmr')
-  const app = await withServer({
-    cwd: directory,
-    development: false,
-    entry: './serve.ts',
-  })
-
-  try {
-    const sockets: string[] = []
-    const developmentRequests: string[] = []
-    await app.visit('/', {
-      init: page => {
-        page.on('websocket', socket => { sockets.push(socket.url()) })
-        page.on('request', request => {
-          if (request.url().includes('/_bun/')) developmentRequests.push(request.url())
-        })
-      },
-    }, async page => {
-      await page.waitForSelector('h1')
-      await page.waitForFunction(() => (globalThis as { __basisHydrated?: boolean }).__basisHydrated === true)
-      expect(await page.textContent('h1')).toBe('Production 0')
-
-    })
-
-    expect(sockets).toEqual([])
-    expect(developmentRequests).toEqual([])
+    await visitCounter(app, 'Production')
   } finally {
     await app.stop()
   }

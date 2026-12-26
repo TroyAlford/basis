@@ -7,7 +7,7 @@
 
 import type { Rule, Scope } from 'eslint'
 import type * as ESTree from 'estree'
-import { memberProperty, unwrapExpression } from './imports'
+import { findVariable, isObject, memberProperty, nodeType, patternPath, unwrapExpression } from './imports'
 
 const NAVIGATION_METHODS: ReadonlySet<string> = new Set([
   'goBack',
@@ -15,58 +15,6 @@ const NAVIGATION_METHODS: ReadonlySet<string> = new Set([
   'goto',
   'reload',
 ])
-
-interface NodeLike {
-  [key: string]: unknown,
-  type?: string,
-}
-
-const isObject = (value: unknown): value is NodeLike => (
-  typeof value === 'object' && value !== null
-)
-
-const nodeType = (node: unknown): string | null => (
-  isObject(node) && typeof node.type === 'string' ? node.type : null
-)
-
-const literalName = (node: unknown): string | null => {
-  if (!isObject(node)) return null
-  if (nodeType(node) === 'Identifier' && typeof node.name === 'string') return node.name
-  if (nodeType(node) === 'Literal' && typeof node.value === 'string') return node.value
-  return null
-}
-
-const findVariable = (scope: Scope.Scope, name: string): Scope.Variable | null => {
-  let current: Scope.Scope | null = scope
-  while (current) {
-    const variable = current.set.get(name)
-    if (variable) return variable
-    current = current.upper
-  }
-  return null
-}
-
-// Read the property key that binds a destructured name.
-const patternProperty = (pattern: unknown, name: string): string | null => {
-  if (!isObject(pattern) || nodeType(pattern) !== 'ObjectPattern') return null
-  const properties = pattern.properties
-  if (!Array.isArray(properties)) return null
-  for (const property of properties) {
-    if (!isObject(property) || nodeType(property) !== 'Property') continue
-    const key = literalName(property.key)
-    if (key === null) continue
-    const value = property.value
-    if (isObject(value) && nodeType(value) === 'AssignmentPattern') {
-      const left = value.left
-      if (isObject(left) && nodeType(left) === 'Identifier' && left.name === name) return key
-      continue
-    }
-    if (isObject(value) && nodeType(value) === 'Identifier' && value.name === name) return key
-    const nested = patternProperty(value, name)
-    if (nested !== null) return key
-  }
-  return null
-}
 
 // Whether an expression refers to the `page` callback value or an alias of it.
 const isPageLike = (
@@ -128,7 +76,7 @@ const navigationMethod = (context: Rule.RuleContext, callee: unknown): string | 
       }
     }
 
-    const method = patternProperty(declarator.id, name)
+    const method = patternPath(declarator.id, name)?.[0] ?? null
     if (method !== null && NAVIGATION_METHODS.has(method) && isPageLike(context, declarator.init)) {
       return method
     }

@@ -110,6 +110,21 @@ describe('ServerEvents', () => {
     expect(received).toEqual(['tick'])
   })
 
+  test('reopens after close and ignores stale events from the old source', () => {
+    const events = new ServerEvents('/events')
+    const received: string[] = []
+    events.subscribe(event => received.push(event.event))
+    const first = FakeEventSource.instances[0]
+    events.close()
+    events.subscribe(event => received.push(event.event))
+    expect(events.endpoint).toBe('/events')
+    expect(FakeEventSource.instances).toHaveLength(2)
+    first.emit('old')
+    FakeEventSource.instances[1].emit('new')
+    expect(received).toEqual(['message'])
+    events.close()
+  })
+
   test('close tears down the source and handlers', () => {
     const events = new ServerEvents('/events')
     events.subscribe(() => undefined)
@@ -123,6 +138,16 @@ describe('ServerEvents', () => {
 })
 
 describe('ServerSocket', () => {
+  test('stays closed after explicit close even if another handler subscribes', () => {
+    const socket = new ServerSocket('ws://localhost/events')
+    socket.subscribe(() => undefined)
+    socket.close()
+    socket.subscribe(() => undefined)
+    expect(socket.endpoint).toBe('ws://localhost/events')
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(socket.status).toBe('closed')
+  })
+
   test('connects, dispatches envelope frames, and closes', () => {
     const received: ServerEvent[] = []
     const socket = new ServerSocket('ws://localhost/events')
