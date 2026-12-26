@@ -30,13 +30,17 @@ export interface DevShellOptions {
  * Derive the deterministic directory a development shell is generated in.
  *
  * The seed is the server root plus its entrypoints, so two servers serving
- * different applications never share (and clobber) a shell document.
+ * different applications never share (and clobber) a shell document. The temp
+ * root is resolved to its canonical path because Bun resolves the shell path
+ * before bundling; on platforms where the temp directory is a symlink (macOS
+ * `/var` → `/private/var`), relative script sources computed from the alias
+ * would point one directory too shallow.
  * @param seed - A stable identity for the served application.
- * @returns An absolute directory under the OS temp directory.
+ * @returns An absolute, canonical directory under the OS temp directory.
  */
 export function devShellDirectory(seed: string): string {
   const digest = createHash('sha1').update(seed).digest('hex').slice(0, 16)
-  return path.join(tmpdir(), 'basis-dev', digest)
+  return path.join(fs.realpathSync(tmpdir()), 'basis-dev', digest)
 }
 
 /**

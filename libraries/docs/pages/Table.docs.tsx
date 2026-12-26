@@ -2,6 +2,7 @@ import { faker } from '@faker-js/faker'
 import { CellContent, Component, Pin, Section, SortDirection, TextAlign, TypedTable } from 'basis/react'
 import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
+import { TableEditorExample } from '../components/TableEditorExample'
 import { TableHeaderExample } from '../components/TableHeaderExample'
 import { TableSelectionExample } from '../components/TableSelectionExample'
 
@@ -113,6 +114,26 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
             <li>Number, Boolean, Date, and DateTime columns sort by value</li>
             <li>Numbers are right-aligned; Booleans, Dates, and DateTimes are center-aligned</li>
           </ul>
+          <p>Unless <code>readOnly</code> is set, editor-backed cells (Text, Number, Boolean, and Enum) are editable. Cell changes emit through the Table Editor&apos;s <code>onChange</code> with the updated row map while preserving the original rows.</p>
+        </Section>
+        <Section title="Editable Tables">
+          <p>Omit <code>readOnly</code> to edit Text, Number, Boolean, and Enum cells in place. The table is an <code>Editor&lt;Map&lt;TableKey, T&gt;&gt;</code>: edits bubble through <code>onChange</code> as a new keyed map, preserving row keys and leaving the original rows untouched.</p>
+          <TableEditorExample />
+          <p>The YAML below the table is rendered from the controlled <code>Map</code> value returned by <code>onChange</code>, so every cell edit is visible in the data as it happens.</p>
+          {Code.format(`
+            const [rows, setRows] = React.useState(
+              new Map(people.map(person => [person.id, person]))
+            )
+
+            <Table value={rows} onChange={next => {
+              if (next instanceof Map) setRows(next)
+            }}>
+              {Column.Text({ field: 'name', title: 'Name' })}
+              {Column.Enum({ enum: ROLES, field: 'role', title: 'Role' })}
+              {Column.Boolean({ field: 'active', title: 'Active' })}
+              {Column.Number({ field: 'score', title: 'Score' })}
+            </Table>
+          `)}
         </Section>
         <Section title="Custom Cells">
           <p>Use <code>Column.Custom</code> when a column needs its own rendering. The cell is a normal Basis class extending <code>CellContent&lt;Row&gt;</code>, so it follows the same class architecture as the rest of the UI and receives typed <code>row</code>, <code>value</code>, <code>field</code>, and <code>column</code> props. The interactive demo above uses a class cell for the name column.</p>
@@ -311,7 +332,7 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
           {Code.format(`
             <Table
               value={data}
-              keyField="email"  // Use email as the unique identifier
+              idField="email"  // Use email as the unique identifier
             >
               {/* columns */}
             </Table>
@@ -340,7 +361,7 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
         </Section>
         <Section title="Row Selection">
           <p>Row selection is opt-in and always controlled. Set <code>enableRowSelection</code>, pass the current <code>selectedRows</code> as any iterable of keys, and provide <code>onStateChange</code> to receive the next <code>TableState</code>. The table renders one fixed-width, left-pinned, nonsortable checkbox column before every declared column. It never owns a second selection store.</p>
-          <p>Selection keys come from the existing <code>keyField</code> (default <code>id</code>). The header selects or clears all rows in the current <code>value</code>; selected keys outside the current rows are preserved. Every displayed row is selectable, and the only disabled checkbox is the header when the table has no rows. <code>onStateChange</code> is the table interaction-state notification and is distinct from the row-data <code>onChange</code>.</p>
+          <p>Selection keys come from the table's keyed row map, or from <code>idField</code> (default <code>id</code>) when an iterable input is normalized. The header selects or clears all rows in the current <code>value</code>; selected keys outside the current rows are preserved. Selected rows emit <code>data-selected=&quot;true&quot;</code> on their <code>tr</code> and receive a subtle highlight in light and dark themes. Every displayed row is selectable, and the only disabled checkbox is the header when the table has no rows. <code>onStateChange</code> is the table interaction-state notification and is distinct from the row-data <code>onChange</code>.</p>
           <TableSelectionExample />
           {Code.format(`
             <Table
@@ -360,11 +381,13 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
           <ul>
             <li><code>className?: string</code> - Additional CSS classes</li>
             <li><code>enableRowSelection?: boolean</code> - Adds the controlled selection column and header checkbox</li>
-            <li><code>keyField?: PathOf&lt;T&gt;</code> - Field to use as unique row identifier (default: 'id')</li>
+            <li><code>idField?: PathOf&lt;T&gt;</code> - Field to use as unique row key when normalizing iterable rows (default: <code>'id'</code>; <code>keyField</code> remains a compatible alias)</li>
             <li><code>onStateChange?: (state: TableState) =&gt; void</code> - Receives the next controlled table state; required when row selection is enabled</li>
+            <li><code>initialValue?: Iterable&lt;T&gt; | Map&lt;TableKey, T&gt;</code> - Initial rows for uncontrolled mode; iterables are normalized to a keyed map internally</li>
+            <li><code>onChange?: (rows: Map&lt;TableKey, T&gt;, field: string, editor: unknown) =&gt; void</code> - Receives the updated keyed row map after a cell edit</li>
             <li><code>readOnly?: boolean</code> - Whether the table is read-only</li>
             <li><code>selectedRows?: Iterable&lt;TableKey&gt;</code> - The controlled selected row keys; required when row selection is enabled</li>
-            <li><code>value: T[]</code> - Array of data to display</li>
+            <li><code>value?: Iterable&lt;T&gt; | Map&lt;TableKey, T&gt;</code> - Controlled rows to display; iterables are normalized to a keyed map internally</li>
           </ul>
           <h4>Column Props</h4>
           <ul>

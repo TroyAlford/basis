@@ -22,6 +22,25 @@ export function deepEquals<T>(one: T, two: T): boolean {
 
     // If they are objects, check keys length, then queue each property for comparison
     if (a && b && typeA === 'object') {
+      if (a instanceof Map || b instanceof Map) {
+        if (!(a instanceof Map) || !(b instanceof Map)) return false
+        if (a.size !== b.size) return false
+        for (const [key, value] of a) {
+          if (!b.has(key)) return false
+          queue.push([value, b.get(key)] as CompareItem<T>)
+        }
+        continue
+      }
+
+      if (a instanceof Set || b instanceof Set) {
+        if (!(a instanceof Set) || !(b instanceof Set)) return false
+        if (a.size !== b.size) return false
+        for (const value of a) {
+          if (!b.has(value)) return false
+        }
+        continue
+      }
+
       const keysA = Object.keys(a)
       const keysB = Object.keys(b)
       if (keysA.length !== keysB.length) return false

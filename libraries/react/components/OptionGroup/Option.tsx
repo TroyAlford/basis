@@ -11,7 +11,6 @@ interface Props<T> {
   data: T,
   disabled?: boolean,
   index?: number,
-  onChange?: (selected: boolean, index: number, data: T) => void,
   readOnly?: boolean,
   type?: OptionType,
 }
@@ -31,24 +30,28 @@ export class Option<T> extends Editor<boolean, HTMLLabelElement, Props<T>> {
 
   override get tag(): 'label' { return 'label' }
 
+  override get attributes() {
+    const disabled = Boolean(this.props.disabled || this.props.readOnly)
+    return {
+      ...super.attributes,
+      'aria-disabled': disabled ? 'true' : undefined,
+      'data-disabled': disabled || undefined,
+    }
+  }
+
   /**
    * Handles the change event from the input element.
    * @param event The change event.
    */
   private handleInputChange = (event: React.ChangeEvent<HTMLInputElement>): void => {
-    const { data, index, onChange } = this.props
-    const checked = event.target.checked
-    this.handleChange(checked)
-    if (onChange && index !== undefined) {
-      onChange(checked, index, data)
-    }
+    this.handleChange(event.target.checked)
   }
 
   override content(): React.ReactNode {
     const { children, data, disabled, index, type } = this.props
     const selected = this.current ?? false
 
-    return (
+    return super.content(
       <>
         <input
           checked={selected}
@@ -59,7 +62,7 @@ export class Option<T> extends Editor<boolean, HTMLLabelElement, Props<T>> {
           onChange={this.handleInputChange}
         />
         {children}
-      </>
+      </>,
     )
   }
 }

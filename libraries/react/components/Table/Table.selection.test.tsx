@@ -50,8 +50,12 @@ const rowCheckboxes = (node: HTMLElement): HTMLInputElement[] => (
  * @returns The checkbox input.
  */
 const rowCheckboxFor = (node: HTMLElement, name: string): HTMLInputElement => {
-  const row = Array.from(node.querySelectorAll('tbody tr'))
-    .find(element => element.textContent?.includes(name)) as HTMLTableRowElement
+  const row = Array.from(node.querySelectorAll('tbody tr')).find(element => (
+    element.textContent?.includes(name)
+    || Array.from(element.querySelectorAll('input, textarea')).some(input => (
+      (input as HTMLInputElement | HTMLTextAreaElement).value === name
+    ))
+  )) as HTMLTableRowElement
 
   return row.querySelector('input[type="checkbox"]') as HTMLInputElement
 }
@@ -158,6 +162,19 @@ describe('Table selection', () => {
 
     const arrayRendered = await render(fixture({ onStateChange, selectedRows: [1] }))
     expect(rowCheckboxes(arrayRendered.node)[0].checked).toBe(true)
+  })
+
+  test('marks selected rows with data-selected on the row element', async () => {
+    const rendered = await render(fixture({ selectedRows: [1] }))
+    const rows = Array.from(rendered.node.querySelectorAll('tbody tr'))
+
+    expect(rows[0]).toHaveAttribute('data-selected', 'true')
+    expect(rows[1]).toHaveAttribute('data-selected', 'false')
+
+    await rendered.update(fixture({ selectedRows: [2] }))
+    const updated = Array.from(rendered.node.querySelectorAll('tbody tr'))
+    expect(updated[0]).toHaveAttribute('data-selected', 'false')
+    expect(updated[1]).toHaveAttribute('data-selected', 'true')
   })
 
   test('transitions none to all, partial to all, and all to none while preserving outside keys', async () => {

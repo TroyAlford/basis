@@ -53,6 +53,13 @@ style('basis:table', css`
             background-color: var(--basis-table-row-background-even, var(--basis-color-surface-alt));
           }
 
+          &[data-selected="true"] {
+            background-color: var(
+              --basis-table-row-selected-background,
+              color-mix(in srgb, var(--basis-color-primary) 16%, var(--basis-color-surface))
+            );
+          }
+
           &:hover > :is(td, th):after {
             background-color: var(--basis-table-row-hover-color, var(--basis-color-primary));
             content: '';

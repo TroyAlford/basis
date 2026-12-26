@@ -1,6 +1,7 @@
-import { Button, TypedTable } from 'basis/react'
+import { Button, DARK_THEME, Theme, TypedTable } from 'basis/react'
 import type * as React from 'react'
 import { matchScreenshot, test } from '../../../testing'
+import { gallery } from '../../testing/screenshotGallery'
 
 interface Row {
   action: string,
@@ -52,4 +53,66 @@ test('vertically centers text, enum, number, and component cells', async () => {
 
   await matchScreenshot(table('2em'))
   await matchScreenshot(table('4em'))
+})
+
+/**
+ * A minimal table for the default visual gallery.
+ * @returns The table element.
+ */
+function Users(): React.ReactElement {
+  interface User {
+    active: boolean,
+    email: string,
+    id: number,
+    name: string,
+  }
+
+  const users: User[] = [
+    { active: true, email: 'ada@example.com', id: 1, name: 'Ada Lovelace' },
+    { active: false, email: 'grace@example.com', id: 2, name: 'Grace Hopper' },
+  ]
+
+  const { Column: UserColumn, Table: UserTable } = TypedTable.of<User>()
+  return (
+    <UserTable readOnly initialValue={users}>
+      {UserColumn.Number({ field: 'id', header: true, title: 'ID' })}
+      {UserColumn.Text({ field: 'name', title: 'Name' })}
+      {UserColumn.Text({ field: 'email', title: 'Email' })}
+      {UserColumn.Boolean({ field: 'active', title: 'Active' })}
+    </UserTable>
+  )
+}
+
+test('renders its states', async () => {
+  await matchScreenshot(gallery([['default', <Users />]]))
+})
+
+test('highlights selected rows in light and dark themes', async () => {
+  const selectedTable = (theme: 'light' | 'dark'): React.ReactElement => (
+    <div
+      data-theme={theme}
+      style={{
+        background: 'var(--basis-color-background)',
+        color: 'var(--basis-color-foreground)',
+        padding: 8,
+        width: '32em',
+      }}
+    >
+      {theme === 'dark' && <Theme name="dark" {...DARK_THEME} />}
+      <Table
+        enableRowSelection
+        readOnly
+        selectedRows={[1]}
+        value={ROWS}
+        onStateChange={() => undefined}
+      >
+        {Column.Text({ field: 'title', title: 'Title' })}
+        {Column.Enum({ enum: ROLES, field: 'role', title: 'Role' })}
+        {Column.Number({ field: 'quantity', title: 'Quantity' })}
+      </Table>
+    </div>
+  )
+
+  await matchScreenshot(selectedTable('light'), 'selected light')
+  await matchScreenshot(selectedTable('dark'), 'selected dark')
 })

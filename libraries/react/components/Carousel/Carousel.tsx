@@ -35,6 +35,34 @@ interface State {
   lightbox: boolean,
 }
 
+/** Props for the Carousel's lightbox surface. */
+interface LightboxProps {
+  /** Accessible name for the lightbox dialog. */
+  'aria-label'?: string,
+  /** Alignment of the displayed image, reflected for styling. */
+  'data-align'?: Align,
+  /** Whether the lightbox is open. */
+  'data-lightbox'?: boolean,
+  /** Size of the displayed image, reflected for styling. */
+  'data-size'?: Size,
+}
+
+/** The distinct lightbox surface rendered by {@link Carousel}. */
+class Lightbox extends Component<LightboxProps, HTMLDivElement> {
+  static displayName = 'Lightbox'
+
+  override get tag(): 'div' { return 'div' }
+
+  override get attributes() {
+    return {
+      ...super.attributes,
+      'aria-modal': 'true',
+      'role': 'dialog',
+      'tabIndex': -1,
+    }
+  }
+}
+
 /**
  * A responsive image carousel component with lightbox functionality.
  * @example
@@ -346,14 +374,14 @@ export class Carousel extends Component<Props, HTMLDivElement, State> {
     const altText = currentImage.altText || this.props.altText || ''
 
     const lightboxContent = isLightboxOpen && (
-      <div
-        {...this.attributes}
+      <Lightbox
         aria-label="Image lightbox"
-        aria-modal="true"
-        className="carousel component lightbox"
-        role="dialog"
-        tabIndex={-1}
+        className="carousel"
+        data-align={currentImage.align ?? this.props.align}
+        data-lightbox={this.state.lightbox}
+        data-size={currentImage.size ?? this.props.size}
         onClick={this.handleLightboxClick}
+        onKeyDown={this.handleKeyDown}
       >
         <Button
           aria-label="Close lightbox"
@@ -381,7 +409,7 @@ export class Carousel extends Component<Props, HTMLDivElement, State> {
             {altText}
           </div>
         )}
-      </div>
+      </Lightbox>
     )
 
     return (

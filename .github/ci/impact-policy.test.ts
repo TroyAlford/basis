@@ -57,8 +57,8 @@ describe('Basis change-impact policy', () => {
   })
 
   test('selects only the owning lane for screenshot baselines', () => {
-    const directory = 'libraries/react/components/__screenshots__'
-    const component = decision(`${directory}/visual.screenshot.tsx/components-button-default-1.png`)
+    const directory = 'libraries/react/components/Button/__screenshots__'
+    const component = decision(`${directory}/Button.screenshot.tsx/renders-its-states-1.png`)
     expect(component.suites.unit.needed).toBe(true)
     expect(component.suites.e2e.needed).toBe(false)
     const live = decision(`${directory}/visual.live.e2e.ts/captures-mounted-components-await-1.png`)

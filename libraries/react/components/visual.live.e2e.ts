@@ -4,9 +4,9 @@ import { e2e, matchScreenshot } from '../../testing'
 /**
  * Visual regression for the components whose meaningful state only exists after
  * mount, rendered live on the component stage: the resolved `Await` and the
- * placed `Tooltip`. Everything else is captured statically in
- * `visual.screenshot.tsx`; Mermaid's docs-only rendering is covered by the docs
- * application, so the shared reference application never bundles it.
+ * placed `Tooltip`. Everything else is captured statically in each component's
+ * `<Component>.screenshot.tsx`; Mermaid's docs-only rendering is covered by the
+ * docs application, so the shared reference application never bundles it.
  */
 
 /** Antialiasing differs across machines; absorb it the way the other snapshots do. */

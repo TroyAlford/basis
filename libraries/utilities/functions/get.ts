@@ -2,6 +2,44 @@ import type { PathOf } from '../types/PathOf'
 import type { TypeAt } from '../types/TypeAt'
 
 /**
+ * Resolve a path segment against a Map key, preferring an exact string key
+ * before a numeric key.
+ * @param map - The map to look up.
+ * @param key - The path segment.
+ * @returns The actual key to use.
+ */
+const mapKey = (map: Map<unknown, unknown>, key: string): unknown => {
+  if (map.has(key)) return key
+  if (/^-?\d+(?:\.\d+)?$/.test(key)) {
+    const numeric = Number(key)
+    if (map.has(numeric)) return numeric
+  }
+  return key
+}
+
+/**
+ * Whether a value exposes a keyed entry on an object or Map.
+ * @param value - The container to inspect.
+ * @param key - The path segment.
+ * @returns True when the key exists.
+ */
+const hasKey = (value: unknown, key: string): boolean => {
+  if (value instanceof Map) return value.has(mapKey(value, key))
+  return Boolean(value) && typeof value === 'object' && key in value
+}
+
+/**
+ * Read a keyed entry from an object or Map.
+ * @param value - The container to read.
+ * @param key - The path segment.
+ * @returns The entry value.
+ */
+const readKey = (value: unknown, key: string): unknown => {
+  if (value instanceof Map) return value.get(mapKey(value, key))
+  return (value as Record<string, unknown> | undefined)?.[key]
+}
+
+/**
  * Get a value from an object by a path.
  * @param from the object to get the value from
  * @param path the path to get the value from
@@ -28,8 +66,8 @@ export function get<O, P extends PathOf<O>>(from: O, path: P, defaultValue?: Typ
     let foundLiteral = false
     for (let j = parts.length; j > i; j--) {
       const literalKey = parts.slice(i, j).join('.')
-      if (value && typeof value === 'object' && literalKey in value) {
-        value = (value as unknown)[literalKey]
+      if (hasKey(value, literalKey)) {
+        value = readKey(value, literalKey)
         i = j // Skip the parts we just consumed
         foundLiteral = true
         break
@@ -38,8 +76,8 @@ export function get<O, P extends PathOf<O>>(from: O, path: P, defaultValue?: Typ
 
     // If no literal key was found, try the current part
     if (!foundLiteral && i < parts.length) {
-      const currentPart = parts[i]
-      value = value?.[currentPart]
+      const currentPart = parts[i] ?? ''
+      value = readKey(value, currentPart)
       if (value === undefined) return defaultValue as unknown
       i++
     }

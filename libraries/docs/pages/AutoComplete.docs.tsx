@@ -250,11 +250,12 @@ export class AutoCompleteDocs extends DocumentationPage<State> {
           <h3>Required Props</h3>
           <ul>
             <li><strong>onSearch</strong>: Async function that returns options based on search query</li>
-            <li><strong>getOptionValue</strong>: Function to extract the value from an option</li>
-            <li><strong>getOptionLabel</strong>: Function to extract the display label from an option</li>
+            <li><strong>getOptionValue</strong>: Function to extract the value string for an option</li>
           </ul>
           <h3>Optional Props</h3>
           <ul>
+            <li><strong>getOptionLabel</strong>: Function to extract the display label from an option</li>
+            <li><strong>renderMenuItem</strong>: Custom renderer for a menu item when <code>T</code> is not a primitive (for example a schema <code>Reference</code>)</li>
             <li><strong>getOptionKey</strong>: Function to extract React key from an option (defaults to index)</li>
             <li><strong>getOptionDisabled</strong>: Function to determine if an option is disabled</li>
             <li><strong>optionRender</strong>: Custom render function for options (overrides getOptionLabel)</li>
@@ -263,25 +264,10 @@ export class AutoCompleteDocs extends DocumentationPage<State> {
             <li><strong>loadingContent</strong>: Content to show while loading</li>
             <li><strong>notFoundContent</strong>: Content to show when no results found</li>
           </ul>
+          <h3>Editor Value Contract</h3>
+          <p>AutoComplete extends <code>Editor&lt;T&gt;</code>. Use <code>value</code> for controlled mode or <code>initialValue</code> for uncontrolled mode. The editor value is the <em>picked option</em> (<code>T</code>), not the typed query: typing only updates the transient search term and runs <code>onSearch</code>. Selecting an option commits the picked option through <code>onChange(option, field, editor)</code> and calls <code>onSelect(value, option)</code>. The input displays the current value through <code>getOptionValue</code>, and object-shaped options are rendered in the menu through <code>renderMenuItem</code>, <code>optionRender</code>, or <code>getOptionLabel</code>.</p>
           <h3>Popup Positioning</h3>
-          <p>AutoComplete uses the Popup mixin for positioning, supporting all anchor points and positioning options. See the <Link to="/mixins">Mixins documentation</Link> for details.</p>
-        </section>
-        <section>
-          <h2>Mixin System</h2>
-          <p>AutoComplete uses the Component class's mixin system for enhanced functionality. For detailed information about each mixin, see the <Link to="/mixins">Mixins documentation</Link>.</p>
-          {Code.format(`
-            export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElement, State<T>> {
-              static get mixins(): Set<Mixin> {
-                return super.mixins
-                  .add(Accessible)
-                  .add(PrefixSuffix)
-                  .add(Placeholder)
-                  .add(Focusable)
-                  .add(Popup)
-              }
-            }
-          `)}
-          <p>These mixins automatically provide accessibility features, auto-focus support, placeholder text, prefix/suffix content, and popup positioning. All mixins are automatically applied once declared.</p>
+          <p>AutoComplete uses PopupMenu with the Popup mixin for positioning, supporting all anchor points and positioning options. See the <Link to="/mixins">Mixins documentation</Link> for details.</p>
         </section>
         <section>
           <h2>Keyboard Navigation</h2>

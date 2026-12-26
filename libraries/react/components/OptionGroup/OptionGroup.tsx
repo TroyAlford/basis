@@ -1,3 +1,4 @@
+import { classNames } from 'basis/utilities'
 import * as React from 'react'
 import type { IAccessible } from '../../mixins/Accessible'
 import { Accessible } from '../../mixins/Accessible'
@@ -77,6 +78,30 @@ export class OptionGroup<T> extends Editor<T | T[], HTMLFieldSetElement, Props> 
     }
   }
 
+  /**
+   * Handle a child editor's change without creating a new callback per render.
+   * @param selected - Whether the child editor is selected.
+   * @param field - The child editor's field name.
+   * @param editor - The originating child editor instance.
+   */
+  private handleChildChange = (selected: boolean, field: string, editor: unknown): void => {
+    const index = (editor as { props?: { index?: number } } | null)?.props?.index
+    if (index === undefined) return
+
+    const option = this.options[index]
+    if (!option) return
+
+    const childOnChange = (option.props as { onChange?: unknown }).onChange
+    if (typeof childOnChange === 'function') {
+      childOnChange(selected, field, editor)
+    }
+
+    const data = this.getOptionData(option)
+    if (data !== undefined) {
+      this.handleOptionChange(selected, index, data)
+    }
+  }
+
   private focusOptionElement = (optionElements: NodeListOf<Element>, index: number): boolean => {
     const targetOptionElement = optionElements[index] as HTMLElement
     if (!targetOptionElement) return false
@@ -139,12 +164,21 @@ export class OptionGroup<T> extends Editor<T | T[], HTMLFieldSetElement, Props> 
   }
 
   /**
-   * Gets the Editor<boolean> components from children
+   * Gets the Editor<boolean> components from children, flattening fragments.
    * @returns Array of Editor React elements
    */
   get options(): React.ReactElement[] {
-    return React.Children.toArray(this.props.children)
-      .filter(child => React.isValidElement(child))
+    const collect = (children?: React.ReactNode): React.ReactElement[] => (
+      React.Children.toArray(children).flatMap(child => {
+        if (!React.isValidElement(child)) return []
+        if (child.type === React.Fragment) {
+          return collect((child.props as { children?: React.ReactNode }).children)
+        }
+        return [child]
+      })
+    )
+
+    return collect(this.props.children)
   }
 
   /**
@@ -159,16 +193,6 @@ export class OptionGroup<T> extends Editor<T | T[], HTMLFieldSetElement, Props> 
     }
     // For other Editor<boolean> components (like ToggleEditor), get the data prop
     return (option.props as { data?: T }).data
-  }
-
-  /**
-   * Checks if an option is currently selected.
-   * @param option The option element.
-   * @returns True if the option is selected, false otherwise.
-   */
-  private isOptionSelected(option: React.ReactElement): boolean {
-    const data = this.getOptionData(option)
-    return data !== undefined && this.set.has(data)
   }
 
   override get tag(): 'fieldset' { return 'fieldset' }
@@ -187,57 +211,32 @@ export class OptionGroup<T> extends Editor<T | T[], HTMLFieldSetElement, Props> 
   }
 
   /**
-   * Renders the component's content in read-only mode.
-   * @returns The component's content as text representation of selected values.
-   */
-  readOnly(): React.ReactNode {
-    const optionElements = this.options
-    const selectedOptions = optionElements.filter(opt => this.isOptionSelected(opt))
-
-    if (selectedOptions.length === 0) {
-      return null
-    }
-
-    return selectedOptions.map(opt => {
-      // For OptionGroup.Option, render its children
-      if (opt.type === OptionGroup.Option) {
-        return (opt.props as { children?: React.ReactNode }).children
-      }
-      /*
-       * For other Editor<boolean> components, render their readOnly content if available
-       * This assumes other editors have a readOnly method or a prop to display read-only state
-       */
-      const optProps = (opt as React.ReactElement<Record<string, unknown>>).props
-      return optProps.readOnlyContent || String(this.getOptionData(opt))
-    }).join(', ')
-  }
-
-  /**
    * Renders the component's content.
    * @returns The component's content.
    */
   content(): React.ReactNode {
     const { multiple } = this.props
-    return this.options.map((option, index) => {
+    return super.content(this.options.map((option, index) => {
       const data = this.getOptionData(option)
       const isSelected = data !== undefined ? this.set.has(data) : false
+      const optionProps = option.props as Record<string, unknown>
 
       // Clone the option element and add necessary props
       return React.cloneElement(option as React.ReactElement<Record<string, unknown>>, {
-        ...(option.props as Record<string, unknown>),
+        ...optionProps,
+        'className': classNames(
+          'option-group-item',
+          typeof optionProps.className === 'string' ? optionProps.className : '',
+        ),
         data,
         'data-role': 'OptionGroup.Option',
         index,
         'key': index,
-        'onChange': (selected: boolean) => {
-          if (data !== undefined) {
-            this.handleOptionChange(selected, index, data)
-          }
-        },
+        'onChange': this.handleChildChange,
         'readOnly': this.props.readOnly,
         'type': option.type === OptionGroup.Option ? (multiple ? Option.Type.Checkbox : Option.Type.Radio) : undefined,
         'value': isSelected,
       })
-    })
+    }))
   }
 }

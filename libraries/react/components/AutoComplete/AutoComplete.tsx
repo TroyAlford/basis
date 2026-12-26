@@ -8,8 +8,10 @@ import type { IPrefixSuffix } from '../../mixins/PrefixSuffix'
 import { Keyboard } from '../../types/Keyboard'
 import { createId } from '../../utilities/createId'
 import { Event, events } from '../../utilities/EventManager'
-import { Component } from '../Component/Component'
+import type { EditorProps } from '../Editor/Editor'
+import { Editor } from '../Editor/Editor'
 import { Menu } from '../Menu/Menu'
+import type { MenuItem } from '../Menu/MenuItem'
 import { PopupMenu } from '../PopupMenu/PopupMenu'
 import { TextEditor } from '../TextEditor/TextEditor'
 import { AutoCompleteStatus } from './AutoCompleteStatus'
@@ -28,7 +30,7 @@ interface Props<T = unknown>
   /** Function to get the unique key for an option. */
   getOptionKey?: (option: T) => string,
   /** Function to get the display label for an option. */
-  getOptionLabel: (option: T) => React.ReactNode,
+  getOptionLabel?: (option: T) => React.ReactNode,
   /** Function to get the value for an option. */
   getOptionValue: (option: T) => string,
   /** Minimum length of search query before triggering search. Defaults to `0`. */
@@ -45,6 +47,8 @@ interface Props<T = unknown>
   open?: boolean,
   /** Custom render function for options. */
   optionRender?: (option: T) => React.ReactNode,
+  /** Custom renderer for a menu option, useful when T is not a primitive. */
+  renderMenuItem?: (option: T) => React.ReactNode,
   /** Content to display when loading. */
   whenLoading?: React.ReactNode,
   /** Content to display when no results are found. */
@@ -62,12 +66,12 @@ interface State<T = unknown> {
   open: boolean,
   /** Available options from search. */
   options: T[],
-  /** Current search query. */
-  search: string,
+  /** Current search query (transient, not the editor value). */
+  search?: string,
 }
 
 /** Generic autocomplete component that combines TextEditor with PopupMenu for async search functionality. */
-export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElement, State<T>> {
+export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T>, State<T>> {
   static Status = AutoCompleteStatus
 
   static displayName = 'AutoComplete'
@@ -102,7 +106,7 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
     }
   }
 
-  get defaultState(): State<T> {
+  get defaultState(): State<T> & Editor<T>['state'] {
     return {
       ...super.defaultState,
       activeIndex: -1,
@@ -110,8 +114,30 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
       loading: false,
       open: this.props.open ?? false,
       options: [],
-      search: '',
     }
+  }
+
+  /**
+   * The text shown in the input: the active query, else the current value's text.
+   * @returns The current search input text.
+   */
+  private get query(): string {
+    if (this.state.search !== undefined) return this.state.search
+    const current = this.current
+    return current === undefined || current === null ? '' : this.props.getOptionValue(current)
+  }
+
+  /**
+   * The index of the current value within the retained option list, if present.
+   * @returns The selected option index, or -1.
+   */
+  private get selectedOptionIndex(): number {
+    const current = this.current
+    if (current === undefined || current === null) return -1
+    const value = this.props.getOptionValue(current)
+    return this.state.options.findIndex(option => (
+      option === current || this.props.getOptionValue(option) === value
+    ))
   }
 
   get isOpen(): boolean {
@@ -158,6 +184,16 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
     clearTimeout(this.debounceTimeout)
   }
 
+  override componentDidUpdate(
+    prevProps: Props<T> & EditorProps<T>,
+    prevState: State<T> & Editor<T>['state'],
+  ): void {
+    super.componentDidUpdate(prevProps, prevState)
+    if (prevProps.value !== this.props.value) {
+      this.setState({ search: undefined })
+    }
+  }
+
   private handleClose = (): void => {
     this.setState({ activeIndex: -1, open: false }, () => this.props.onClose())
   }
@@ -195,11 +231,13 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
     }
   }
 
-  private handleFocus = (): void => {
-    // Open dropdown if we have a search query (to show "No results" or existing results)
-    if (this.state.search.length >= (this.props.minimumQueryLength ?? 0)) {
-      this.setState({ open: true }, () => this.props.onOpen())
-    }
+  private openMenu = (): void => {
+    if (this.isOpen || this.query.length < (this.props.minimumQueryLength ?? 0)) return
+    const selectedIndex = this.selectedOptionIndex
+    this.setState({
+      activeIndex: selectedIndex >= 0 ? selectedIndex : -1,
+      open: true,
+    }, () => this.props.onOpen())
   }
 
   protected handleTextEditorKeyDown = (event: React.KeyboardEvent<HTMLElement>): boolean => {
@@ -277,7 +315,8 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
   private handleSelect = (option: T): void => {
     const value = this.props.getOptionValue(option)
 
-    this.setState({ search: value }, () => {
+    void this.setState({ activeIndex: -1, search: value }, () => {
+      void this.handleChange(option)
       this.props.onSelect?.(value, option)
       if (this.props.closeOnSelect) {
         this.handleClose()
@@ -285,17 +324,38 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
     })
   }
 
+  /**
+   * Render one menu option, preferring custom renderers over label/value text.
+   * @param option - The option to render.
+   * @returns The menu item content.
+   */
+  private renderOption(option: T): React.ReactNode {
+    if (this.props.optionRender) return this.props.optionRender(option)
+    if (this.props.renderMenuItem) return this.props.renderMenuItem(option)
+    if (this.props.getOptionLabel) return this.props.getOptionLabel(option)
+    if (typeof option === 'string' || typeof option === 'number') return String(option)
+    return this.props.getOptionValue(option)
+  }
+
+  private handleOptionActivate = (_event: React.SyntheticEvent, item: MenuItem<{ data: T }>): void => {
+    this.handleSelect(item.props.data)
+  }
+
+  private handleOptionFocus = (event: React.FocusEvent<HTMLElement>): void => {
+    const prefix = `${this.#id}:option:`
+    if (!event.currentTarget.id.startsWith(prefix)) return
+    const index = Number(event.currentTarget.id.slice(prefix.length))
+    if (Number.isInteger(index)) this.setActiveIndex(index)
+  }
+
   content(): React.ReactNode {
     const {
       autoFocus,
-      className,
       disabled,
       getOptionDisabled,
       getOptionKey,
-      getOptionLabel,
       invalid,
       label,
-      optionRender,
       placeholder,
       prefix,
       readOnly,
@@ -314,15 +374,16 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
       return (
         <Menu.Item
           key={key}
+          data={option}
           disabled={optionDisabled}
           id={this.optionId(index)}
           role="option"
           selected={index === this.state.activeIndex}
           tabIndex={-1}
-          onActivate={() => this.handleSelect(option)}
-          onFocus={() => this.setActiveIndex(index)}
+          onActivate={this.handleOptionActivate}
+          onFocus={this.handleOptionFocus}
         >
-          {optionRender?.(option) ?? getOptionLabel(option)}
+          {this.renderOption(option)}
         </Menu.Item>
       )
     })
@@ -345,7 +406,6 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
           ref={this.input}
           selectOnFocus
           autoFocus={autoFocus}
-          className={className}
           disabled={disabled}
           invalid={invalid}
           label={label}
@@ -353,7 +413,7 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
           prefix={prefix}
           readOnly={readOnly}
           suffix={suffix}
-          value={this.state.search}
+          value={this.query}
           inputAttributes={{
             'aria-activedescendant': this.activeDescendantId,
             'aria-autocomplete': 'list',
@@ -362,7 +422,8 @@ export class AutoComplete<T = unknown> extends Component<Props<T>, HTMLDivElemen
             'role': 'combobox',
           }}
           onChange={this.handleInputChange}
-          onFocus={this.handleFocus}
+          onClick={this.openMenu}
+          onFocus={this.openMenu}
           onKeyDown={this.handleTextEditorKeyDown}
         />
         {this.isOpen && (

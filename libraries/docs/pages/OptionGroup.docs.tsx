@@ -196,6 +196,7 @@ export class OptionGroupDocs extends DocumentationPage<State> {
             </OptionGroup>
           `)}
           <p>In this example, when the first ToggleEditor is selected, the <code>data="toggle1"</code> value is returned to the <code>onChange</code> handler.</p>
+          <p>When every child of an <code>OptionGroup</code> renders as a button (for example, only <code>ToggleEditor</code> children), the group lays them out as a segmented control: there is no gap between adjacent buttons, and only the outer corners of the first and last buttons remain rounded. Mixed groups retain the normal gap and individual rounded corners.</p>
         </Section>
         <Section title="Object Value Support">
           <p>The <code>data</code> prop can contain any value type, including complex objects. When an option is selected, the exact object reference is returned, allowing you to work with full objects rather than just scalar values.</p>

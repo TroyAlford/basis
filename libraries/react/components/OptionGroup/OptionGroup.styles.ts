@@ -48,5 +48,37 @@ style('basis:option-group', css`
         }
       }
     }
+
+    &:has(> .option-group-item):not(:has(> .option-group-item:not(button))) {
+      gap: 0;
+
+      > .option-group-item {
+        border-radius: 0;
+      }
+
+      &[data-orientation="horizontal"] > .option-group-item {
+        &:first-child {
+          border-bottom-left-radius: var(--basis-radius-sm);
+          border-top-left-radius: var(--basis-radius-sm);
+        }
+
+        &:last-child {
+          border-bottom-right-radius: var(--basis-radius-sm);
+          border-top-right-radius: var(--basis-radius-sm);
+        }
+      }
+
+      &[data-orientation="vertical"] > .option-group-item {
+        &:first-child {
+          border-top-left-radius: var(--basis-radius-sm);
+          border-top-right-radius: var(--basis-radius-sm);
+        }
+
+        &:last-child {
+          border-bottom-left-radius: var(--basis-radius-sm);
+          border-bottom-right-radius: var(--basis-radius-sm);
+        }
+      }
+    }
   }
 `)

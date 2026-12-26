@@ -1,5 +1,5 @@
 import type { IconProps } from 'basis/react'
-import { Button, css, EnumEditor, NumberEditor, style, TextEditor } from 'basis/react'
+import { css, EnumEditor, NumberEditor, style, TextEditor, ToggleEditor } from 'basis/react'
 import * as Icons from 'basis/react/icons'
 import type { ComponentType, CSSProperties, ReactNode } from 'react'
 import { IconBase } from '../../react/icons/IconBase/IconBase'
@@ -178,12 +178,12 @@ export class IconsDocs extends DocumentationPage<State> {
             </div>
             <div className="control-group">
               <label>Filled</label>
-              <Button
-                className={moonFilled ? 'primary' : 'secondary'}
-                onActivate={() => void this.handleField(!moonFilled, 'moonFilled')}
-              >
-                {moonFilled ? 'Filled' : 'Outline'}
-              </Button>
+              <ToggleEditor
+                off="Outline"
+                on="Filled"
+                value={moonFilled}
+                onChange={value => void this.handleField(value, 'moonFilled')}
+              />
             </div>
             <div className="control-group">
               <label>Moon Day: {moonDay}</label>
@@ -282,21 +282,21 @@ export class IconsDocs extends DocumentationPage<State> {
           </div>
           <div className="control-group">
             <label>Filled</label>
-            <Button
-              className={filled ? 'primary' : 'secondary'}
-              onActivate={() => void this.handleField(!filled, 'filled')}
-            >
-              {filled ? 'Filled' : 'Outline'}
-            </Button>
+            <ToggleEditor
+              off="Outline"
+              on="Filled"
+              value={filled}
+              onChange={value => void this.handleField(value, 'filled')}
+            />
           </div>
           <div className="control-group">
             <label>Show Names</label>
-            <Button
-              className={showNames ? 'primary' : 'secondary'}
-              onActivate={() => void this.handleField(!showNames, 'showNames')}
-            >
-              {showNames ? 'Hide Names' : 'Show Names'}
-            </Button>
+            <ToggleEditor
+              off="Show Names"
+              on="Hide Names"
+              value={showNames}
+              onChange={value => void this.handleField(value, 'showNames')}
+            />
           </div>
         </div>
         <div style={{ marginBottom: '32px' }}>
@@ -451,9 +451,11 @@ export class IconsDocs extends DocumentationPage<State> {
         <p>Icons also support these component props:</p>
         <ul>
           <li><strong>disabled</strong> - Whether the icon is disabled (default: false)</li>
+          <li><strong>filled</strong> - Whether to render the filled variant (default: false)</li>
           <li><strong>onClick</strong> - Click handler function</li>
           <li><strong>overlay</strong> - Component (inherits <code>filled</code>) or element (keeps its own) in the lower-right quadrant</li>
         </ul>
+        <p>The icon root reflects state as <code>data-filled=&quot;true|false&quot;</code> and, when disabled, <code>data-disabled=&quot;true&quot;</code> and <code>aria-disabled=&quot;true&quot;</code>. Internal overlay and mask copies are identified with <code>data-overlay</code> and <code>data-mask</code>.</p>
         <h2>Overlays</h2>
         <p>Pass another icon as <code>overlay</code>. It fills the lower-right quadrant of the viewBox (half the width and height, a quarter of the area). A component overlay inherits <code>filled</code> from the main icon; pass an element to override. Color the main icon with <code>--basis-icon-color</code> and the overlay with <code>--basis-icon-overlay-color</code>.</p>
         <div className="overlay-section">
@@ -496,12 +498,12 @@ export class IconsDocs extends DocumentationPage<State> {
               </div>
               <div className="control-group">
                 <label>Filled</label>
-                <Button
-                  className={iconFilled ? 'primary' : 'secondary'}
-                  onActivate={() => void this.handleField(!iconFilled, 'iconFilled')}
-                >
-                  {iconFilled ? 'Filled' : 'Outline'}
-                </Button>
+                <ToggleEditor
+                  off="Outline"
+                  on="Filled"
+                  value={iconFilled}
+                  onChange={value => void this.handleField(value, 'iconFilled')}
+                />
               </div>
             </div>
             <div className="overlay-row">
@@ -516,12 +518,12 @@ export class IconsDocs extends DocumentationPage<State> {
               </div>
               <div className="control-group">
                 <label>Filled</label>
-                <Button
-                  className={overlayFilled ? 'primary' : 'secondary'}
-                  onActivate={() => void this.handleField(!overlayFilled, 'overlayFilled')}
-                >
-                  {overlayFilled ? 'Filled' : 'Outline'}
-                </Button>
+                <ToggleEditor
+                  off="Outline"
+                  on="Filled"
+                  value={overlayFilled}
+                  onChange={value => void this.handleField(value, 'overlayFilled')}
+                />
               </div>
             </div>
           </div>

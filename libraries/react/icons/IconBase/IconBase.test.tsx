@@ -7,7 +7,7 @@ import { Plus } from '../Plus'
 describe('IconBase overlay', () => {
   test('places the overlay in the lower-right quadrant of the viewBox', async () => {
     const { node } = await render(<Lightning overlay={Plus} />)
-    const overlay = node.querySelector('svg.overlay:not(.mask)')
+    const overlay = node.querySelector('svg[data-overlay]:not([data-mask])')
 
     expect(overlay).not.toBeNull()
     expect(overlay?.getAttribute('height')).toBe('100')
@@ -18,11 +18,11 @@ describe('IconBase overlay', () => {
 
   test('a component overlay inherits filled from the main icon', async () => {
     const outlined = await render(<Lightning overlay={Plus} />)
-    expect(outlined.node.querySelector('svg.overlay:not(.mask) path')?.getAttribute('fill'))
+    expect(outlined.node.querySelector('svg[data-overlay]:not([data-mask]) path')?.getAttribute('fill'))
       .toBe('transparent')
 
     const filled = await render(<Lightning filled overlay={Plus} />)
-    expect(filled.node.querySelector('svg.overlay:not(.mask) path')?.getAttribute('fill'))
+    expect(filled.node.querySelector('svg[data-overlay]:not([data-mask]) path')?.getAttribute('fill'))
       .not.toBe('transparent')
   })
 
@@ -30,13 +30,13 @@ describe('IconBase overlay', () => {
     const filledOverlay = await render(<Lightning overlay={<Plus filled />} />)
     expect(filledOverlay.node.querySelector('g[mask] path')?.getAttribute('fill'))
       .toBe('transparent')
-    expect(filledOverlay.node.querySelector('svg.overlay:not(.mask) path')?.getAttribute('fill'))
+    expect(filledOverlay.node.querySelector('svg[data-overlay]:not([data-mask]) path')?.getAttribute('fill'))
       .not.toBe('transparent')
 
     const outlinedOverlay = await render(<Lightning filled overlay={<Plus />} />)
     expect(outlinedOverlay.node.querySelector('g[mask] path')?.getAttribute('fill'))
       .not.toBe('transparent')
-    expect(outlinedOverlay.node.querySelector('svg.overlay:not(.mask) path')?.getAttribute('fill'))
+    expect(outlinedOverlay.node.querySelector('svg[data-overlay]:not([data-mask]) path')?.getAttribute('fill'))
       .toBe('transparent')
   })
 
@@ -44,8 +44,8 @@ describe('IconBase overlay', () => {
     const { node } = await render(<Lightning overlay={Plus} />)
     const mask = node.querySelector('mask')
     const masked = node.querySelector('g[mask]')
-    const display = node.querySelector('svg.overlay:not(.mask)')
-    const maskOverlay = mask?.querySelector('svg.overlay.mask')
+    const display = node.querySelector('svg[data-overlay]:not([data-mask])')
+    const maskOverlay = mask?.querySelector('svg[data-overlay][data-mask]')
 
     expect(mask).not.toBeNull()
     expect(masked).not.toBeNull()
@@ -58,6 +58,18 @@ describe('IconBase overlay', () => {
 })
 
 describe('IconBase interactivity semantics', () => {
+  test('reflects filled and disabled state in attributes', async () => {
+    const { node: outlined } = await render(<Plus />)
+    expect(outlined).toHaveAttribute('data-filled', 'false')
+    expect(outlined).not.toHaveAttribute('data-disabled')
+    expect(outlined).not.toHaveAttribute('aria-disabled')
+
+    const { node: filledDisabled } = await render(<Plus disabled filled />)
+    expect(filledDisabled).toHaveAttribute('data-filled', 'true')
+    expect(filledDisabled).toHaveAttribute('data-disabled', 'true')
+    expect(filledDisabled).toHaveAttribute('aria-disabled', 'true')
+  })
+
   test('a genuinely clickable icon is a focusable button', async () => {
     const { node } = await render(<Plus onClick={mock()} />)
 
