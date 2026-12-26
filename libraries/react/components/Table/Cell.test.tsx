@@ -166,6 +166,12 @@ describe('Cell', () => {
     expect((node.querySelector('input') as HTMLInputElement).value).toBe('John Doe')
   })
 
+  test('reads a literal dotted field before a nested field', async () => {
+    const row = { 'user': { name: 'nested' }, 'user.name': 'literal' }
+    const { node } = await render(<Cell column={{ field: 'user.name' }} field="user.name" row={row} />)
+    expect(node.querySelector('input')?.value).toBe('literal')
+  })
+
   test('passes readOnly through to every editor-backed cell type', async () => {
     const text = await render(<Cell {...defaultProps} readOnly type={ColumnType.Text} />)
     expect(text.node).toHaveAttribute('aria-readonly', 'true')

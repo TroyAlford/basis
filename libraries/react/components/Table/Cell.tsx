@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { get } from '../../../utilities/functions/get'
 import type { PathOf } from '../../../utilities/types/PathOf'
 import type { TypeAt } from '../../../utilities/types/TypeAt'
 import type { IPinnable } from '../../mixins/Pinnable'
@@ -54,14 +55,10 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
     return this.props.header ? 'th' : 'td'
   }
 
-  private getValueAtPath(obj: unknown, path: string): unknown {
-    return path.split('.').reduce((current: unknown, key) => (current as Record<string, unknown>)?.[key], obj)
-  }
-
   get current(): unknown {
     const { field, row, value } = this.props
     // If value is provided directly, use it; otherwise extract from row
-    return value !== undefined ? value : this.getValueAtPath(row, field)
+    return value !== undefined ? value : get(row, field)
   }
 
   content(): React.ReactNode {

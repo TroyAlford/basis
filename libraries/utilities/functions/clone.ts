@@ -1,8 +1,3 @@
-import type { PathOf } from '../types/PathOf'
-import type { TypeAt } from '../types/TypeAt'
-import { get } from './get'
-import { set } from './set'
-
 /**
  * Clone an object.
  * @param value the value to clone
@@ -24,37 +19,17 @@ export function clone<V = object>(value: V): V {
     return result as V
   }
 
-  const queue: { path: string, source: unknown, target: unknown }[] = []
   const cloned = {} as V
-  queue.push({ path: '', source: value, target: cloned })
-
-  while (queue.length > 0) {
-    const { path, source } = queue.shift()
-
-    Object.keys(source).forEach(key => {
-      const fullPath = (path ? `${path}.${key}` : key) as PathOf<V>
-      const item = get<V, PathOf<V>>(value, fullPath)
-
-      if (typeof item === 'object' && item !== null) {
-        if (item instanceof Date) {
-          set(cloned, fullPath, new Date(item.getTime()) as TypeAt<V, PathOf<V>>)
-        } else if (item instanceof RegExp) {
-          set(cloned, fullPath, new RegExp(item.source, item.flags) as TypeAt<V, PathOf<V>>)
-        } else if (item instanceof Map || item instanceof Set) {
-          set(cloned, fullPath, clone(item) as TypeAt<V, PathOf<V>>)
-        } else {
-          set(cloned, fullPath, (Array.isArray(item) ? [] : {}) as TypeAt<V, PathOf<V>>)
-          queue.push({
-            path: fullPath,
-            source: item,
-            target: get<V, PathOf<V>>(cloned, fullPath),
-          })
-        }
-      } else {
-        set(cloned, fullPath, item)
-      }
-    })
+  const queue: { source: object, target: object }[] = [{ source: value, target: cloned as object }]
+  for (const { source, target } of queue) {
+    for (const key of Object.keys(source)) {
+      const item = (source as Record<string, unknown>)[key]
+      const plain = item !== null && typeof item === 'object' && !Array.isArray(item)
+        && !(item instanceof Date || item instanceof RegExp || item instanceof Map || item instanceof Set)
+      const copy = plain ? {} : clone(item)
+      Object.defineProperty(target, key, { configurable: true, enumerable: true, value: copy, writable: true })
+      if (plain) queue.push({ source: item, target: copy as object })
+    }
   }
-
   return cloned
 }
