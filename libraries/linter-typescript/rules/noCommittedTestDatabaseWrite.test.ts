@@ -1,59 +1,67 @@
 import { describe, expect, test } from 'bun:test'
-import { lintRule } from './complianceTestUtils'
-
-const lint = (code: string) => lintRule('noCommittedTestDatabaseWrite', code, 'fixture.test.ts')
-
-const expectsReport = (code: string): void => {
-  const messages = lint(code)
-  expect(messages).toHaveLength(1)
-  expect(messages[0]?.messageId).toBe('noCommittedTestDatabaseWrite')
-  expect(messages[0]?.message).toContain('e2e()')
-}
+import { lintCases } from './complianceTestUtils'
 
 describe('noCommittedTestDatabaseWrite', () => {
-  test('reports withDurableDatabase', () => {
-    expectsReport([
-      'import { withDurableDatabase } from \'basis/testing\'',
-      'await withDurableDatabase(\'test\', () => undefined)',
-    ].join('\n'))
-  })
-
-  test('reports an aliased withDurableDatabase', () => {
-    expectsReport([
-      'import { withDurableDatabase as commit } from \'basis/testing\'',
-      'await commit(\'test\', () => undefined)',
-    ].join('\n'))
-  })
-
-  test('reports withCommittedDatabase', () => {
-    expectsReport([
-      'import { withCommittedDatabase } from \'../testing/DatabaseFixture\'',
-      'await withCommittedDatabase(\'test\', null, () => undefined)',
-    ].join('\n'))
-  })
-
-  test('reports a namespace member', () => {
-    expectsReport([
-      'import * as database from \'../testing/DatabaseIsolation\'',
-      'await database.withDurableDatabase(\'test\', () => undefined)',
-    ].join('\n'))
-  })
-
-  test('reports a destructured require', () => {
-    expectsReport([
-      'const { withCommittedDatabase } = require(\'../testing/DatabaseFixture\')',
-      'await withCommittedDatabase(\'test\', null, () => undefined)',
-    ].join('\n'))
-  })
-
-  test('allows the internal database fixture', () => {
-    expect(lint([
-      'import { withDatabase } from \'../testing/DatabaseFixture\'',
-      'await withDatabase(\'test\', null, () => undefined, { owner: true })',
-    ].join('\n'))).toHaveLength(0)
-  })
-
-  test('allows an unrelated local function', () => {
-    expect(lint('const withDurableDatabase = () => undefined\nwithDurableDatabase()')).toHaveLength(0)
+  const cases = lintCases('noCommittedTestDatabaseWrite', 'fixture.test.ts', [
+    {
+      code: [
+        'import { withDurableDatabase } from \'basis/testing\'',
+        'await withDurableDatabase(\'test\', () => undefined)',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports withDurableDatabase',
+    },
+    {
+      code: [
+        'import { withDurableDatabase as commit } from \'basis/testing\'',
+        'await commit(\'test\', () => undefined)',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports an aliased withDurableDatabase',
+    },
+    {
+      code: [
+        'import { withCommittedDatabase } from \'../testing/DatabaseFixture\'',
+        'await withCommittedDatabase(\'test\', null, () => undefined)',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports withCommittedDatabase',
+    },
+    {
+      code: [
+        'import * as database from \'../testing/DatabaseIsolation\'',
+        'await database.withDurableDatabase(\'test\', () => undefined)',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports a namespace member',
+    },
+    {
+      code: [
+        'const { withCommittedDatabase } = require(\'../testing/DatabaseFixture\')',
+        'await withCommittedDatabase(\'test\', null, () => undefined)',
+      ].join('\n'),
+      expected: 1,
+      name: 'reports a destructured require',
+    },
+    {
+      code: [
+        'import { withDatabase } from \'../testing/DatabaseFixture\'',
+        'await withDatabase(\'test\', null, () => undefined, { owner: true })',
+      ].join('\n'),
+      expected: 0,
+      name: 'allows the internal database fixture',
+    },
+    {
+      code: 'const withDurableDatabase = () => undefined\nwithDurableDatabase()',
+      expected: 0,
+      name: 'allows an unrelated local function',
+    },
+  ])
+  test.each(cases)('$name', ({ expected, messages }) => {
+    expect(messages).toHaveLength(expected)
+    if (expected) {
+      expect(messages[0]?.messageId).toBe('noCommittedTestDatabaseWrite')
+      expect(messages[0]?.message).toContain('e2e()')
+    }
   })
 })
