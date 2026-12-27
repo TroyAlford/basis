@@ -30,16 +30,24 @@ interface Props<T> {
 }
 
 interface ColumnState<T> {
+  /** Effective column properties, including the table-managed sort direction. */
   column: ColumnProps<T, PathOf<T>>,
+  /** Last consumer-declared direction, used to distinguish a new sort request. */
   declaredSortDirection: SortDirection | null | undefined,
 }
 
 interface State<T> {
+  /** Normalized input used for controlled reads and uncontrolled dirty checks. */
   baseline: Map<TableKey, T>,
+  /** Effective descriptors in declaration order, keyed by field. */
   columns: Map<PathOf<T>, ColumnState<T>>,
+  /** Working rows for an uncontrolled table. */
   current: Map<TableKey, T>,
+  /** Whether the last normalization required explicit row keys. */
   enableRowSelection?: boolean,
+  /** Source of the normalized rows, retained to avoid consuming an iterator twice. */
   input?: TableRows<T>,
+  /** Effective row key field used during normalization. */
   keyField?: PathOf<T>,
 }
 
@@ -92,6 +100,11 @@ export class Table<T extends object = { id: string }>
     return this.controlled ? this.state.baseline : this.state.current
   }
 
+  /**
+   * Normalize replacement rows before committing them through the Editor.
+   * @param value - Complete map or iterable of rows.
+   * @returns Completion of the uncontrolled replacement.
+   */
   override replaceCurrent(value: TableRows<T>): Promise<void> {
     return super.replaceCurrent(this.controlled ? value : Table.toRows(this.props, value))
   }
@@ -108,6 +121,7 @@ export class Table<T extends object = { id: string }>
   }
 
   /**
+   * Derive the row key from the configured field for iterable inputs.
    * @param props - Row key configuration.
    * @param row - Row to identify.
    * @param index - Fallback position for unkeyed rows.
@@ -137,6 +151,7 @@ export class Table<T extends object = { id: string }>
 
   /**
    * Normalize any supported row input into the internal keyed map.
+   * Derive the row key from the configured field for iterable inputs.
    * @param props - Row key configuration.
    * @param rows - A map, iterable, or undefined.
    * @returns The keyed row map.
@@ -183,6 +198,14 @@ export class Table<T extends object = { id: string }>
     }
   }
 
+  /**
+   * Reconcile the row input and column declarations. A changed declared sort
+   * direction takes precedence over the table's current sort. Reuse unchanged
+   * descriptors so selection updates do not rerender custom body cells.
+   * @param props - Incoming table properties.
+   * @param state - Previous table state.
+   * @returns The normalized rows and effective columns.
+   */
   static getDerivedStateFromProps<T extends object>(
     props: Props<T> & Editor<TableRows<T>>['props'],
     state: State<T>,

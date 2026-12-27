@@ -23,6 +23,7 @@ export function postgresScalarType(type: ScalarFieldType): string {
 }
 
 /**
+ * Resolve the PostgreSQL array type for one array field.
  * @param items - Array element kind.
  * @returns The native PostgreSQL array type.
  */
@@ -41,7 +42,7 @@ export function postgresEmptyArray(items: ScalarFieldType): string {
 /**
  * Resolve the PostgreSQL type for a stored field.
  * @param field - Effective physical field definition.
- * @returns The PostgreSQL type name.
+ * @returns The PostgreSQL type name, or undefined for absent or navigation fields.
  */
 export function postgresFieldType(field: EffectiveFieldDefinition): string
 export function postgresFieldType(field: FieldDefinition | undefined): string | undefined

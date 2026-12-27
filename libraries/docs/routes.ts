@@ -60,25 +60,38 @@ import { ToggleEditorDocs } from './pages/ToggleEditor.docs.tsx'
 import { ToolbarDocs } from './pages/Toolbar.docs.tsx'
 import { TooltipDocs } from './pages/Tooltip.docs.tsx'
 
+/** A navigable documentation page. */
 interface Page {
+  /** The component to render */
   component: ComponentType<unknown>,
+  /** Whether this is the default/home page */
   default?: boolean,
+  /** Whether the component is a Markdown/MDX article discovered by the docs build */
   markdown?: boolean,
+  /** Parent route for nested navigation */
   parent?: string,
+  /** The path for the route */
   path: string,
+  /** Pages are navigable entries. */
   section?: false,
+  /** The title to display in navigation */
   title: string,
 }
 
+/** A documentation page or a non-clickable navigation heading. */
 export type DocRoute = Page | {
+  /** Section headings are top-level navigation entries. */
   parent?: never,
+  /** A stable key for the section heading */
   path: string,
+  /** Render a non-clickable section heading */
   section: true,
+  /** The title to display in navigation */
   title: string,
 }
 
-// Accept unknown constructors to avoid TS2589 for deeply generic Editor pages.
 /**
+ * Avoids TS2589 when doc page classes extend {@link Editor} with deep generics.
  * @param path - Stable route or heading key.
  * @param title - Navigation label.
  * @param component - Page constructor.
@@ -112,7 +125,12 @@ function section(path: string, title: string, children: Page[]): DocRoute[] {
   ]
 }
 
-/** The shared inventory in publication and navigation order. */
+/**
+ * The documentation route inventory and navigation order.
+ *
+ * Section entries are headings, not links. The order is authoritative: the
+ * live app and static build both use the same navigation tree.
+ */
 export const routes = [
   ...section('section:philosophy', 'Philosophy', [
     article('/', 'Why Basis', HomeDoc, true),
@@ -187,9 +205,12 @@ export const routes = [
   ]),
 ]
 
+/** Navigable entries in publication order. */
 export const pages = routes.filter((route): route is Page => !route.section)
+/** The designated home page, falling back to the first page. */
 export const defaultRoute = pages.find(route => route.default) ?? pages[0]
 
+/** Navigation shared by the live application and static site. */
 export const navigation = buildDocumentationNavigation(routes.map(route => ({
   href: route.path,
   parent: route.parent,

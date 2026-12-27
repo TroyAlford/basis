@@ -1918,7 +1918,8 @@ export class Graph {
 
   /**
    * Build one SECURITY DEFINER SQL function with a body-safe dollar delimiter.
-   * @param options - Function name, signature, search path and body.
+   * The Graph qualifies the function name and supplies the search path.
+   * @param options - Function name, signature, body and optional SQL settings.
    * @param options.body - Complete SQL function body.
    * @param options.language - SQL function language; defaults to `sql`.
    * @param options.name - Function name.

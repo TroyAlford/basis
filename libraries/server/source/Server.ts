@@ -410,6 +410,7 @@ export class Server<
 
   /**
    * Resolve identity and context once, then enrich the response inside the actor scope.
+   * Apply application headers and response cookies to both route and SSR responses.
    * @param request - Incoming request, when rendering for a client.
    * @param work - The matched operation.
    * @param requiresContext - Whether the route loads application context.
@@ -480,6 +481,9 @@ export class Server<
 
   /**
    * Processes an SSE request (GET only).
+   *
+   * SSE streams are a server facility rather than an API or an SPA route, so
+   * both the `/api` form and a root-level route remain available.
    * @param uri - The URI to handle.
    * @param request - The incoming request.
    * @returns The event-stream response, a `405`, or `null` when no template matches.
