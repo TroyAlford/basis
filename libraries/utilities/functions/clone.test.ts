@@ -1,7 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import { clone } from './clone'
+import { deepEquals } from './deepEquals'
 
 describe('clone', () => {
+  test('clones deeply nested records without exhausting the call stack', () => {
+    let source = {}
+    for (let i = 0; i < 100_000; i++) source = { next: source }
+    const result = clone(source)
+    expect(result).not.toBe(source)
+    expect(deepEquals(result, source)).toBe(true)
+  })
+
   test('clones objects', () => {
     const o = { a: 1, b: { c: 2 } }
     const c = clone(o)

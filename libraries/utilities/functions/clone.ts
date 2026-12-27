@@ -7,30 +7,37 @@ import { isPlainObject } from './isPlainObject'
  */
 export function clone<V = object>(value: V): V {
   const copies = new WeakMap<object, unknown>()
+  const pending: [object, object][] = []
   const copy = (source: unknown): unknown => {
     if (source === null || typeof source !== 'object') return source
     if (copies.has(source)) return copies.get(source)
     if (source instanceof Date) return new Date(source.getTime())
     if (source instanceof RegExp) return new RegExp(source.source, source.flags)
     if (source instanceof Set) return new Set(source)
-    if (source instanceof Map) {
-      const result = new Map()
-      copies.set(source, result)
-      for (const [key, item] of source) result.set(key, copy(item))
-      return result
-    }
-    if (!Array.isArray(source) && !isPlainObject(source)) return source
-    const result = Array.isArray(source) ? new Array(source.length) : Object.create(Object.getPrototypeOf(source))
+    const map = source instanceof Map
+    if (!map && !Array.isArray(source) && !isPlainObject(source)) return source
+    const result = map ? new Map()
+      : Array.isArray(source) ? new Array(source.length)
+        : Object.create(Object.getPrototypeOf(source))
     copies.set(source, result)
+    pending.push([source, result])
+    return result
+  }
+
+  const cloned = copy(value)
+  for (const [source, target] of pending) {
+    if (source instanceof Map && target instanceof Map) {
+      for (const [key, item] of source) target.set(key, copy(item))
+      continue
+    }
     for (const key of Object.keys(source)) {
-      Object.defineProperty(result, key, {
+      Object.defineProperty(target, key, {
         configurable: true,
         enumerable: true,
         value: copy(source[key]),
         writable: true,
       })
     }
-    return result
   }
-  return copy(value) as V
+  return cloned as V
 }
