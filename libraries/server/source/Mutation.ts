@@ -6,11 +6,11 @@ import { fieldColumn, FieldType, relationshipRecordFields, relationshipView } fr
 import { ADMIN_ROLE_ID, mutationDeleteLockFunctionName } from './Graph'
 import { Operator } from './Operator'
 import { compileEntityRecordQuery, compilePolymorphicQuery, compileRelationshipMutationQuery } from './PolymorphicQuery'
-import { postgresScalarType, quoteIdentifier as quote } from './PostgresTypes'
+import { postgresFieldType, quoteIdentifier as quote } from './PostgresTypes'
 import type { Filter } from './Predicate'
 import { isPlainRecord, normalizeJSON, normalizeScalar } from './ScalarNormalization'
 import type { SqlFragment } from './SQL'
-import { sqlConcat, sqlFragment, sqlParameter, sqlText, sqlValue } from './SQL'
+import { arrayExpression, sqlConcat, sqlFragment, sqlParameter, sqlText, sqlValue } from './SQL'
 
 /** Maximum records accepted by one bulk mutation. */
 export const MAX_MUTATION_BATCH = 1_000
@@ -2699,41 +2699,11 @@ function auditTimestamp(): SqlFragment {
  */
 function valueFragment(value: unknown, field: FieldDefinition | undefined): SqlFragment {
   if (field?.type === FieldType.Array) {
-    const type = postgresScalarType(field.items.type)
-    if (value === null) return sqlFragment`${sqlParameter(null)}::${sqlText(type)}[]`
-    const array = value as readonly unknown[]
-    if (array.length === 0) return sqlText(`ARRAY[]::${type}[]`)
-    return sqlFragment`ARRAY[${sqlConcat(array.map(element => (
-      sqlFragment`${sqlParameter(element)}::${sqlText(postgresScalarType(field.items.type))}`
-    )), ', ')}]`
+    if (value === null) return sqlFragment`${sqlParameter(null)}::${sqlText(postgresFieldType(field))}`
+    return arrayExpression(field, value, sqlParameter)
   }
   const type = field?.type === FieldType.JSON ? '::jsonb' : ''
   return sqlFragment`${sqlParameter(value)}${sqlText(type)}`
-}
-
-/**
- * Resolve the canonical PostgreSQL type for one field definition.
- * @param field - Canonical field metadata.
- * @returns PostgreSQL type text.
- */
-function fieldSqlType(field: FieldDefinition | undefined): string | undefined {
-  if (field === undefined) return undefined
-  if (field.type === FieldType.Array) {
-    return `${postgresScalarType(field.items.type)}[]`
-  }
-  if (field.type === FieldType.JSON) return 'jsonb'
-  if (field.type === FieldType.Entity) return 'text'
-  if (field.type === FieldType.Enum) return 'text'
-  if (field.type === FieldType.String || field.type === FieldType.ID) return 'text'
-  switch (field.type) {
-    case FieldType.Boolean:
-    case FieldType.Date:
-    case FieldType.Number:
-    case FieldType.Timestamp:
-      return postgresScalarType(field.type)
-    default:
-      return undefined
-  }
 }
 
 /**
@@ -2743,7 +2713,7 @@ function fieldSqlType(field: FieldDefinition | undefined): string | undefined {
  * @returns The typed value expression and parameter bindings.
  */
 function typedValueFragment(value: unknown, field: FieldDefinition | undefined): SqlFragment {
-  const type = fieldSqlType(field)
+  const type = postgresFieldType(field)
   const base = valueFragment(value, field)
   if (type === undefined) return base
   if (field?.type === FieldType.Array && (value === null || (value as readonly unknown[]).length === 0)) {
@@ -3035,7 +3005,7 @@ async function writeKeyedIdentities(
     const value = sqlText(`${quote('population')}.${quote(`v${index}`)}`)
     sets.push(sqlFragment`${name} = CASE WHEN ${presence} THEN ${value} ELSE ${current} END`)
     comparisons.push(sqlFragment`(${presence} AND (${current} IS DISTINCT FROM ${value}))`)
-    const type = fieldSqlType(first.field)
+    const type = postgresFieldType(first.field)
     const missing = sqlText(type ? `NULL::${type}` : 'NULL')
     for (const [row, write] of values.entries()) {
       const rowCells = cells[row] ??= []

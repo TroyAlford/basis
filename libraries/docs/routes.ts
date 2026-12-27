@@ -1,3 +1,4 @@
+import { buildDocumentationNavigation } from 'basis/react'
 import type { ComponentType } from 'react'
 import AiDoc from '../../docs/ai.mdx'
 import ArchitectureDoc from '../../docs/architecture.mdx'
@@ -59,7 +60,8 @@ import { ToggleEditorDocs } from './pages/ToggleEditor.docs.tsx'
 import { ToolbarDocs } from './pages/Toolbar.docs.tsx'
 import { TooltipDocs } from './pages/Tooltip.docs.tsx'
 
-export interface DocRoute {
+/** A navigable documentation page. */
+interface Page {
   /** The component to render */
   component: ComponentType<unknown>,
   /** Whether this is the default/home page */
@@ -68,470 +70,150 @@ export interface DocRoute {
   markdown?: boolean,
   /** Parent route for nested navigation */
   parent?: string,
-  /** The path for the route, or a stable key for a section heading */
+  /** The path for the route */
+  path: string,
+  /** Pages are navigable entries. */
+  section?: false,
+  /** The title to display in navigation */
+  title: string,
+}
+
+/** A documentation page or a non-clickable navigation heading. */
+export type DocRoute = Page | {
+  /** Section headings are top-level navigation entries. */
+  parent?: never,
+  /** A stable key for the section heading */
   path: string,
   /** Render a non-clickable section heading */
-  section?: boolean,
+  section: true,
   /** The title to display in navigation */
   title: string,
 }
 
 /**
  * Avoids TS2589 when doc page classes extend {@link Editor} with deep generics.
- * @param route - Doc route with an untyped component reference.
- * @param route.component - Page component constructor.
- * @param route.default - When true, this route is the docs home.
- * @param route.markdown - Whether the docs build discovers this article.
- * @param route.parent - Optional parent path for nested nav.
- * @param route.path - URL path segment or stable section key.
- * @param route.section - Whether this entry is a section heading.
- * @param route.title - Sidebar / nav label.
- * @returns A {@link DocRoute} with the component cast for rendering.
+ * @param path - Stable route or heading key.
+ * @param title - Navigation label.
+ * @param component - Page constructor.
+ * @returns A navigable component page.
  */
-function docs(route: {
-  component: unknown,
-  default?: boolean,
-  markdown?: boolean,
-  parent?: string,
-  path: string,
-  section?: boolean,
-  title: string,
-}): DocRoute {
-  return { ...route, component: route.component as ComponentType<unknown> }
+function page(path: string, title: string, component: unknown): Page {
+  return { component: component as ComponentType<unknown>, path, title }
+}
+
+/**
+ * @param path - Stable route or heading key.
+ * @param title - Navigation label.
+ * @param component - Page constructor.
+ * @param home - Whether to use this as the default page.
+ * @returns A Markdown article discovered by the build.
+ */
+function article(path: string, title: string, component: unknown, home = false): Page {
+  return { ...page(path, title, component), default: home, markdown: true }
+}
+
+/**
+ * @param path - Stable route or heading key.
+ * @param title - Navigation label.
+ * @param children - Pages in navigation order.
+ * @returns A heading and its ordered pages.
+ */
+function section(path: string, title: string, children: Page[]): DocRoute[] {
+  return [
+    { path, section: true, title },
+    ...children.map(child => ({ ...child, parent: path })),
+  ]
 }
 
 /**
  * The documentation route inventory and navigation order.
  *
  * Section entries are headings, not links. The order is authoritative: the
- * live app and static build both feed this array to the shared navigation
- * builder, so neither output re-sorts the site.
+ * live app and static build both use the same navigation tree.
  */
 export const routes = [
-  docs({
-    component: HomeDoc,
-    path: 'section:philosophy',
-    section: true,
-    title: 'Philosophy',
-  }),
-  docs({
-    component: HomeDoc,
-    default: true,
-    markdown: true,
-    parent: 'section:philosophy',
-    path: '/',
-    title: 'Why Basis',
-  }),
-  docs({
-    component: EngineeringPrinciplesDoc,
-    markdown: true,
-    parent: 'section:philosophy',
-    path: '/engineering-principles',
-    title: 'Engineering Principles',
-  }),
-  docs({
-    component: ArchitectureDoc,
-    markdown: true,
-    parent: 'section:philosophy',
-    path: '/architecture',
-    title: 'Architecture',
-  }),
+  ...section('section:philosophy', 'Philosophy', [
+    article('/', 'Why Basis', HomeDoc, true),
+    article('/engineering-principles', 'Engineering Principles', EngineeringPrinciplesDoc),
+    article('/architecture', 'Architecture', ArchitectureDoc),
+  ]),
+  ...section('section:getting-started', 'Getting Started', [
+    article('/installation', 'Installation', InstallationDoc),
+    article('/guides', 'Guides', GuidesDoc),
+    article('/reference', 'Reference', ReferenceDoc),
+  ]),
+  ...section('section:server', 'Server & Core Libraries', [
+    article('/server', 'Server', ServerDoc),
+    article('/server/database', 'Database & Transactions', DatabaseDoc),
+    article('/server/authorization', 'Authorization & Row-Level Security', AuthorizationDoc),
+    article('/server/authoring', 'Typed Authoring & Generated Products', AuthoringDoc),
+    article('/server/schema', 'Schema Inspection & Planning', SchemaDoc),
+    article('/server/query-language', 'Query Language', QueryLanguageDoc),
+    article('/configuration', 'Configuration', ConfigurationDoc),
+    article('/logging', 'Logging', LoggingDoc),
+    article('/oauth', 'OAuth', OAuthDoc),
+    page('/oauth/preview', 'OAuth Preview', OAuthPreviewDocs),
+    article('/utilities', 'Utilities', UtilitiesDoc),
+  ]),
+  ...section('section:react-foundations', 'React Foundations', [
+    page('/react', 'React overview', OverviewDocs),
+    page('/components/component', 'Component', ComponentDocs),
+    page('/components/editor', 'Editor', EditorDocs),
+    page('/icons', 'Icons', IconsDocs),
+    page('/mixins', 'Mixins', MixinsDocs),
+    page('/components/router', 'Router', RouterDocs),
+    page('/components/theme', 'Theme', ThemeDocs),
+  ]),
+  ...section('section:react-components', 'React Components', [
+    page('/components/auto-complete', 'AutoComplete', AutoCompleteDocs),
+    page('/components/await', 'Await', AwaitDocs),
+    page('/components/button', 'Button', ButtonDocs),
+    page('/components/carousel', 'Carousel', CarouselDocs),
+    page('/components/checkbox-editor', 'CheckboxEditor', CheckboxEditorDocs),
+    page('/components/dialog', 'Dialog', DialogDocs),
+    page('/components/dropdown-menu', 'DropdownMenu', DropdownMenuDocs),
+    page('/components/enum-editor', 'EnumEditor', EnumEditorDocs),
+    page('/components/image', 'Image', ImageDocs),
+    page('/components/menu', 'Menu', MenuDocs),
+    page('/components/mermaid', 'Mermaid', MermaidDocs),
+    page('/components/notification', 'Notification', NotificationDocs),
+    page('/components/number-editor', 'NumberEditor', NumberEditorDocs),
+    page('/components/option-group', 'OptionGroup', OptionGroupDocs),
+    page('/components/overlay-provider', 'OverlayProvider', OverlayProviderDocs),
+    page('/components/table', 'Table', TableDocs),
+    page('/components/tag', 'Tag', TagDocs),
+    page('/components/tags-editor', 'TagsEditor', TagsEditorDocs),
+    page('/components/text-editor', 'TextEditor', TextEditorDocs),
+    page('/components/toggle-editor', 'ToggleEditor', ToggleEditorDocs),
+    page('/components/toolbar', 'Toolbar', ToolbarDocs),
+    page('/components/tooltip', 'Tooltip', TooltipDocs),
+  ]),
+  ...section('section:developer-tooling', 'Development & Tooling', [
+    article('/cli', 'CLI', CliDoc),
+    article('/eslint', 'ESLint', EslintDoc),
+    page('/css-linting', 'CSS Linting', CssLintingDocs),
+    page('/markdown-linting', 'Markdown Linting', MarkdownLintingDocs),
+    article('/compliance', 'Component Compliance', ComplianceDoc),
+    article('/typescript', 'TypeScript', TypeScriptDoc),
+    article('/build-plugins', 'Build Plugins & Serve', BuildPluginsDoc),
+    article('/testing', 'Testing & Visual Snapshots', TestingDoc),
+    article('/review', 'Code Review', ReviewDoc),
+    article('/ai', 'AI Guidance', AiDoc),
+    article('/workspaces', 'Workspaces', WorkspacesDoc),
+    article('/ci', 'Portable CI contract', CiDoc),
+    article('/contributing', 'Contributing', ContributingDoc),
+  ]),
+]
 
-  docs({
-    component: HomeDoc,
-    path: 'section:getting-started',
-    section: true,
-    title: 'Getting Started',
-  }),
-  docs({
-    component: InstallationDoc,
-    markdown: true,
-    parent: 'section:getting-started',
-    path: '/installation',
-    title: 'Installation',
-  }),
-  docs({
-    component: GuidesDoc,
-    markdown: true,
-    parent: 'section:getting-started',
-    path: '/guides',
-    title: 'Guides',
-  }),
-  docs({
-    component: ReferenceDoc,
-    markdown: true,
-    parent: 'section:getting-started',
-    path: '/reference',
-    title: 'Reference',
-  }),
+/** Navigable entries in publication order. */
+export const pages = routes.filter((route): route is Page => !route.section)
+/** The designated home page, falling back to the first page. */
+export const defaultRoute = pages.find(route => route.default) ?? pages[0]
 
-  docs({
-    component: HomeDoc,
-    path: 'section:server',
-    section: true,
-    title: 'Server & Core Libraries',
-  }),
-  docs({
-    component: ServerDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/server',
-    title: 'Server',
-  }),
-  docs({
-    component: DatabaseDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/server/database',
-    title: 'Database & Transactions',
-  }),
-  docs({
-    component: AuthorizationDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/server/authorization',
-    title: 'Authorization & Row-Level Security',
-  }),
-  docs({
-    component: AuthoringDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/server/authoring',
-    title: 'Typed Authoring & Generated Products',
-  }),
-  docs({
-    component: SchemaDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/server/schema',
-    title: 'Schema Inspection & Planning',
-  }),
-  docs({
-    component: QueryLanguageDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/server/query-language',
-    title: 'Query Language',
-  }),
-  docs({
-    component: ConfigurationDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/configuration',
-    title: 'Configuration',
-  }),
-  docs({
-    component: LoggingDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/logging',
-    title: 'Logging',
-  }),
-  docs({
-    component: OAuthDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/oauth',
-    title: 'OAuth',
-  }),
-  docs({
-    component: OAuthPreviewDocs,
-    parent: 'section:server',
-    path: '/oauth/preview',
-    title: 'OAuth Preview',
-  }),
-  docs({
-    component: UtilitiesDoc,
-    markdown: true,
-    parent: 'section:server',
-    path: '/utilities',
-    title: 'Utilities',
-  }),
-
-  docs({
-    component: HomeDoc,
-    path: 'section:react-foundations',
-    section: true,
-    title: 'React Foundations',
-  }),
-  docs({
-    component: OverviewDocs,
-    parent: 'section:react-foundations',
-    path: '/react',
-    title: 'React overview',
-  }),
-  docs({
-    component: ComponentDocs,
-    parent: 'section:react-foundations',
-    path: '/components/component',
-    title: 'Component',
-  }),
-  docs({
-    component: EditorDocs,
-    parent: 'section:react-foundations',
-    path: '/components/editor',
-    title: 'Editor',
-  }),
-  docs({
-    component: IconsDocs,
-    parent: 'section:react-foundations',
-    path: '/icons',
-    title: 'Icons',
-  }),
-  docs({
-    component: MixinsDocs,
-    parent: 'section:react-foundations',
-    path: '/mixins',
-    title: 'Mixins',
-  }),
-  docs({
-    component: RouterDocs,
-    parent: 'section:react-foundations',
-    path: '/components/router',
-    title: 'Router',
-  }),
-  docs({
-    component: ThemeDocs,
-    parent: 'section:react-foundations',
-    path: '/components/theme',
-    title: 'Theme',
-  }),
-
-  docs({
-    component: HomeDoc,
-    path: 'section:react-components',
-    section: true,
-    title: 'React Components',
-  }),
-  docs({
-    component: AutoCompleteDocs,
-    parent: 'section:react-components',
-    path: '/components/auto-complete',
-    title: 'AutoComplete',
-  }),
-  docs({
-    component: AwaitDocs,
-    parent: 'section:react-components',
-    path: '/components/await',
-    title: 'Await',
-  }),
-  docs({
-    component: ButtonDocs,
-    parent: 'section:react-components',
-    path: '/components/button',
-    title: 'Button',
-  }),
-  docs({
-    component: CarouselDocs,
-    parent: 'section:react-components',
-    path: '/components/carousel',
-    title: 'Carousel',
-  }),
-  docs({
-    component: CheckboxEditorDocs,
-    parent: 'section:react-components',
-    path: '/components/checkbox-editor',
-    title: 'CheckboxEditor',
-  }),
-  docs({
-    component: DialogDocs,
-    parent: 'section:react-components',
-    path: '/components/dialog',
-    title: 'Dialog',
-  }),
-  docs({
-    component: DropdownMenuDocs,
-    parent: 'section:react-components',
-    path: '/components/dropdown-menu',
-    title: 'DropdownMenu',
-  }),
-  docs({
-    component: EnumEditorDocs,
-    parent: 'section:react-components',
-    path: '/components/enum-editor',
-    title: 'EnumEditor',
-  }),
-  docs({
-    component: ImageDocs,
-    parent: 'section:react-components',
-    path: '/components/image',
-    title: 'Image',
-  }),
-  docs({
-    component: MenuDocs,
-    parent: 'section:react-components',
-    path: '/components/menu',
-    title: 'Menu',
-  }),
-  docs({
-    component: MermaidDocs,
-    parent: 'section:react-components',
-    path: '/components/mermaid',
-    title: 'Mermaid',
-  }),
-  docs({
-    component: NotificationDocs,
-    parent: 'section:react-components',
-    path: '/components/notification',
-    title: 'Notification',
-  }),
-  docs({
-    component: NumberEditorDocs,
-    parent: 'section:react-components',
-    path: '/components/number-editor',
-    title: 'NumberEditor',
-  }),
-  docs({
-    component: OptionGroupDocs,
-    parent: 'section:react-components',
-    path: '/components/option-group',
-    title: 'OptionGroup',
-  }),
-  docs({
-    component: OverlayProviderDocs,
-    parent: 'section:react-components',
-    path: '/components/overlay-provider',
-    title: 'OverlayProvider',
-  }),
-  docs({
-    component: TableDocs,
-    parent: 'section:react-components',
-    path: '/components/table',
-    title: 'Table',
-  }),
-  docs({
-    component: TagDocs,
-    parent: 'section:react-components',
-    path: '/components/tag',
-    title: 'Tag',
-  }),
-  docs({
-    component: TagsEditorDocs,
-    parent: 'section:react-components',
-    path: '/components/tags-editor',
-    title: 'TagsEditor',
-  }),
-  docs({
-    component: TextEditorDocs,
-    parent: 'section:react-components',
-    path: '/components/text-editor',
-    title: 'TextEditor',
-  }),
-  docs({
-    component: ToggleEditorDocs,
-    parent: 'section:react-components',
-    path: '/components/toggle-editor',
-    title: 'ToggleEditor',
-  }),
-  docs({
-    component: ToolbarDocs,
-    parent: 'section:react-components',
-    path: '/components/toolbar',
-    title: 'Toolbar',
-  }),
-  docs({
-    component: TooltipDocs,
-    parent: 'section:react-components',
-    path: '/components/tooltip',
-    title: 'Tooltip',
-  }),
-
-  docs({
-    component: HomeDoc,
-    path: 'section:developer-tooling',
-    section: true,
-    title: 'Development & Tooling',
-  }),
-  docs({
-    component: CliDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/cli',
-    title: 'CLI',
-  }),
-  docs({
-    component: EslintDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/eslint',
-    title: 'ESLint',
-  }),
-  docs({
-    component: CssLintingDocs,
-    parent: 'section:developer-tooling',
-    path: '/css-linting',
-    title: 'CSS Linting',
-  }),
-  docs({
-    component: MarkdownLintingDocs,
-    parent: 'section:developer-tooling',
-    path: '/markdown-linting',
-    title: 'Markdown Linting',
-  }),
-  docs({
-    component: ComplianceDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/compliance',
-    title: 'Component Compliance',
-  }),
-  docs({
-    component: TypeScriptDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/typescript',
-    title: 'TypeScript',
-  }),
-  docs({
-    component: BuildPluginsDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/build-plugins',
-    title: 'Build Plugins & Serve',
-  }),
-  docs({
-    component: TestingDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/testing',
-    title: 'Testing & Visual Snapshots',
-  }),
-  docs({
-    component: ReviewDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/review',
-    title: 'Code Review',
-  }),
-  docs({
-    component: AiDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/ai',
-    title: 'AI Guidance',
-  }),
-  docs({
-    component: WorkspacesDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/workspaces',
-    title: 'Workspaces',
-  }),
-
-  docs({
-    component: CiDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/ci',
-    title: 'Portable CI contract',
-  }),
-  docs({
-    component: ContributingDoc,
-    markdown: true,
-    parent: 'section:developer-tooling',
-    path: '/contributing',
-    title: 'Contributing',
-  }),
-] satisfies DocRoute[]
-
-export const defaultRoute = routes.find(route => route.default) || routes[0]
+/** Navigation shared by the live application and static site. */
+export const navigation = buildDocumentationNavigation(routes.map(route => ({
+  href: route.path,
+  parent: route.parent,
+  section: route.section,
+  title: route.title.split('/').pop() ?? route.title,
+})))

@@ -378,31 +378,16 @@ export class Router extends Component<Props> {
     const currentURL = this.#pendingPopstateRenderPathSearch ??
       this.props.url ??
       (this.#mounted ? Router.windowURL : '')
-    const route = React.Children.toArray(this.props.children).find(child => {
-      if (!React.isValidElement(child) || child.type !== Router.Route) return false
-
-      const template = (child.props as Route<unknown>['props']).template
-
-      // Handle wildcard route - always matches, don't parse
-      if (WILDCARD_ROUTES.includes(template)) return true
-
-      // Handle static routes (exact path matches)
-      if (template === currentURL) return true
-
-      // Handle dynamic routes (using parseTemplateURI)
-      return !!parseTemplateURI(currentURL, template)
-    }) as React.ReactElement<Route<unknown>['props']> | undefined
-
-    if (route) {
-      const { children, redirectTo, template } = route.props as Route<unknown>['props']
-
-      const params = WILDCARD_ROUTES.includes(template)
-        ? {} // Wildcard routes don't have params to parse
-        : parseTemplateURI(currentURL, template) || {}
+    for (const child of React.Children.toArray(this.props.children)) {
+      if (!React.isValidElement<Route<unknown>['props']>(child) || child.type !== Router.Route) continue
+      const { children, redirectTo, template } = child.props
+      const params = WILDCARD_ROUTES.includes(template) ? {} : parseTemplateURI(currentURL, template)
+      if (!params && template !== currentURL) continue
 
       if (redirectTo) return <Router.Redirect to={redirectTo} />
-      if (typeof children === 'function') return this.#renderGuardedRoute(children(params))
+      if (typeof children === 'function') return this.#renderGuardedRoute(children(params ?? {}))
       if (React.isValidElement(children)) return this.#renderGuardedRoute(children)
+      return null
     }
 
     return null

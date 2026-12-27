@@ -1,6 +1,5 @@
-import { buildDocumentationNavigation } from 'basis/react'
 import { describe, expect, test } from 'bun:test'
-import { routes } from './routes'
+import { navigation, routes } from './routes'
 
 /**
  * Routes that must remain addressable after the monorepo documentation
@@ -78,13 +77,6 @@ describe('docs routes', () => {
   })
 
   test('publishes the exact top-level section order', () => {
-    const navigation = buildDocumentationNavigation(routes.map(route => ({
-      href: route.path,
-      parent: route.parent,
-      section: route.section,
-      title: route.title,
-    })))
-
     expect(navigation.map(entry => entry.title)).toEqual([
       'Philosophy',
       'Getting Started',

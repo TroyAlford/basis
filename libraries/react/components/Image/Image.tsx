@@ -1,6 +1,7 @@
 import type * as React from 'react'
 import { Align } from '../../types/Align'
 import { Size } from '../../types/Size'
+import { LatestOperation } from '../../utilities/LatestOperation'
 import { loadImage } from '../../utilities/loadImage'
 import { Component } from '../Component/Component'
 
@@ -87,22 +88,34 @@ export class Image extends Component<Props, HTMLDivElement, State> {
     return baseAttributes
   }
 
+  readonly #operation = new LatestOperation()
+
   componentDidMount(): void {
+    super.componentDidMount()
     this.loadImage()
   }
 
-  componentDidUpdate(prevProps: Props): void {
+  componentDidUpdate(prevProps: Props, prevState: State): void {
+    super.componentDidUpdate(prevProps, prevState)
     if (prevProps.src !== this.props.src) {
       this.loadImage()
     }
   }
 
+  override componentWillUnmount(): void {
+    this.#operation.invalidate()
+    super.componentWillUnmount()
+  }
+
   /** Loads an image and updates the component state when it's ready. */
   private loadImage = async (): Promise<void> => {
     const { src } = this.props
+    const current = this.#operation.start()
 
     await this.setState({ error: false, loading: true })
+    if (!current()) return
     const image = await loadImage(src)
+    if (!current()) return
     if (this.props.size === Size.Natural && image) {
       this.rootNode.style.height = `${image.height}px`
       this.rootNode.style.width = `${image.width}px`

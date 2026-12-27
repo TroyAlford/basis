@@ -1,7 +1,6 @@
 import * as React from 'react'
 import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
 import type { PathOf } from '../../../utilities/types/PathOf'
-import type { Mixin } from '../../types/Mixin'
 import { Pin } from '../../types/Pin'
 import { SortDirection } from '../../types/SortDirection'
 import { TextAlign } from '../../types/TextAlign'
@@ -30,32 +29,39 @@ interface Props<T> {
   selectedRows?: Iterable<TableKey>,
 }
 
+interface ColumnState<T> {
+  /** Effective column properties, including the table-managed sort direction. */
+  column: ColumnProps<T, PathOf<T>>,
+  /** Last consumer-declared direction, used to distinguish a new sort request. */
+  declaredSortDirection: SortDirection | null | undefined,
+}
+
 interface State<T> {
-  definitions?: Map<PathOf<T>, ColumnProps<T, PathOf<T>>>,
-  prevChildren?: React.ReactNode,
-  states?: Map<PathOf<T>, Partial<ColumnProps<T, PathOf<T>>>>,
+  /** Normalized input used for controlled reads and uncontrolled dirty checks. */
+  baseline: Map<TableKey, T>,
+  /** Effective descriptors in declaration order, keyed by field. */
+  columns: Map<PathOf<T>, ColumnState<T>>,
+  /** Working rows for an uncontrolled table. */
+  current: Map<TableKey, T>,
+  /** Whether the last normalization required explicit row keys. */
+  enableRowSelection?: boolean,
+  /** Source of the normalized rows, retained to avoid consuming an iterator twice. */
+  input?: TableRows<T>,
+  /** Effective row key field used during normalization. */
+  keyField?: PathOf<T>,
 }
 
 /**
- * Compare two column definitions without traversing ReactNode titles.
- *
- * `onKeyDown` is a Component-owned default rather than a column declaration;
- * `Component.defaultProps` creates it fresh on every read, so it must not make
- * an otherwise unchanged column look changed.
- * @param one - The next definition.
- * @param two - The previous definition.
- * @returns Whether every declared value is the same reference or primitive.
+ * Compare declared values by reference, including React titles and cell classes.
+ * @param one - The next column.
+ * @param two - The previous column.
+ * @returns Whether the previous descriptor can be reused.
  */
 function columnEquals(one: object, two: object): boolean {
-  const keys = new Set([...Object.keys(one), ...Object.keys(two)])
-
-  for (const key of keys) {
-    if (key === 'onKeyDown') continue
-    if (!(key in one) || !(key in two)) return false
-    if ((one as Record<string, unknown>)[key] !== (two as Record<string, unknown>)[key]) return false
-  }
-
-  return true
+  const keys = Object.keys(one)
+  return keys.length === Object.keys(two).length && keys.every(key => (
+    Object.hasOwn(two, key) && Object.is(one[key], two[key])
+  ))
 }
 
 export class Table<T extends object = { id: string }>
@@ -66,12 +72,6 @@ export class Table<T extends object = { id: string }>
   static ColumnType = ColumnType
   static HeaderCell = HeaderCell
 
-  private columnCache = new WeakMap<object, ColumnProps<T, PathOf<T>>>()
-
-  static get mixins(): Set<Mixin> {
-    return super.mixins
-  }
-
   static get defaultProps() {
     return {
       ...super.defaultProps,
@@ -80,12 +80,15 @@ export class Table<T extends object = { id: string }>
   }
   override get defaultState(): State<T> & Editor<TableRows<T>>['state'] {
     const base = super.defaultState
+    const current = Table.toRows(this.props, base.current)
     return {
       ...base,
-      current: this.toRows(base.current),
-      definitions: new Map<PathOf<T>, ColumnProps<T, PathOf<T>>>(),
-      prevChildren: null,
-      states: new Map<PathOf<T>, Partial<ColumnProps<T, PathOf<T>>>>(),
+      baseline: current,
+      columns: new Map(),
+      current,
+      enableRowSelection: this.props.enableRowSelection,
+      input: base.current,
+      keyField: this.props.idField ?? this.props.keyField,
     }
   }
 
@@ -94,8 +97,20 @@ export class Table<T extends object = { id: string }>
    * @returns The current rows keyed by {@link TableKey}.
    */
   override get current(): Map<TableKey, T> {
-    const value = super.current
-    return value instanceof Map ? value : this.toRows(value)
+    return this.controlled ? this.state.baseline : this.state.current
+  }
+
+  /**
+   * Normalize replacement rows before committing them through the Editor.
+   * @param value - Complete map or iterable of rows.
+   * @returns Completion of the uncontrolled replacement.
+   */
+  override replaceCurrent(value: TableRows<T>): Promise<void> {
+    return super.replaceCurrent(this.controlled ? value : Table.toRows(this.props, value))
+  }
+
+  override get dirty(): boolean {
+    return !this.controlled && !deepEquals(this.current, this.state.baseline)
   }
 
   shouldComponentUpdate(nextProps: Props<T>, nextState: State<T>): boolean {
@@ -106,19 +121,18 @@ export class Table<T extends object = { id: string }>
   }
 
   /**
-   * The field used to derive row keys for iterable inputs.
-   * @returns The configured id field path.
+   * Derive the row key from the configured field for iterable inputs.
+   * @param props - Row key configuration.
+   * @param row - Row to identify.
+   * @param index - Fallback position for unkeyed rows.
+   * @returns The row key.
    */
-  private get idField(): PathOf<T> {
-    return this.props.idField ?? this.props.keyField ?? ('id' as PathOf<T>)
-  }
-
-  private keyFor(row: T, index: number): TableKey {
-    const field = this.idField
+  private static keyFor<T extends object>(props: Props<T>, row: T, index: number): TableKey {
+    const field = props.idField ?? props.keyField ?? ('id' as PathOf<T>)
     const value = get(row, field)
 
     if (value === undefined) {
-      if (this.props.enableRowSelection) {
+      if (props.enableRowSelection) {
         throw new Error(
           `Table: row ${index} has no "${String(field)}" value required for row selection`,
         )
@@ -137,17 +151,19 @@ export class Table<T extends object = { id: string }>
 
   /**
    * Normalize any supported row input into the internal keyed map.
+   * Derive the row key from the configured field for iterable inputs.
+   * @param props - Row key configuration.
    * @param rows - A map, iterable, or undefined.
    * @returns The keyed row map.
    */
-  private toRows(rows: TableRows<T> | undefined): Map<TableKey, T> {
+  private static toRows<T extends object>(props: Props<T>, rows: TableRows<T> | undefined): Map<TableKey, T> {
     if (rows instanceof Map) return rows
     if (!rows) return new Map()
 
     const result = new Map<TableKey, T>()
     let index = 0
     for (const row of rows) {
-      result.set(this.keyFor(row, index), row)
+      result.set(Table.keyFor(props, row, index), row)
       index += 1
     }
     return result
@@ -182,69 +198,46 @@ export class Table<T extends object = { id: string }>
     }
   }
 
-  static getDerivedStateFromProps<T extends object>(nextProps: Props<T>, prevState: State<T>): State<T> {
-    // Recompute definitions if children changed
-    if (nextProps.children !== prevState.prevChildren) {
-      const previousDefinitions = prevState.definitions ?? new Map<PathOf<T>, ColumnProps<T, PathOf<T>>>()
-      const states = new Map(prevState.states ?? new Map<PathOf<T>, Partial<ColumnProps<T, PathOf<T>>>>())
-      const definitions = new Map<PathOf<T>, ColumnProps<T, PathOf<T>>>()
-
-      React.Children.toArray(nextProps.children)
-        .filter(child => React.isValidElement(child))
-        .forEach(child => {
-          // Get the defaultProps from the component class
-          const ComponentClass = child.type as typeof Column
-          const defaultProps = ComponentClass.defaultProps || {}
-          const childProps = child.props as ColumnProps<T, PathOf<T>>
-
-          // Merge defaultProps with actual props
-          const definition = {
-            ...defaultProps,
-            ...childProps,
-          } as ColumnProps<T, PathOf<T>>
-          const { field } = definition
-
-          definitions.set(field, definition)
-          const previous = previousDefinitions.get(field)
-          const current = states.get(field)
-          const unchanged = current !== undefined
-            && previous !== undefined
-            && columnEquals(definition, previous)
-
-          /*
-           * Sorting is table state, so a rerender preserves it while the
-           * consumer's declaration is unchanged. When the consumer declares a
-           * new sort direction, that declaration wins.
-           */
-          const preserveSort = previous !== undefined
-            && current !== undefined
-            && definition.sortDirection === previous.sortDirection
-          const sortDirection = preserveSort && current ? current.sortDirection : definition.sortDirection
-
-          /*
-           * Reuse the previous state object for an unchanged declaration so
-           * body cells keep stable column props during selection updates.
-           */
-          const nextState = unchanged && current && sortDirection === current.sortDirection
-            ? current
-            : { ...definition, sortDirection }
-
-          states.set(field, nextState)
-        })
-
-      // Drop state for columns the consumer removed.
-      for (const field of states.keys()) {
-        if (!definitions.has(field)) states.delete(field)
-      }
-
-      return {
-        definitions,
-        prevChildren: nextProps.children,
-        states,
-      }
-    }
-
-    return null
+  /**
+   * Reconcile the row input and column declarations. A changed declared sort
+   * direction takes precedence over the table's current sort. Reuse unchanged
+   * descriptors so selection updates do not rerender custom body cells.
+   * @param props - Incoming table properties.
+   * @param state - Previous table state.
+   * @returns The normalized rows and effective columns.
+   */
+  static getDerivedStateFromProps<T extends object>(
+    props: Props<T> & Editor<TableRows<T>>['props'],
+    state: State<T>,
+  ): State<T> {
+    const input = props.value !== undefined ? props.value : props.initialValue
+    const keyField = props.idField ?? props.keyField
+    const { enableRowSelection } = props
+    const sameInput = input === state.input
+    const samePolicy = keyField === state.keyField && enableRowSelection === state.enableRowSelection
+    // Re-key repeatable collections from their original rows, including duplicate keys.
+    const oneShot = input && !(input instanceof Map || input instanceof Set || Array.isArray(input))
+    const baseline = sameInput && samePolicy
+      ? state.baseline
+      : Table.toRows(props, sameInput && oneShot ? state.baseline.values() : input)
+    const columns = new Map<PathOf<T>, ColumnState<T>>()
+    React.Children.forEach(props.children, child => {
+      if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
+      const defaults = (child.type as typeof Column).defaultProps
+      const declaration = { ...defaults, ...child.props }
+      const { field, sortDirection: declaredSortDirection } = declaration
+      const previous = state.columns.get(field)
+      // An unchanged declaration leaves the table's active sort in place.
+      const sameSort = previous && previous.declaredSortDirection === declaredSortDirection
+      const sortDirection = sameSort
+        ? previous.column.sortDirection
+        : declaredSortDirection
+      const column = { ...declaration, sortDirection }
+      columns.set(field, sameSort && columnEquals(column, previous.column)
+        ? previous
+        : { column, declaredSortDirection })
+    })
+    return { ...state, baseline, columns, enableRowSelection, input, keyField }
   }
 
   /**
@@ -264,50 +257,26 @@ export class Table<T extends object = { id: string }>
 
     const nextRow = clone(row)
     set(nextRow as object, cell.props.field, value)
-    const next = clone(data)
+    const next = new Map(data)
     next.set(rowKey, nextRow)
     void this.handleChange(next)
   }
 
   private handleColumnChange = (change: ColumnProps<T, PathOf<T>>) => {
-    const { states } = this.state
-    const field = change.field
-    const state = states.get(field)
-
-    // If sort direction changed, clear other columns' sort directions
-    if (state.sortDirection !== change.sortDirection) {
-      states.forEach(column => {
-        if (column.field === field) {
-          column.sortDirection = change.sortDirection
-        } else {
-          column.sortDirection = null
+    void this.setState(({ columns }) => {
+      const next = new Map(columns)
+      for (const [field, state] of columns) {
+        const sortDirection = field === change.field ? change.sortDirection : null
+        if (state.column.sortDirection !== sortDirection) {
+          next.set(field, { ...state, column: { ...state.column, sortDirection } })
         }
-      })
-
-      /*
-       * Sorting mutates the existing column state, so cached column props must
-       * be rebuilt before the next render sees the new direction.
-       */
-      this.columnCache = new WeakMap<object, ColumnProps<T, PathOf<T>>>()
-      this.forceUpdate()
-    }
+      }
+      return { columns: next }
+    })
   }
 
   get columns(): ColumnProps<T, PathOf<T>>[] {
-    const { states = new Map() } = this.state
-
-    const columns: ColumnProps<T, PathOf<T>>[] = []
-    for (const [, state] of states) {
-      let column = this.columnCache.get(state)
-
-      if (!column) {
-        column = { ...state } as ColumnProps<T, PathOf<T>>
-        this.columnCache.set(state, column)
-      }
-
-      columns.push(column)
-    }
-
+    const columns = Array.from(this.state.columns.values(), state => state.column)
     // Sort columns by pin priority: Left → Unpinned → Right
     return sortBy(columns, column => {
       switch (column.pin) {

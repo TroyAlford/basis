@@ -219,6 +219,18 @@ describe('Table selection', () => {
     expect(onStateChange).not.toHaveBeenCalled()
   })
 
+  test('validates missing keys when selection is enabled on the same input', async () => {
+    const { Table: MissingIdTable } = TypedTable.of<{ id?: number, name: string }>()
+    const rows = [{ name: 'Alpha' }]
+    const rendered = await render(<ErrorBoundary><MissingIdTable value={rows} /></ErrorBoundary>)
+    await rendered.update(
+      <ErrorBoundary>
+        <MissingIdTable enableRowSelection selectedRows={[]} value={rows} onStateChange={mock()} />
+      </ErrorBoundary>,
+    )
+    expect(rendered.node.textContent).toContain('required for row selection')
+  })
+
   test('requires controlled selection props when enabled', async () => {
     const missingState = await render(
       <ErrorBoundary>

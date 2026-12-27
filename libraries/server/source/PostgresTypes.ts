@@ -1,4 +1,4 @@
-import type { ScalarFieldType } from './EntityDefinitions'
+import type { EffectiveFieldDefinition, FieldDefinition, ScalarFieldType } from './EntityDefinitions'
 
 /**
  * Resolve the canonical PostgreSQL scalar type for one authored field kind.
@@ -20,6 +20,38 @@ export function postgresScalarType(type: ScalarFieldType): string {
     case 'Timestamp': return 'timestamptz'
     default: throw new Error(`Unsupported PostgreSQL scalar type: ${String(type)}`)
   }
+}
+
+/**
+ * Resolve the PostgreSQL array type for one array field.
+ * @param items - Array element kind.
+ * @returns The native PostgreSQL array type.
+ */
+export function postgresArrayType(items: ScalarFieldType): string {
+  return `${postgresScalarType(items)}[]`
+}
+
+/**
+ * @param items - Array element kind.
+ * @returns An empty array with its required cast.
+ */
+export function postgresEmptyArray(items: ScalarFieldType): string {
+  return `ARRAY[]::${postgresArrayType(items)}`
+}
+
+/**
+ * Resolve the PostgreSQL type for a stored field.
+ * @param field - Effective physical field definition.
+ * @returns The PostgreSQL type name, or undefined for absent or navigation fields.
+ */
+export function postgresFieldType(field: EffectiveFieldDefinition): string
+export function postgresFieldType(field: FieldDefinition | undefined): string | undefined
+export function postgresFieldType(field: FieldDefinition | undefined): string | undefined {
+  if (!field || field.type === 'Collection' || field.type === 'Inverse') return undefined
+  if (field.type === 'Entity' || field.type === 'Enum') return 'text'
+  if (field.type === 'Array') return postgresArrayType(field.items.type)
+  if (field.type === 'JSON') return 'jsonb'
+  return postgresScalarType(field.type)
 }
 
 /**
