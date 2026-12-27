@@ -111,7 +111,7 @@ export abstract class Component<
 
   static get defaultProps(): Partial<TProps> {
     return {
-      onKeyDown: () => undefined,
+      onKeyDown: noop,
       theme: undefined,
       ...Array.from(this.mixins).reduce((props, mixin) => ({
         ...props, ...mixin.defaultProps,
@@ -216,9 +216,8 @@ export abstract class Component<
   }
 
   get mixins(): Mixin<Props>[] {
-    return Array.from((this.constructor as typeof Component).mixins)
-      // ensure post mixins are applied last
-      .sort((a, b) => (a.post && !b.post ? 1 : -1))
+    const mixins = Array.from((this.constructor as typeof Component).mixins)
+    return [...mixins.filter(mixin => !mixin.post), ...mixins.filter(mixin => mixin.post)]
   }
 
   /**

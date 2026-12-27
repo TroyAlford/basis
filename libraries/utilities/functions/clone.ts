@@ -1,35 +1,48 @@
 /**
- * Clone an object.
- * @param value the value to clone
- * @returns the cloned value
+ * Clone structural values, preserving Map keys, Set membership and enumerable record data.
+ * @param value - Value to copy.
+ * @returns The cloned value.
  */
 export function clone<V = object>(value: V): V {
-  if (typeof value !== 'object' || value === null) return value
-  if (Array.isArray(value)) return value.map(item => clone(item)) as V
-  if (value instanceof Date) return new Date(value.getTime()) as V
-  if (value instanceof RegExp) return new RegExp(value.source, value.flags) as V
-  if (value instanceof Map) {
-    const result = new Map()
-    for (const [key, item] of value) result.set(clone(key), clone(item))
-    return result as V
-  }
-  if (value instanceof Set) {
-    const result = new Set()
-    for (const item of value) result.add(clone(item))
-    return result as V
+  const ancestors = new WeakMap<object, object>()
+  const pending: [object, object?][] = []
+  const copy = (source: unknown): unknown => {
+    if (source === null || typeof source !== 'object') return source
+    if (ancestors.has(source)) return ancestors.get(source)
+    if (source instanceof Date) return new Date(source.getTime())
+    if (source instanceof RegExp) return new RegExp(source.source, source.flags)
+    if (source instanceof Set) return new Set(source)
+    const map = source instanceof Map
+    const result = map ? new Map()
+      : Array.isArray(source) ? new Array(source.length)
+        : Object.getPrototypeOf(source) === null ? Object.create(null) : {}
+    pending.push([source, result])
+    return result
   }
 
-  const cloned = {} as V
-  const queue: { source: object, target: object }[] = [{ source: value, target: cloned as object }]
-  for (const { source, target } of queue) {
+  const cloned = copy(value)
+  for (let frame = pending.pop(); frame; frame = pending.pop()) {
+    const [source, target] = frame
+    if (!target) {
+      ancestors.delete(source)
+      continue
+    }
+
+    // Keep back-edges within this branch, then release the copy before visiting siblings.
+    ancestors.set(source, target)
+    pending.push([source])
+    if (source instanceof Map && target instanceof Map) {
+      for (const [key, item] of source) target.set(key, copy(item))
+      continue
+    }
     for (const key of Object.keys(source)) {
-      const item = (source as Record<string, unknown>)[key]
-      const plain = item !== null && typeof item === 'object' && !Array.isArray(item)
-        && !(item instanceof Date || item instanceof RegExp || item instanceof Map || item instanceof Set)
-      const copy = plain ? {} : clone(item)
-      Object.defineProperty(target, key, { configurable: true, enumerable: true, value: copy, writable: true })
-      if (plain) queue.push({ source: item, target: copy as object })
+      Object.defineProperty(target, key, {
+        configurable: true,
+        enumerable: true,
+        value: copy(source[key]),
+        writable: true,
+      })
     }
   }
-  return cloned
+  return cloned as V
 }

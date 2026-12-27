@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { LatestOperation } from '../../utilities/LatestOperation'
 
 interface Props {
   children: React.ReactNode | Promise<React.ReactNode>,
@@ -13,7 +14,7 @@ interface State {
 export class Await extends React.Component<Props, State> {
   static displayName = 'Await'
 
-  #resolveToken = 0
+  readonly #operation = new LatestOperation()
 
   state: State = {
     loaded: false,
@@ -29,6 +30,8 @@ export class Await extends React.Component<Props, State> {
     }
   }
 
+  override componentWillUnmount(): void { this.#operation.invalidate() }
+
   #isThenable(value: unknown): value is Promise<React.ReactNode> {
     return (
       typeof value === 'object'
@@ -40,10 +43,9 @@ export class Await extends React.Component<Props, State> {
 
   async #resolveChildren(): Promise<void> {
     const raw = this.props.children
-    const myToken = ++this.#resolveToken
+    const current = this.#operation.start()
 
     if (!this.#isThenable(raw)) {
-      if (myToken !== this.#resolveToken) return
       this.setState({
         children: raw as React.ReactNode,
         loaded: true,
@@ -51,14 +53,12 @@ export class Await extends React.Component<Props, State> {
       return
     }
 
-    if (myToken !== this.#resolveToken) return
-
     if (this.state.loaded) {
       this.setState({ loaded: false })
     }
 
     const resolved = await raw
-    if (myToken !== this.#resolveToken) return
+    if (!current()) return
     this.setState({
       children: resolved,
       loaded: true,

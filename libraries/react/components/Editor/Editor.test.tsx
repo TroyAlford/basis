@@ -134,6 +134,7 @@ describe('Editor', () => {
           c: string,
         },
       },
+      secondary?: { c: string },
     }
 
     class NestedEditor extends Editor<NestedValue> {
@@ -148,6 +149,37 @@ describe('Editor', () => {
         return <div data-value={JSON.stringify(this.current)} />
       }
     }
+
+    test('changes only the requested field when two paths share a record', async () => {
+      const shared = { c: 'A' }
+      const initialValue = { a: { b: shared }, secondary: shared }
+      const onChange = mock()
+      const { instance } = await render<NestedEditor>(<NestedEditor initialValue={initialValue} onChange={onChange} />)
+      await instance.testHandleField('B', 'a.b.c')
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onChange).toHaveBeenCalledWith({ a: { b: { c: 'B' } }, secondary: { c: 'A' } }, '', instance)
+      expect(shared.c).toBe('A')
+    })
+
+    test('isolates edits inside a class-backed field and reports the new value', async () => {
+      class Profile { c = 'initial' }
+      const initialValue = { a: { b: new Profile() } }
+      const onChange = mock()
+      const { instance } = await render<NestedEditor>(<NestedEditor initialValue={initialValue} onChange={onChange} />)
+      await instance.testHandleField('initial', 'a.b.c')
+      expect(instance.dirty).toBe(false)
+      expect(onChange).not.toHaveBeenCalled()
+      await instance.testHandleField('updated', 'a.b.c')
+      expect(initialValue.a.b.c).toBe('initial')
+      expect(instance.current.a.b.c).toBe('updated')
+      expect(instance.dirty).toBe(true)
+      expect(onChange).toHaveBeenCalledWith(instance.current, '', instance)
+      await instance.testHandleField('initial', 'a.b.c')
+      expect(instance.dirty).toBe(false)
+      expect(initialValue.a.b.c).toBe('initial')
+      expect(onChange).toHaveBeenCalledTimes(2)
+      expect(onChange).toHaveBeenLastCalledWith(instance.current, '', instance)
+    })
 
     test('handles nested field updates', async () => {
       const initialValue = {

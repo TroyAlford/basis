@@ -83,8 +83,8 @@ export class AutoCompleteDocs extends DocumentationPage<State> {
           <h2>Key Features</h2>
           <ul>
             <li><strong>Generic Type Support</strong>: Works with any data type through TypeScript generics</li>
-            <li><strong>Async Search</strong>: Built-in support for async search operations with abort controllers</li>
-            <li><strong>Debounced Input</strong>: Configurable debouncing to prevent excessive API calls</li>
+            <li><strong>Async Search</strong>: Only the latest query can publish results, including while a new query is waiting to run</li>
+            <li><strong>Debounced Input</strong>: Search starts after 250 ms without further typing</li>
             <li><strong>Keyboard Navigation</strong>: Full keyboard support with arrow keys, Enter, and Escape</li>
             <li><strong>Loading States</strong>: Built-in loading, error, and empty state handling</li>
             <li><strong>Flexible Rendering</strong>: Custom option rendering with sensible defaults</li>

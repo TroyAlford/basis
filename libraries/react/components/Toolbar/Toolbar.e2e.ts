@@ -1,0 +1,37 @@
+import { expect } from 'bun:test'
+import { e2e } from '../../../testing'
+
+e2e('maintains declared visual and tab order after inserting and removing toolbar actions', async ({ browser }) => {
+  await browser.visit('/toolbar', async page => {
+    const wide = page.getByRole('toolbar').first()
+    const narrow = page.getByRole('toolbar').last()
+    const toggle = page.getByRole('button', { name: 'Toggle' })
+    const trigger = narrow.getByRole('button', { name: 'More actions' })
+    await trigger.waitFor()
+    await toggle.click()
+    const first = wide.getByRole('button', { name: 'A' })
+    const second = wide.getByRole('button', { name: 'B' })
+    await first.waitFor()
+    expect((await first.boundingBox())?.x).toBeLessThan((await second.boundingBox())?.x)
+    await first.focus()
+    await page.keyboard.press('Tab')
+    expect(await second.evaluate(button => button === document.activeElement)).toBe(true)
+
+    await trigger.click()
+    const menu = narrow.getByRole('menu')
+    const top = menu.getByRole('button', { name: 'First action' })
+    const bottom = menu.getByRole('button', { name: 'Second action' })
+    await top.waitFor()
+    expect((await top.boundingBox())?.y).toBeLessThan((await bottom.boundingBox())?.y)
+    await top.focus()
+    await page.keyboard.press('Tab')
+    expect(await bottom.evaluate(button => button === document.activeElement)).toBe(true)
+    await page.keyboard.press('Escape')
+    await toggle.click()
+    await first.waitFor({ state: 'detached' })
+    expect(await wide.getByRole('button').allTextContents()).toEqual(['B'])
+    await trigger.click()
+    await bottom.waitFor()
+    expect(await menu.getByRole('button').allTextContents()).toEqual(['Second action'])
+  })
+})

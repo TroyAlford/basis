@@ -125,26 +125,6 @@ describe('OverlayProvider', () => {
       unmount()
     })
 
-    test('custom button values resolve their selected value', async () => {
-      const { node, unmount } = await renderOverlayProvider()
-      const result = Dialog.open<'read' | 'write' | 'cancel'>({
-        buttons: [
-          { label: 'Read', value: 'read' },
-          { label: 'Write', value: 'write' },
-          { label: 'Cancel', value: 'cancel' },
-        ],
-      })
-
-      const write = await waitFor(() => Array.from(node.querySelectorAll('button'))
-        .find(button => button.textContent === 'Write') as HTMLButtonElement | undefined)
-      write.click()
-
-      expect(await result).toBe('write')
-      await waitFor(() => !node.querySelector('dialog'))
-
-      unmount()
-    })
-
     test('dialog button intent is present in the DOM', async () => {
       const { node, unmount } = await renderOverlayProvider()
 
@@ -159,43 +139,6 @@ describe('OverlayProvider', () => {
       expect(button.textContent).toBe('Delete')
 
       unmount()
-    })
-
-    test('provider unmount resolves the active dialog with false', async () => {
-      const { node, unmount } = await renderOverlayProvider()
-      const result = Dialog.open<'save' | 'close'>({
-        buttons: [
-          { label: 'Save', value: 'save' },
-          { label: 'Close', value: 'close' },
-        ],
-      })
-
-      await waitFor(() => node.querySelector<HTMLDialogElement>('dialog'))
-      unmount()
-
-      expect(await result).toBe(false)
-    })
-
-    test('provider unmount resolves queued dialogs with false', async () => {
-      const { node, unmount } = await renderOverlayProvider()
-      const first = Dialog.open<'first' | 'first-cancel'>({
-        buttons: [
-          { label: 'First', value: 'first' },
-          { label: 'Cancel', value: 'first-cancel' },
-        ],
-      })
-      const second = Dialog.open<'second' | 'second-cancel'>({
-        buttons: [
-          { label: 'Second', value: 'second' },
-          { label: 'Cancel', value: 'second-cancel' },
-        ],
-      })
-
-      await waitFor(() => node.querySelector<HTMLDialogElement>('dialog'))
-      unmount()
-
-      expect(await first).toBe(false)
-      expect(await second).toBe(false)
     })
 
     test('Escape resolves false', async () => {

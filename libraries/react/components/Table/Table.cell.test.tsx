@@ -3,6 +3,8 @@ import { Button, CellContent, Column as StaticColumn, ColumnType, TypedTable } f
 import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
+import { SortBy } from '../../types/SortBy'
+import { TextAlign } from '../../types/TextAlign'
 
 interface Person {
   id: number,
@@ -71,6 +73,36 @@ const ProjectTextCell = ({ value }: CellProps<string, Project, 'title'>): React.
 )
 
 describe('Table custom cells', () => {
+  test('applies built-in column defaults and allows declaration overrides', () => {
+    const columns = [
+      Column.Boolean({ field: 'status' }),
+      Column.Date({ field: 'name' }),
+      Column.DateTime({ field: 'name' }),
+      Column.Enum({ field: 'name' }),
+      Column.Number({ field: 'id' }),
+      Column.Text({ field: 'name' }),
+      Column.Custom({ component: NameCell, field: 'name' }),
+    ]
+    const defaults = columns.map(column => {
+      if (!React.isValidElement<{ align: TextAlign, sortBy: SortBy, type: ColumnType }>(column)) {
+        throw new Error('Expected a column declaration')
+      }
+      const { align, sortBy, type } = column.props
+      return [type, align, sortBy]
+    })
+    expect(defaults).toEqual([
+      [ColumnType.Boolean, TextAlign.Center, SortBy.Value],
+      [ColumnType.Date, TextAlign.Center, SortBy.Value],
+      [ColumnType.DateTime, TextAlign.Center, SortBy.Value],
+      [ColumnType.Enum, TextAlign.Left, SortBy.Name],
+      [ColumnType.Number, TextAlign.Right, SortBy.Value],
+      [ColumnType.Text, TextAlign.Left, SortBy.Name],
+      [ColumnType.Custom, TextAlign.Left, SortBy.Name],
+    ])
+    expect(StaticColumn.Number<Person, 'id'>({ align: TextAlign.Left, field: 'id', sortBy: SortBy.Name }).props)
+      .toMatchObject({ align: TextAlign.Left, sortBy: SortBy.Name, type: ColumnType.Number })
+  })
+
   test('exports the Custom column type', () => {
     expect(String(ColumnType.Custom)).toBe('custom')
   })

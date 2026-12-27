@@ -1,3 +1,5 @@
+import { cookiePairs, formatCookie } from '../../utilities/functions/cookie'
+
 /** Cookie attributes supported by the Basis cookie surface. */
 export interface CookieOptions {
   /** Domain attribute, e.g. `.example.com`. Omitted for host-only cookies. */
@@ -58,13 +60,8 @@ export class Cookies<Schema extends Record<string, string> = Record<string, stri
    */
   constructor(header: string | null = null) {
     this.#values = {}
-    if (!header) return
-    for (const part of header.split(';')) {
-      const separator = part.indexOf('=')
-      if (separator === -1) continue
-      const name = part.slice(0, separator).trim()
-      if (!name) continue
-      this.#values[name] = decodeCookieValue(part.slice(separator + 1).trim())
+    for (const [name, value] of cookiePairs(header)) {
+      if (name) this.#values[name] = decodeCookieValue(value)
     }
   }
 
@@ -125,7 +122,7 @@ export class Cookies<Schema extends Record<string, string> = Record<string, stri
  */
 export const serializeCookie = (change: CookieChange): string => {
   const { name, options = {}, value } = change
-  const parts = [`${name}=${encodeURIComponent(value)}`]
+  const parts: string[] = []
   if (options.domain) parts.push(`Domain=${options.domain}`)
   if (options.expires) parts.push(`Expires=${options.expires.toUTCString()}`)
   if (options.maxAgeSeconds !== undefined) parts.push(`Max-Age=${options.maxAgeSeconds}`)
@@ -134,5 +131,5 @@ export const serializeCookie = (change: CookieChange): string => {
   if (options.secure) parts.push('Secure')
   if (options.httpOnly) parts.push('HttpOnly')
   if (options.partitioned) parts.push('Partitioned')
-  return parts.join('; ')
+  return formatCookie(name, encodeURIComponent(value), parts)
 }

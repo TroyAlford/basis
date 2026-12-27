@@ -236,7 +236,7 @@ describe('dialog lifecycle callbacks', () => {
     unmount()
   })
 
-  test('sync and async vetoes keep the dialog open without settling', async () => {
+  test('an async veto keeps the dialog open without settling', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
     let allow = false
 

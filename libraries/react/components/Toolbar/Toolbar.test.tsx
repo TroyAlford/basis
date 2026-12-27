@@ -3,6 +3,7 @@ import * as React from 'react'
 import { render } from '../../testing/render'
 import { Button } from '../Button/Button'
 import { DropdownMenu } from '../DropdownMenu/DropdownMenu'
+import { TextEditor } from '../TextEditor/TextEditor'
 import { Toolbar } from './Toolbar'
 
 const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
@@ -158,6 +159,25 @@ describe('Toolbar', () => {
       expect(onActivate).toHaveBeenCalledTimes(1)
       expect(node.querySelector('.overflow > [role="menu"]')).toBeNull()
     })
+
+    for (const wrap of [false, true]) {
+      test(`keeps keyed children in order with one mount (wrap=${wrap})`, async () => {
+        const mounted = mock()
+        const editor = <TextEditor key="b" ref={mounted} initialValue="B" />
+        const { node, update } = await render(<Toolbar wrap={wrap}>{false}{editor}</Toolbar>)
+        await flush()
+        const input = node.querySelector('input')
+        expect(mounted).toHaveBeenCalledTimes(1)
+        await update(<Toolbar wrap={wrap}><Button key="a">A</Button>{editor}</Toolbar>)
+        await flush()
+        const order = Array.from(node.querySelectorAll('button, input'), element => element.tagName)
+        expect(order).toEqual(['BUTTON', 'INPUT'])
+        await update(<Toolbar wrap={wrap}>{false}{editor}</Toolbar>)
+        await flush()
+        expect(node.querySelector('input')).toBe(input)
+        expect(mounted).toHaveBeenCalledTimes(1)
+      })
+    }
 
     test('trims dividers at the overflow boundary', async () => {
       mockLayout(element => {
