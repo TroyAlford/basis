@@ -1,7 +1,7 @@
 import type { DocumentationEntry } from 'basis/react'
-import { ApplicationBase, Basis, buildDocumentationNavigation, Documentation, Theme } from 'basis/react'
+import { ApplicationBase, Basis, Documentation, Theme } from 'basis/react'
 import type { ComponentType, ReactNode } from 'react'
-import { routes } from '../routes.ts'
+import { navigation, pages } from '../routes.ts'
 import { highlight } from './Code.tsx'
 
 /**
@@ -16,7 +16,7 @@ export class Layout extends ApplicationBase {
 
   protected get routes(): Record<string, { component: ComponentType<unknown> }> {
     return Object.fromEntries(
-      routes.filter(route => !route.section).map(route => [route.path, { component: route.component }]),
+      pages.map(route => [route.path, { component: route.component }]),
     )
   }
 
@@ -25,12 +25,7 @@ export class Layout extends ApplicationBase {
    * @returns The navigation entries.
    */
   protected get navigation(): DocumentationEntry[] {
-    return buildDocumentationNavigation(routes.map(route => ({
-      href: route.path,
-      parent: route.parent,
-      section: route.section,
-      title: route.title.split('/').pop() ?? route.title,
-    })))
+    return navigation
   }
 
   override componentDidMount(): void {

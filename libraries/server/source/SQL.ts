@@ -2,7 +2,7 @@ import type { ArrayFieldDefinition, EntityDefinition, EntityDefinitions, EnumFie
 import { FieldType } from './FieldType'
 import { Operator } from './Operator'
 import { comparableFieldType } from './PathResolution'
-import { postgresFieldType, postgresScalarType, quoteIdentifier } from './PostgresTypes'
+import { postgresEmptyArray, postgresScalarType, quoteIdentifier } from './PostgresTypes'
 import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayItemField, ComparisonOperators, isFieldOperand, Predicate } from './Predicate'
 import { SortDirection } from './SortDirection'
@@ -831,7 +831,7 @@ export function arrayExpression(
   bind: (value: BoundScalar) => SqlFragment,
 ): SqlFragment {
   const values = operand as readonly BoundScalar[]
-  if (values.length === 0) return sqlText(`ARRAY[]::${postgresFieldType(field)}`)
+  if (values.length === 0) return sqlText(postgresEmptyArray(field.items.type))
   const elementType = postgresScalarType(field.items.type)
   return sqlFragment`ARRAY[${sqlConcat(values.map(value => (
     sqlFragment`${bind(value)}::${sqlText(elementType)}`

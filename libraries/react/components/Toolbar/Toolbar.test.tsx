@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
+import { Simulate } from '../../testing/Simulate'
 import { Button } from '../Button/Button'
 import { DropdownMenu } from '../DropdownMenu/DropdownMenu'
+import { TextEditor } from '../TextEditor/TextEditor'
 import { Toolbar } from './Toolbar'
 
 const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
@@ -157,6 +159,44 @@ describe('Toolbar', () => {
 
       expect(onActivate).toHaveBeenCalledTimes(1)
       expect(node.querySelector('.overflow > [role="menu"]')).toBeNull()
+    })
+
+    test('preserves an uncontrolled editor when it moves into overflow', async () => {
+      let width = 160
+      mockLayout(element => {
+        if (element.classList.contains('toolbar')) return width
+        if (element.classList.contains('item')) return 40
+        if (element.getAttribute('aria-haspopup') === 'menu') return 32
+        return 0
+      })
+      const children = <><Button>One</Button><TextEditor initialValue="Original" /></>
+      const { node, root, update } = await render(<Toolbar>{children}</Toolbar>)
+      document.body.appendChild(root)
+      await flush()
+      const input = node.querySelector('input') as HTMLInputElement
+      input.focus()
+      await update(<Toolbar className="wide">{children}</Toolbar>)
+      await flush()
+      expect(document.activeElement).toBe(input)
+      await Simulate.change(input, 'Edited')
+      await flush()
+      expect(input.value).toBe('Edited')
+      width = 76
+      await update(<Toolbar className="narrow">{children}</Toolbar>)
+      await flush()
+      node.querySelector<HTMLButtonElement>('.overflow > .button.component')?.click()
+      await flush()
+      const moved = node.querySelector<HTMLInputElement>('.overflow input')
+      expect(moved?.value).toBe('Edited')
+      expect(moved).toBe(input)
+      await Simulate.change(input, 'Edited again')
+      await flush()
+      width = 160
+      await update(<Toolbar>{children}</Toolbar>)
+      await flush()
+      expect(node.querySelector<HTMLInputElement>('.track input')).toBe(input)
+      expect(input.value).toBe('Edited again')
+      root.remove()
     })
 
     test('trims dividers at the overflow boundary', async () => {

@@ -135,7 +135,36 @@ describe('AutoComplete', () => {
     })
   })
 
-  describe('search counter behavior', () => {
+  describe('search ownership', () => {
+    test('invalidates an in-flight search before the next debounce expires', async () => {
+      const first = Promise.withResolvers<string[]>()
+      const onSearch = mock((query: string) => (query === 'first' ? first.promise : Promise.resolve(['current'])))
+      const { node } = await render(<AutoComplete {...optionProps} minimumQueryLength={2} onSearch={onSearch} />)
+      const input = node.querySelector('input') as HTMLInputElement
+      await Simulate.change(input, 'first')
+      await waitFor(() => onSearch.mock.calls.length === 1)
+      await Simulate.change(input, 'second')
+      first.resolve(['stale'])
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(node.textContent).not.toContain('stale')
+      await waitFor(() => node.textContent?.includes('current'))
+      expect(node.textContent).not.toContain('stale')
+    })
+
+    test('invalidates a pending result when the query falls below the minimum', async () => {
+      const pending = Promise.withResolvers<string[]>()
+      const onSearch = mock(() => pending.promise)
+      const { node } = await render(<AutoComplete {...optionProps} minimumQueryLength={3} onSearch={onSearch} />)
+      const input = node.querySelector('input') as HTMLInputElement
+      await Simulate.change(input, 'first')
+      await waitFor(() => onSearch.mock.calls.length === 1)
+      await Simulate.change(input, 'a')
+      pending.resolve(['stale'])
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+      expect(node).toHaveAttribute('data-loading', 'false')
+    })
+
     test('calls onSearch with correct query', async () => {
       const onSearch = mock(() => Promise.resolve(['result']))
       const onOpen = mock()

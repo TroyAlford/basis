@@ -8,6 +8,7 @@ import type { IPrefixSuffix } from '../../mixins/PrefixSuffix'
 import { Keyboard } from '../../types/Keyboard'
 import { createId } from '../../utilities/createId'
 import { focusBoundary } from '../../utilities/focusBoundary'
+import { LatestOperation } from '../../utilities/LatestOperation'
 import { nextIndex } from '../../utilities/nextIndex'
 import type { EditorProps } from '../Editor/Editor'
 import { Editor } from '../Editor/Editor'
@@ -92,7 +93,7 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
 
   private input = React.createRef<TextEditor>()
   private debounceTimeout?: ReturnType<typeof setTimeout>
-  private searchCounter = 0
+  readonly #operation = new LatestOperation()
 
   get attributes() {
     const attributes = { ...super.attributes } as Record<string, unknown>
@@ -176,7 +177,7 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
 
   override componentWillUnmount(): void {
     super.componentWillUnmount()
-    clearTimeout(this.debounceTimeout)
+    this.#cancelSearch()
   }
 
   override componentDidUpdate(
@@ -185,45 +186,48 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
   ): void {
     super.componentDidUpdate(prevProps, prevState)
     if (prevProps.value !== this.props.value) {
-      this.setState({ search: undefined })
+      this.#cancelSearch()
+      this.setState({ loading: false, search: undefined })
     }
+  }
+
+  #cancelSearch(): void {
+    clearTimeout(this.debounceTimeout)
+    this.#operation.invalidate()
   }
 
   private handleClose = (): void => {
-    this.setState({ activeIndex: -1, open: false }, () => this.props.onClose())
+    this.#cancelSearch()
+    this.setState({ activeIndex: -1, loading: false, open: false }, () => this.props.onClose())
   }
 
   private handleInputChange = async (search: string): Promise<void> => {
-    await this.setState({ activeIndex: -1, search })
-
-    if (search.length >= (this.props.minimumQueryLength ?? 0)) {
-      clearTimeout(this.debounceTimeout)
-      this.debounceTimeout = setTimeout(async () => {
-        const searchId = ++this.searchCounter
-        await this.setState({ loading: true })
-
-        try {
-          const options = await this.props.onSearch(search)
-
-          // Only update if this is still the most recent search
-          if (this.searchCounter === searchId) {
-            await this.setState({ activeIndex: -1, loading: false, open: true, options })
-            this.props.onOpen()
-          }
-        } catch (error) {
-          // Only update if this is still the most recent search
-          if (this.searchCounter === searchId) {
-            if (error instanceof Error) {
-              await this.setState({ activeIndex: -1, error, loading: false })
-            } else {
-              await this.setState({ activeIndex: -1, loading: false })
-            }
-          }
+    clearTimeout(this.debounceTimeout)
+    const current = this.#operation.start()
+    const short = search.length < (this.props.minimumQueryLength ?? 0)
+    await this.setState({
+      activeIndex: -1,
+      error: null,
+      loading: false,
+      search,
+      ...(short ? { open: false, options: [] } : {}),
+    })
+    if (short || !current()) return
+    this.debounceTimeout = setTimeout(async () => {
+      if (!current()) return
+      await this.setState({ loading: true })
+      if (!current()) return
+      try {
+        const options = await this.props.onSearch(search)
+        if (!current()) return
+        await this.setState({ activeIndex: -1, loading: false, open: true, options })
+        if (current()) this.props.onOpen()
+      } catch (error) {
+        if (current()) {
+          await this.setState({ error: error instanceof Error ? error : null, loading: false })
         }
-      }, 250)
-    } else {
-      await this.setState({ activeIndex: -1, open: false, options: [] })
-    }
+      }
+    }, 250)
   }
 
   private openMenu = (): void => {
@@ -304,8 +308,9 @@ export class AutoComplete<T = unknown> extends Editor<T, HTMLDivElement, Props<T
 
   private handleSelect = (option: T): void => {
     const value = this.props.getOptionValue(option)
+    this.#cancelSearch()
 
-    void this.setState({ activeIndex: -1, search: value }, () => {
+    void this.setState({ activeIndex: -1, loading: false, search: value }, () => {
       void this.handleChange(option)
       this.props.onSelect?.(value, option)
       if (this.props.closeOnSelect) {

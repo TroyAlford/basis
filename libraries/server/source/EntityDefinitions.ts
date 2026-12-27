@@ -3,7 +3,7 @@ import { FieldType } from './FieldType'
 import { Operator } from './Operator'
 import { comparableFieldType, resolveCollectionMember, resolveCollectionPath, resolveFieldPath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
-import { postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'
+import { postgresArrayType, postgresEmptyArray, postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'
 import type { CollectionFilterScope, Filter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayMemberEntity, arrayMemberField, arrayMemberResolver, isFieldOperand, Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
@@ -3670,7 +3670,7 @@ function defaultSQL(field: PhysicalFieldDefinition): string {
   if (field.type === FieldType.Array) {
     const items = field.items.type
     const elements = value as readonly unknown[]
-    if (elements.length === 0) return `ARRAY[]::${postgresScalarType(items)}[]`
+    if (elements.length === 0) return postgresEmptyArray(items)
     return `ARRAY[${elements.map(item => scalarDefault(item, items)).join(', ')}]`
   }
   return scalarDefault(value, field.type)
@@ -4127,7 +4127,7 @@ function lifecycleFunction(name: string, body: string): LifecycleFunction {
 function columnType(column: TableColumn): string {
   if (column.type === FieldType.Array) {
     if (!column.arrayType) throw new Error(`Array column "${column.name}" has no element type`)
-    return `${postgresScalarType(column.arrayType)}[]`
+    return postgresArrayType(column.arrayType)
   }
   if (column.type === FieldType.JSON) return 'jsonb'
   return postgresScalarType(column.type)

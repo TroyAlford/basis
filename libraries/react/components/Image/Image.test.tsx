@@ -77,6 +77,31 @@ describe('Image', () => {
       expect(node).toHaveAttribute('data-error', 'false')
     })
 
+    test('ignores a stale image after the replacement has loaded', async () => {
+      const first = Promise.withResolvers<HTMLImageElement | null>()
+      const second = Promise.withResolvers<HTMLImageElement | null>()
+      const load = spyOn(loadImageModule, 'loadImage')
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+      try {
+        const { node, update } = await render(<Image size={Image.Size.Natural} src="/first.jpg" />)
+        await waitFor(() => load.mock.calls.length === 1)
+        await update(<Image size={Image.Size.Natural} src="/second.jpg" />)
+        await waitFor(() => load.mock.calls.length === 2)
+        const image = document.createElement('img')
+        image.width = 60
+        image.height = 40
+        second.resolve(image)
+        await waitFor(() => node.style.width === '60px')
+        first.resolve(null)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(node).toHaveAttribute('data-error', 'false')
+        expect(node.style.height).toBe('40px')
+      } finally {
+        load.mockRestore()
+      }
+    })
+
     test('handles image loading error', async () => {
       const loadImageSpy = spyOn(loadImageModule, 'loadImage').mockResolvedValue(null)
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
-import { buildDocumentationNavigation } from 'basis/react'
 import { resolve } from 'node:path'
 import { buildDocs, discoverDocs } from '../server/source/mdxToHTML'
-import { routes } from './routes'
+import { navigation, pages } from './routes'
 
 /*
  * Basis's own documentation build.
@@ -26,16 +25,9 @@ function value(flag: string, fallback: string): string {
   return index !== -1 && found !== undefined && !found.startsWith('-') ? found : fallback
 }
 
-const navigation = buildDocumentationNavigation(routes.map(route => ({
-  href: route.path,
-  parent: route.parent,
-  section: route.section,
-  title: route.title.split('/').pop() ?? route.title,
-})))
-
 const site = discoverDocs({
   navigation,
-  pages: routes.filter(route => !route.section && !route.markdown).map(route => ({
+  pages: pages.filter(route => !route.markdown).map(route => ({
     component: route.component,
     path: route.path,
     title: route.title,

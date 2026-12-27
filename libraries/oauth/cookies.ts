@@ -1,3 +1,5 @@
+import { cookiePairs, formatCookie } from '../utilities/functions/cookie'
+
 /**
  * Minimal cookie parsing and serialization for the shared auth cookies.
  *
@@ -22,11 +24,8 @@ export interface CookieOptions {
  * @returns The cookie value, or `null`.
  */
 export function readCookie(header: string | null, name: string): string | null {
-  if (header === null) return null
-  for (const part of header.split(';')) {
-    const separator = part.indexOf('=')
-    if (separator === -1) continue
-    if (part.slice(0, separator).trim() === name) return part.slice(separator + 1).trim()
+  for (const [key, value] of cookiePairs(header)) {
+    if (key === name) return value
   }
   return null
 }
@@ -39,8 +38,8 @@ export function readCookie(header: string | null, name: string): string | null {
  * @returns The header value.
  */
 export function serializeCookie(name: string, value: string, options: CookieOptions): string {
-  const parts = [`${name}=${value}`, 'Path=/']
+  const parts = ['Path=/']
   if (options.domain !== undefined && options.domain.length > 0) parts.push(`Domain=${options.domain}`)
   parts.push('HttpOnly', 'Secure', 'SameSite=Lax', `Max-Age=${options.maxAgeSeconds}`)
-  return parts.join('; ')
+  return formatCookie(name, value, parts)
 }
