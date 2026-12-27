@@ -363,7 +363,10 @@ describe('testing/docs', () => {
       // Shiki replaces fallback code blocks asynchronously; let that layout settle first.
       await waitForHighlightedCode(page)
       // Keep the available menu height independent of the preceding docs content.
-      await input.evaluate(element => element.scrollIntoView({ block: 'center' }))
+      await input.evaluate(async element => {
+        await document.fonts.ready
+        element.scrollIntoView({ block: 'center' })
+      })
       await input.click()
       await input.fill('a')
       await page.waitForSelector('.auto-complete .popup-menu .menu-item.component')
