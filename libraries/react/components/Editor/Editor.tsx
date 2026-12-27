@@ -1,5 +1,6 @@
 import type { PathOf, TypeAt } from '../../../utilities'
-import { clone, deepEquals, isNil, noop, set } from '../../../utilities'
+import { deepEquals, isNil, noop } from '../../../utilities'
+import { resolvePath } from '../../../utilities/functions/resolvePath'
 import { Component } from '../Component/Component'
 
 export interface EditorProps<Value> {
@@ -208,13 +209,8 @@ export abstract class Editor<
     value: TypeAt<Value, Path>,
     path: Path,
   ): Promise<void> => {
-    const update = clone(this.current)
-
-    const parts = path.split('.')
-    const lastPart = parts.pop()
-    if (!lastPart) return
-
-    set(update, path, value)
+    if (!path || path.endsWith('.')) return
+    const update = resolvePath(this.current, path, { copy: true, value }) as Value
     await this.handleChange(update)
   }
 

@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
+import { deepEquals, get, sortBy } from '../../../utilities'
+import { resolvePath } from '../../../utilities/functions/resolvePath'
 import type { PathOf } from '../../../utilities/types/PathOf'
 import { Pin } from '../../types/Pin'
 import { SortDirection } from '../../types/SortDirection'
@@ -35,7 +36,9 @@ interface ColumnState<T> {
 }
 
 interface State<T> {
+  baseline: Map<TableKey, T>,
   columns: Map<PathOf<T>, ColumnState<T>>,
+  input?: TableRows<T>,
 }
 
 /**
@@ -59,9 +62,6 @@ export class Table<T extends object = { id: string }>
   static ColumnType = ColumnType
   static HeaderCell = HeaderCell
 
-  private readonly initialInput = this.props.initialValue
-  private readonly initialRows = this.controlled ? this.toRows(this.initialInput) : this.current
-
   static get defaultProps() {
     return {
       ...super.defaultProps,
@@ -70,10 +70,13 @@ export class Table<T extends object = { id: string }>
   }
   override get defaultState(): State<T> & Editor<TableRows<T>>['state'] {
     const base = super.defaultState
+    const current = Table.toRows(this.props, base.current)
     return {
       ...base,
+      baseline: current,
       columns: new Map(),
-      current: this.toRows(base.current),
+      current,
+      input: base.current,
     }
   }
 
@@ -82,16 +85,11 @@ export class Table<T extends object = { id: string }>
    * @returns The current rows keyed by {@link TableKey}.
    */
   override get current(): Map<TableKey, T> {
-    const value = super.current
-    return value instanceof Map ? value : this.toRows(value)
+    return this.controlled ? this.state.baseline : this.state.current as Map<TableKey, T>
   }
 
   override get dirty(): boolean {
-    if (this.controlled) return false
-    const initial = this.props.initialValue === this.initialInput
-      ? this.initialRows
-      : this.toRows(this.props.initialValue)
-    return !deepEquals(this.current, initial)
+    return !this.controlled && !deepEquals(this.current, this.state.baseline)
   }
 
   shouldComponentUpdate(nextProps: Props<T>, nextState: State<T>): boolean {
@@ -102,19 +100,17 @@ export class Table<T extends object = { id: string }>
   }
 
   /**
-   * The field used to derive row keys for iterable inputs.
-   * @returns The configured id field path.
+   * @param props - Row key configuration.
+   * @param row - Row to identify.
+   * @param index - Fallback position for unkeyed rows.
+   * @returns The row key.
    */
-  private get idField(): PathOf<T> {
-    return this.props.idField ?? this.props.keyField ?? ('id' as PathOf<T>)
-  }
-
-  private keyFor(row: T, index: number): TableKey {
-    const field = this.idField
+  private static keyFor<T extends object>(props: Props<T>, row: T, index: number): TableKey {
+    const field = props.idField ?? props.keyField ?? ('id' as PathOf<T>)
     const value = get(row, field)
 
     if (value === undefined) {
-      if (this.props.enableRowSelection) {
+      if (props.enableRowSelection) {
         throw new Error(
           `Table: row ${index} has no "${String(field)}" value required for row selection`,
         )
@@ -133,17 +129,18 @@ export class Table<T extends object = { id: string }>
 
   /**
    * Normalize any supported row input into the internal keyed map.
+   * @param props - Row key configuration.
    * @param rows - A map, iterable, or undefined.
    * @returns The keyed row map.
    */
-  private toRows(rows: TableRows<T> | undefined): Map<TableKey, T> {
+  private static toRows<T extends object>(props: Props<T>, rows: TableRows<T> | undefined): Map<TableKey, T> {
     if (rows instanceof Map) return rows
     if (!rows) return new Map()
 
     const result = new Map<TableKey, T>()
     let index = 0
     for (const row of rows) {
-      result.set(this.keyFor(row, index), row)
+      result.set(Table.keyFor(props, row, index), row)
       index += 1
     }
     return result
@@ -178,7 +175,12 @@ export class Table<T extends object = { id: string }>
     }
   }
 
-  static getDerivedStateFromProps<T extends object>(props: Props<T>, state: State<T>): State<T> {
+  static getDerivedStateFromProps<T extends object>(
+    props: Props<T> & Editor<TableRows<T>>['props'],
+    state: State<T>,
+  ): State<T> {
+    const input = props.value !== undefined ? props.value : props.initialValue
+    const baseline = input === state.input ? state.baseline : Table.toRows(props, input)
     const columns = new Map<PathOf<T>, ColumnState<T>>()
     React.Children.forEach(props.children, child => {
       if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
@@ -196,7 +198,7 @@ export class Table<T extends object = { id: string }>
         ? previous
         : { column, declaredSortDirection })
     })
-    return { columns }
+    return { baseline, columns, input }
   }
 
   /**
@@ -214,8 +216,7 @@ export class Table<T extends object = { id: string }>
     const row = data.get(rowKey)
     if (row === undefined) return
 
-    const nextRow = clone(row)
-    set(nextRow as object, cell.props.field, value)
+    const nextRow = resolvePath(row, cell.props.field, { copy: true, value }) as T
     const next = new Map(data)
     next.set(rowKey, nextRow)
     void this.handleChange(next)

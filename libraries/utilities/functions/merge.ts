@@ -33,20 +33,22 @@ export function merge<T = object>(first: T, ...objects: T[]): T {
     const pending: { source: Record<string, unknown>, target: Record<string, unknown> }[] = [
       { source, target: result },
     ]
-    const seen = new WeakMap<object, object>([[source, result]])
+    const seen = new WeakMap<object, WeakSet<object>>()
     for (const { source: record, target } of pending) {
+      const targets = seen.get(record) ?? new WeakSet<object>()
+      if (targets.has(target)) continue
+      targets.add(target)
+      seen.set(record, targets)
       for (const [key, value] of Object.entries(record)) {
         const previous = Object.hasOwn(target, key) ? target[key] : undefined
-        if (isPlainObject(value) && isPlainObject(previous) && !seen.has(value)) {
-          seen.set(value, previous)
+        if (isPlainObject(value) && isPlainObject(previous)) {
           pending.push({ source: value, target: previous })
           continue
         }
-        const replacement = isPlainObject(value) && seen.has(value) ? seen.get(value) : clone(value)
         Object.defineProperty(target, key, {
           configurable: true,
           enumerable: true,
-          value: replacement,
+          value: clone(value),
           writable: true,
         })
       }

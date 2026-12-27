@@ -5,11 +5,13 @@ import { Component } from '../components/Component/Component'
 import { AnchorPoint } from '../types/AnchorPoint'
 import { Keyboard } from '../types/Keyboard'
 import type { Mixin } from '../types/Mixin'
+import { focusBoundary } from '../utilities/focusBoundary'
 import type { IPopup } from './Popup'
 import { Popup } from './Popup'
 
 interface PopupProps extends IPopup {
   children?: React.ReactNode,
+  onClickCapture?: (event: React.MouseEvent<HTMLDivElement>) => void,
 }
 
 /**
@@ -39,6 +41,7 @@ class OverflowPopup extends Component<PopupProps, HTMLDivElement> {
     return {
       ...super.attributes,
       'aria-orientation': 'vertical',
+      'onClickCapture': this.props.onClickCapture,
       'role': 'menu',
     }
   }
@@ -86,23 +89,12 @@ export class OverflowMenu extends Component<Props, HTMLDivElement, State> {
     return { open: false }
   }
 
-  // Portaled constructs follow the DOM ancestry for native events.
-  override componentDidMount(): void {
-    super.componentDidMount()
-    this.rootNode?.addEventListener('click', this.handleMenuClickCapture, true)
-    this.rootNode?.addEventListener('focusout', this.handleFocusOut)
-    this.rootNode?.addEventListener('keydown', this.handleEscape)
-  }
-
-  override componentWillUnmount(): void {
-    this.rootNode?.removeEventListener('click', this.handleMenuClickCapture, true)
-    this.rootNode?.removeEventListener('focusout', this.handleFocusOut)
-    this.rootNode?.removeEventListener('keydown', this.handleEscape)
-    super.componentWillUnmount()
-  }
-
-  private handleFocusOut = (event: FocusEvent): void => {
-    if (!(event.relatedTarget instanceof Node && this.rootNode?.contains(event.relatedTarget))) this.handleClose()
+  override get attributes() {
+    return {
+      ...super.attributes,
+      onBlur: focusBoundary(this.handleClose),
+      onKeyDown: this.handleKeyDown,
+    }
   }
 
   private handleClose = (): void => {
@@ -124,7 +116,7 @@ export class OverflowMenu extends Component<Props, HTMLDivElement, State> {
     })
   }
 
-  private handleEscape = (event: KeyboardEvent): void => {
+  protected handleKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
     if (event.defaultPrevented) return
     if (event.key === Keyboard.Escape) {
       event.preventDefault()
@@ -139,17 +131,16 @@ export class OverflowMenu extends Component<Props, HTMLDivElement, State> {
    * after the event completes, so the construct still receives its action.
    * @param event - The click event.
    */
-  private handleMenuClickCapture = (event: MouseEvent): void => {
+  private handleMenuClickCapture = (event: React.MouseEvent<HTMLDivElement>): void => {
     const target = event.target as HTMLElement | null
-    if (!target?.closest('[role="menu"]')) return
+    if (!target) return
     /*
      * A nested DropdownMenu opens its own flyout; keep the overflow menu open
      * so the nested construct stays mounted while choosing an item.
      */
     if (target.closest('.dropdown-menu > .trigger')) return
     const activated = target.closest(
-      'button, a, input[type="checkbox"], input[type="radio"], label, ' +
-      '[role="menuitem"], [role="option"], [data-role="OptionGroup.Option"]',
+      'button, a, input, label, [role="menuitem"], [role="option"], [data-role="OptionGroup.Option"]',
     )
     if (activated) this.handleClose()
   }
@@ -170,7 +161,10 @@ export class OverflowMenu extends Component<Props, HTMLDivElement, State> {
           {label}
         </Button>
         {open && (
-          <OverflowPopup anchorTo={this.button}>
+          <OverflowPopup
+            anchorTo={this.button}
+            onClickCapture={this.handleMenuClickCapture}
+          >
             {children}
           </OverflowPopup>
         )}

@@ -105,6 +105,42 @@ describe('Table', () => {
       expect(ROWS[0].name).toBe('Alpha')
     })
 
+    test('isolates a class-backed row and reports the edit', async () => {
+      class Row {
+        id = 1
+        name = 'Alpha'
+        status = true
+      }
+      const row = new Row()
+      const onChange = mock()
+      const { instance, node } = await render<TableInstance<TestRow>>(
+        <Table initialValue={[row]} onChange={onChange}>{Column.Text({ field: 'name' })}</Table>,
+      )
+      await Simulate.change(node.querySelector('input') as HTMLInputElement, 'Edited')
+      await flush()
+      expect(row.name).toBe('Alpha')
+      expect(instance.current.get(1)?.name).toBe('Edited')
+      expect(instance.dirty).toBe(true)
+      expect(onChange).toHaveBeenCalledTimes(1)
+    })
+
+    test('normalizes a replacement iterator once across dirty reads and edits', async () => {
+      const { instance, node, update } = await render<TableInstance<TestRow>>(
+        <Table initialValue={ROWS}>{Column.Text({ field: 'name' })}</Table>,
+      )
+      await update(<Table initialValue={ROWS.values()}>{Column.Text({ field: 'name' })}</Table>)
+      expect(instance.dirty).toBe(false)
+      expect(instance.dirty).toBe(false)
+      const input = node.querySelector('input') as HTMLInputElement
+      await Simulate.change(input, 'Edited')
+      await flush()
+      expect(instance.dirty).toBe(true)
+      await Simulate.change(input, 'Alpha')
+      await flush()
+      expect(instance.dirty).toBe(false)
+      expect(instance.dirty).toBe(false)
+    })
+
     test('compares the working map with the normalized initial rows', async () => {
       const inputs = [ROWS, new Set(ROWS), ROWS.values(), new Map(ROWS.map(row => [row.id, row]))]
       for (const initialValue of inputs) {

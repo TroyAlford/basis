@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { createPortal } from 'react-dom'
 import type { Mixin } from '../types/Mixin'
 import { observeResize } from '../utilities/resizeObserver'
 import { OverflowMenu } from './OverflowMenu'
@@ -47,7 +46,6 @@ interface OverflowCache {
   hadStaleItems: boolean,
   renderedIndices: Set<number>,
   renderedItems: OverflowItem[],
-  targets?: Map<string, { attach: React.RefCallback<HTMLSpanElement>, node: HTMLElement }>,
   unsubscribe?: () => void,
   widths: Map<number, { node: React.ReactElement, width: number }>,
 }
@@ -299,11 +297,7 @@ export const Overflow: Mixin<IOverflow> = {
     if (host.rootNode) {
       cache.unsubscribe = observeResize(host.rootNode, () => measure(host))
     }
-    // Hydration must first reuse the server's inline children.
-    cache.targets = new Map()
-    host.setState(prev => ({
-      overflow: { ...overflowStateOf(host), revision: (prev.overflow?.revision ?? 0) + 1 },
-    }))
+    measure(host)
   },
 
   componentDidUpdate(component): void {
@@ -356,40 +350,19 @@ export const Overflow: Mixin<IOverflow> = {
       .map((item, index) => ({ index, item }))
       .filter(({ index }) => hiddenSet.has(index) && !cache.renderedIndices.has(index)))
 
-    // The portal container stays stable while a slot moves between the row and flyout.
-    const portals: React.ReactPortal[] = []
-    const keys = new Set(items.map(item => item.key))
-    const targets = cache.targets
-    if (targets) {
-      for (const key of targets.keys()) {
-        if (!keys.has(key)) targets.delete(key)
-      }
-      for (const item of items) {
-        let target = targets.get(item.key)
-        if (!target) {
-          const node = document.createElement('div')
-          node.className = 'item'
-          target = {
-            attach: marker => {
-              if (!marker) return undefined
-              marker.before(node)
-              return () => { node.remove() }
-            },
-            node,
-          }
-          targets.set(item.key, target)
-        }
-        portals.push(createPortal(item.node, target.node, item.key))
-      }
-    }
-
-    const slot = ({ index, item }: { index: number, item: OverflowItem }) => {
-      const target = targets?.get(item.key)
-      if (!target) return <div key={item.key} className="item" data-index={index}>{item.node}</div>
-      target.node.dataset.index = String(index)
-      return <span key={item.key} ref={target.attach} hidden />
-    }
-    const track = <div className="track">{visible.map(slot)}</div>
+    const track = (
+      <div className="track">
+        {visible.map(({ index, item }) => (
+          <div
+            key={item.key}
+            className="item"
+            data-index={index}
+          >
+            {item.node}
+          </div>
+        ))}
+      </div>
+    )
 
     let overflow: React.ReactElement | null = null
     if (overflowEntries.length > 0) {
@@ -399,11 +372,18 @@ export const Overflow: Mixin<IOverflow> = {
           className="overflow"
           label={props.overflowLabel}
         >
-          {overflowEntries.map(slot)}
+          {overflowEntries.map(({ item }) => (
+            <div
+              key={item.key}
+              className="item"
+            >
+              {item.node}
+            </div>
+          ))}
         </OverflowMenu>
       )
     }
 
-    return React.cloneElement(element, {}, track, overflow, portals) as T
+    return React.cloneElement(element, {}, track, overflow) as T
   },
 }

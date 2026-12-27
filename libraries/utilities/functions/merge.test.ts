@@ -12,6 +12,27 @@ describe('merge', () => {
     expect(result.instance).toBe(instance)
   })
 
+  test('merges a shared source separately into each destination', () => {
+    const common = { enabled: true }
+    const original = { a: { left: 1 }, b: { right: 2 } }
+    const result = merge<Record<string, unknown>>(original, { a: common, b: common })
+    expect(result).toEqual({ a: { enabled: true, left: 1 }, b: { enabled: true, right: 2 } })
+    expect(result.a).not.toBe(result.b)
+    expect(original).toEqual({ a: { left: 1 }, b: { right: 2 } })
+    expect(common).toEqual({ enabled: true })
+  })
+
+  test('merges cyclic records without revisiting the same pair', () => {
+    const original: Record<string, unknown> = { left: 1 }
+    const source: Record<string, unknown> = { right: 2 }
+    original.self = original
+    source.self = source
+    const result = merge(original, source)
+    expect(result.self).toBe(result)
+    expect(result.left).toBe(1)
+    expect(result.right).toBe(2)
+  })
+
   test('merges nested objects recursively', () => {
     const result = merge<Record<string, unknown>>(
       {
