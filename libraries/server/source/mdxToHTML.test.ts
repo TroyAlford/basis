@@ -71,6 +71,17 @@ describe('mdxToHTML', () => {
     expect(html).toContain('href="/docs"')
   })
 
+  test('reserves authored MDX IDs when linking repeated Markdown headings', async () => {
+    const root = fixture({
+      'docs/index.mdx': '# Examples\n\n## Examples\n\n<h2 id="examples">Custom</h2>\n',
+    })
+    const site = discoverDocs({ root: join(root, 'docs') })
+    const html = await mdxToHTML(site, page(site, ''))
+    expect(html).toContain('<h1 id="examples-2">Examples<a class="heading-anchor" href="#examples-2"')
+    expect(html).toContain('<h2 id="examples-3">Examples<a class="heading-anchor" href="#examples-3"')
+    expect(html).toContain('<h2 id="examples">Custom</h2>')
+  })
+
   test('uses explicit ordered navigation with section headings', async () => {
     const root = fixture({ 'docs/guide.mdx': '# Guide\n', 'docs/index.mdx': '# Home\n' })
     const site = discoverDocs({

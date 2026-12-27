@@ -32,6 +32,30 @@ describe('DropdownMenu', () => {
     expect(node.textContent).toContain('Item 2')
   })
 
+  test('toggles from the latest controlled open prop', async () => {
+    const onOpen = mock()
+    const onClose = mock()
+    const dropdown = (open: boolean) => (
+      <DropdownMenu open={open} trigger="Open" onClose={onClose} onOpen={onOpen}>
+        <DropdownMenu.Item>Item</DropdownMenu.Item>
+      </DropdownMenu>
+    )
+    const { node, update } = await render(dropdown(false))
+    const trigger = node.querySelector<HTMLButtonElement>('.trigger')
+    await update(dropdown(true))
+    trigger?.click()
+    await update()
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(node).toHaveAttribute('aria-expanded', 'true')
+
+    await update(dropdown(false))
+    trigger?.click()
+    await update()
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(node).toHaveAttribute('aria-expanded', 'false')
+  })
+
   test('closes only when focus leaves the entire dropdown', async () => {
     const onClose = mock()
     const { node, update } = await render(

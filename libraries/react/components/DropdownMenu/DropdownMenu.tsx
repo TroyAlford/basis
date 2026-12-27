@@ -91,10 +91,12 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
 
   private handleClose = (restoreFocus = false): void => {
     if (!this.isOpen) return
-    this.setState({ open: false }, () => {
+    const close = () => {
       this.props.onClose()
       if (restoreFocus) this.button.current?.focus()
-    })
+    }
+    if (isNil(this.props.open)) this.setState({ open: false }, close)
+    else close()
   }
 
   protected handleKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
@@ -119,14 +121,17 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
   private handleToggle = (): void => {
     if (this.props.disabled) return
 
-    this.setState(prevState => ({ open: !prevState.open }), () => {
-      if (this.state.open) {
-        this.props.onOpen()
-        this.button.current?.focus()
-      } else {
-        this.props.onClose()
-      }
-    })
+    if (this.isOpen) {
+      this.handleClose()
+      return
+    }
+
+    const open = () => {
+      this.props.onOpen()
+      this.button.current?.focus()
+    }
+    if (isNil(this.props.open)) this.setState({ open: true }, open)
+    else open()
   }
 
   content(children?: React.ReactNode): React.ReactNode {

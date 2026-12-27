@@ -1,8 +1,9 @@
 import { kebabCase } from 'basis/utilities'
 
-const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
+export const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
 
 interface MarkdownNode {
+  attributes?: { name?: string, value?: unknown }[],
   children?: MarkdownNode[],
   depth?: number,
   name?: string,
@@ -32,6 +33,25 @@ export function headingSlug(text: string): string {
 }
 
 /**
+ * Reserve a heading's authored ID or allocate an unused slug for its label.
+ * @param label - Visible heading text.
+ * @param used - IDs already reserved in this document.
+ * @param explicit - An existing heading ID.
+ * @returns The heading and link attributes, if the heading has a target.
+ */
+function headingAnchor(label: string, used: Set<string>, explicit?: string) {
+  const text = label.replace(/\s+/g, ' ').trim()
+  const slug = explicit || headingSlug(text)
+  if (!slug) return undefined
+  let id = slug
+  if (!explicit) {
+    for (let suffix = 2; used.has(id); suffix++) id = `${slug}-${suffix}`
+    used.add(id)
+  }
+  return { href: `#${id}`, id, label: `Link to ${text}` }
+}
+
+/**
  * Extract plain text from a Markdown heading's inline children.
  * @param node - A Markdown node.
  * @returns The plain text content.
@@ -48,24 +68,31 @@ function headingText(node: MarkdownNode): string {
  */
 export function remarkHeadingAnchors() {
   return (tree: MarkdownNode): void => {
+    const used = new Set<string>()
+    const reserve = (node: MarkdownNode): void => {
+      const id = node.attributes?.find(attribute => attribute.name === 'id')?.value
+      if (typeof id === 'string') used.add(id)
+      node.children?.forEach(reserve)
+    }
+    reserve(tree)
+
     const transform = (node: MarkdownNode): MarkdownNode => {
       if (node.type === 'heading' && node.depth && node.children) {
-        const text = headingText(node).replace(/\s+/g, ' ').trim()
-        const slug = headingSlug(text)
-        if (slug) {
+        const anchor = headingAnchor(headingText(node), used)
+        if (anchor) {
           const heading: HeadingElement = {
             attributes: [{
               name: 'id',
               type: 'mdxJsxAttribute',
-              value: slug,
+              value: anchor.id,
             }],
             children: [
               ...node.children,
               {
                 attributes: [
                   { name: 'className', type: 'mdxJsxAttribute', value: 'heading-anchor' },
-                  { name: 'href', type: 'mdxJsxAttribute', value: `#${slug}` },
-                  { name: 'aria-label', type: 'mdxJsxAttribute', value: `Link to ${text}` },
+                  { name: 'href', type: 'mdxJsxAttribute', value: anchor.href },
+                  { name: 'aria-label', type: 'mdxJsxAttribute', value: anchor.label },
                 ],
                 children: [{ type: 'text', value: '#' }],
                 name: 'a',
@@ -94,21 +121,20 @@ export function remarkHeadingAnchors() {
  * @param root - The DOM container whose headings should be enhanced.
  */
 export function anchorHeadings(root: ParentNode): void {
+  const used = new Set(Array.from(root.querySelectorAll('[id]'), element => element.id))
   for (const heading of Array.from(root.querySelectorAll<HTMLElement>(HEADING_SELECTOR))) {
     if (heading.dataset.basisAnchored === 'true') continue
     heading.dataset.basisAnchored = 'true'
     if (heading.querySelector('a[href^="#"]')) continue
 
-    const text = heading.textContent?.replace(/\s+/g, ' ').trim() ?? ''
-    const slug = headingSlug(text)
-    if (!slug) continue
-
-    if (!heading.id) heading.id = slug
-    const anchor = document.createElement('a')
-    anchor.className = 'heading-anchor'
-    anchor.href = `#${heading.id}`
-    anchor.setAttribute('aria-label', `Link to ${text}`)
-    anchor.textContent = '#'
-    heading.append(anchor)
+    const anchor = headingAnchor(heading.textContent ?? '', used, heading.id)
+    if (!anchor) continue
+    heading.id = anchor.id
+    const link = document.createElement('a')
+    link.className = 'heading-anchor'
+    link.href = anchor.href
+    link.setAttribute('aria-label', anchor.label)
+    link.textContent = '#'
+    heading.append(link)
   }
 }

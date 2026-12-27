@@ -8,6 +8,17 @@ describe('heading anchors', () => {
     expect(headingSlug('Dialog.open')).toBe('dialog-open')
   })
 
+  test('reserves explicit IDs and assigns stable links to repeated titles', () => {
+    const root = document.createElement('div')
+    root.innerHTML = '<h2>Examples</h2><h3>Examples</h3><h2 id="examples">Custom</h2>'
+    anchorHeadings(root)
+    anchorHeadings(root)
+    expect(Array.from(root.querySelectorAll('h2, h3'), heading => heading.id))
+      .toEqual(['examples-2', 'examples-3', 'examples'])
+    expect(Array.from(root.querySelectorAll('a'), link => link.getAttribute('href')))
+      .toEqual(['#examples-2', '#examples-3', '#examples'])
+  })
+
   test('adds ids and hash links to rendered headings while preserving existing links', () => {
     const root = document.createElement('div')
     root.innerHTML = [
@@ -28,6 +39,7 @@ describe('heading anchors', () => {
     expect(h2.id).toBe('usage-examples')
     expect(h2.querySelector('a.heading-anchor')?.textContent).toBe('#')
     expect(h3.id).toBe('dialog-open')
+    expect(existing.id).toBe('kept')
     expect(existing.querySelectorAll('a')).toHaveLength(1)
     expect(existing.querySelector('a')?.getAttribute('href')).toBe('#already')
   })

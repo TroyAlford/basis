@@ -2,7 +2,7 @@ import type { DocumentationEntry } from 'basis/react'
 import { ApplicationBase, Basis, Documentation, Theme } from 'basis/react'
 import type { ComponentType, ReactNode } from 'react'
 import { navigation, pages } from '../routes.ts'
-import { anchorHeadings } from '../utilities/headingAnchors'
+import { anchorHeadings, HEADING_SELECTOR } from '../utilities/headingAnchors'
 import { highlight } from './Code.tsx'
 
 /**
@@ -31,13 +31,26 @@ export class Layout extends ApplicationBase {
 
   override componentDidMount(): void {
     super.componentDidMount()
-    this.#observer = new MutationObserver(() => {
-      this.enhanceHeadings()
-      void this.highlightCodeBlocks()
+    const content = document.querySelector<HTMLElement>('.documentation-shell main .content')
+    if (!content) return
+
+    const enhance = () => {
+      anchorHeadings(content)
+      void this.highlightCodeBlocks(content)
+    }
+    const selector = `${HEADING_SELECTOR}, pre:not(.shiki) > code`
+    this.#observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) {
+            enhance()
+            return
+          }
+        }
+      }
     })
-    this.#observer.observe(document.body, { childList: true, subtree: true })
-    this.enhanceHeadings()
-    void this.highlightCodeBlocks()
+    this.#observer.observe(content, { childList: true, subtree: true })
+    enhance()
   }
 
   override componentWillUnmount(): void {
@@ -45,24 +58,16 @@ export class Layout extends ApplicationBase {
     super.componentWillUnmount()
   }
 
-  /** Add automatic anchor links to headings in the current docs content. */
-  private enhanceHeadings(): void {
-    if (typeof document === 'undefined') return
-    const content = document.querySelector<HTMLElement>('.documentation-shell main .content')
-    if (content) anchorHeadings(content)
-  }
-
   /**
    * Upgrade Markdown fences in the rendered article to Shiki-highlighted code.
    * React page code examples already render through the Code component, so they
    * are skipped here and highlighted by that component instead.
+   * @param content - The current documentation content.
    * @returns A promise that settles after every visible fence is processed.
    */
-  private async highlightCodeBlocks(): Promise<void> {
-    if (typeof document === 'undefined') return
-
-    const blocks = document.querySelectorAll<HTMLElement>(
-      '.documentation-shell main pre:not(.shiki) > code:not([data-basis-highlighted])',
+  private async highlightCodeBlocks(content: HTMLElement): Promise<void> {
+    const blocks = content.querySelectorAll<HTMLElement>(
+      'pre:not(.shiki) > code:not([data-basis-highlighted])',
     )
 
     for (const code of blocks) {
