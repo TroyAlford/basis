@@ -11,6 +11,18 @@ describe('clone', () => {
     expect(deepEquals(result, source)).toBe(true)
   })
 
+  test('copies sibling paths independently while preserving back-edges within each branch', () => {
+    const shared = { name: 'A', parent: new Map<string, unknown>() }
+    shared.parent.set('self', shared)
+    const result = clone({ primary: shared, secondary: shared })
+    expect(result.primary).not.toBe(result.secondary)
+    expect(result.primary.parent.get('self')).toBe(result.primary)
+    expect(result.secondary.parent.get('self')).toBe(result.secondary)
+    result.primary.name = 'B'
+    expect(result.secondary.name).toBe('A')
+    expect(shared.name).toBe('A')
+  })
+
   test('clones objects', () => {
     const o = { a: 1, b: { c: 2 } }
     const c = clone(o)

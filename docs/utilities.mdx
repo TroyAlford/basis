@@ -25,7 +25,7 @@ titleCase('model-first database') // 'Model First Database'
 
 Both `get` and `set` try the longest existing literal key at each level before descending. If a row contains both `user.name` and `user` with a nested `name`, writing `user.name` now updates the literal key. Arrays use their existing indices. Maps prefer an exact string key, then an existing numeric key. Missing write segments create ordinary objects, and new Map keys are strings. Table cells and editor field updates follow the same rules.
 
-Plain records and arrays are structural values. Dates compare by timestamp and regular expressions by source and flags. Map keys and Set members retain identity, while Map values are cloned and compared structurally. Functions retain identity. Class instances are copied as records and compared by their enumerable own fields. Merge combines plain records and replaces other values.
+Plain records and arrays are structural values. Cloning copies shared sibling paths independently and preserves cycles within each branch. Dates compare by timestamp and regular expressions by source and flags. Map keys and Set members retain identity, while Map values are cloned and compared structurally. Functions retain identity. Class instances are copied as records and compared by their enumerable own fields. Merge combines plain records and replaces other values.
 
 ## Async and identity
 

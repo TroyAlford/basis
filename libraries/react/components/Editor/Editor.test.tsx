@@ -134,6 +134,7 @@ describe('Editor', () => {
           c: string,
         },
       },
+      secondary?: { c: string },
     }
 
     class NestedEditor extends Editor<NestedValue> {
@@ -148,6 +149,17 @@ describe('Editor', () => {
         return <div data-value={JSON.stringify(this.current)} />
       }
     }
+
+    test('changes only the requested field when two paths share a record', async () => {
+      const shared = { c: 'A' }
+      const initialValue = { a: { b: shared }, secondary: shared }
+      const onChange = mock()
+      const { instance } = await render<NestedEditor>(<NestedEditor initialValue={initialValue} onChange={onChange} />)
+      await instance.testHandleField('B', 'a.b.c')
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onChange).toHaveBeenCalledWith({ a: { b: { c: 'B' } }, secondary: { c: 'A' } }, '', instance)
+      expect(shared.c).toBe('A')
+    })
 
     test('isolates edits inside a class-backed field and reports the new value', async () => {
       class Profile { c = 'initial' }
