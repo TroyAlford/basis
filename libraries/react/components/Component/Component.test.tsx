@@ -15,6 +15,21 @@ class TestComponent extends Component<{ tag?: Tag }> {
 }
 
 describe('Component', () => {
+  test('preserves declaration order within normal and post mixins', () => {
+    const first: Mixin = { defaultProps: {} }
+    const second: Mixin = { defaultProps: {} }
+    const post: Mixin = { defaultProps: {}, post: true }
+    const last: Mixin = { defaultProps: {}, post: true }
+    class Ordered extends TestComponent {
+      static get mixins(): Set<Mixin> { return new Set([first, post, second, last]) }
+    }
+    const instance = new Ordered({})
+    expect(instance.mixins[0]).toBe(first)
+    expect(instance.mixins[1]).toBe(second)
+    expect(instance.mixins[2]).toBe(post)
+    expect(instance.mixins[3]).toBe(last)
+  })
+
   test('shares the default keyboard handler across prop reads', () => {
     expect(TestComponent.defaultProps.onKeyDown).toBe(TestComponent.defaultProps.onKeyDown)
   })

@@ -2,6 +2,16 @@ import { describe, expect, test } from 'bun:test'
 import { merge } from './merge'
 
 describe('merge', () => {
+  test('replaces non-record values and preserves opaque instance identity', () => {
+    class Value { value = 1 }
+    const instance = new Value()
+    const next = { date: new Date(1), instance, pattern: /next/iu }
+    const result = merge({ date: new Date(0), instance: new Value(), pattern: /before/u }, next)
+    expect(result.date.getTime()).toBe(1)
+    expect(result.pattern).toEqual(/next/iu)
+    expect(result.instance).toBe(instance)
+  })
+
   test('merges nested objects recursively', () => {
     const result = merge<Record<string, unknown>>(
       {

@@ -216,9 +216,8 @@ export abstract class Component<
   }
 
   get mixins(): Mixin<Props>[] {
-    return Array.from((this.constructor as typeof Component).mixins)
-      // ensure post mixins are applied last
-      .sort((a, b) => (a.post && !b.post ? 1 : -1))
+    const mixins = Array.from((this.constructor as typeof Component).mixins)
+    return [...mixins.filter(mixin => !mixin.post), ...mixins.filter(mixin => mixin.post)]
   }
 
   /**

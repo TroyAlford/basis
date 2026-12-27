@@ -1,35 +1,36 @@
+import { isPlainObject } from './isPlainObject'
+
 /**
- * Clone an object.
- * @param value the value to clone
- * @returns the cloned value
+ * Clone structural values, preserving Map keys, Set membership and class identity.
+ * @param value - Value to copy.
+ * @returns The cloned value.
  */
 export function clone<V = object>(value: V): V {
-  if (typeof value !== 'object' || value === null) return value
-  if (Array.isArray(value)) return value.map(item => clone(item)) as V
-  if (value instanceof Date) return new Date(value.getTime()) as V
-  if (value instanceof RegExp) return new RegExp(value.source, value.flags) as V
-  if (value instanceof Map) {
-    const result = new Map()
-    for (const [key, item] of value) result.set(clone(key), clone(item))
-    return result as V
-  }
-  if (value instanceof Set) {
-    const result = new Set()
-    for (const item of value) result.add(clone(item))
-    return result as V
-  }
-
-  const cloned = {} as V
-  const queue: { source: object, target: object }[] = [{ source: value, target: cloned as object }]
-  for (const { source, target } of queue) {
-    for (const key of Object.keys(source)) {
-      const item = (source as Record<string, unknown>)[key]
-      const plain = item !== null && typeof item === 'object' && !Array.isArray(item)
-        && !(item instanceof Date || item instanceof RegExp || item instanceof Map || item instanceof Set)
-      const copy = plain ? {} : clone(item)
-      Object.defineProperty(target, key, { configurable: true, enumerable: true, value: copy, writable: true })
-      if (plain) queue.push({ source: item, target: copy as object })
+  const copies = new WeakMap<object, unknown>()
+  const copy = (source: unknown): unknown => {
+    if (source === null || typeof source !== 'object') return source
+    if (copies.has(source)) return copies.get(source)
+    if (source instanceof Date) return new Date(source.getTime())
+    if (source instanceof RegExp) return new RegExp(source.source, source.flags)
+    if (source instanceof Set) return new Set(source)
+    if (source instanceof Map) {
+      const result = new Map()
+      copies.set(source, result)
+      for (const [key, item] of source) result.set(key, copy(item))
+      return result
     }
+    if (!Array.isArray(source) && !isPlainObject(source)) return source
+    const result = Array.isArray(source) ? new Array(source.length) : Object.create(Object.getPrototypeOf(source))
+    copies.set(source, result)
+    for (const key of Object.keys(source)) {
+      Object.defineProperty(result, key, {
+        configurable: true,
+        enumerable: true,
+        value: copy(source[key]),
+        writable: true,
+      })
+    }
+    return result
   }
-  return cloned
+  return copy(value) as V
 }
