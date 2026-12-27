@@ -1,4 +1,4 @@
-import type { ScalarFieldType } from './EntityDefinitions'
+import type { EffectiveFieldDefinition, FieldDefinition, ScalarFieldType } from './EntityDefinitions'
 
 /**
  * Resolve the canonical PostgreSQL scalar type for one authored field kind.
@@ -20,6 +20,21 @@ export function postgresScalarType(type: ScalarFieldType): string {
     case 'Timestamp': return 'timestamptz'
     default: throw new Error(`Unsupported PostgreSQL scalar type: ${String(type)}`)
   }
+}
+
+/**
+ * Resolve the PostgreSQL type for a stored field.
+ * @param field - Effective physical field definition.
+ * @returns The PostgreSQL type name.
+ */
+export function postgresFieldType(field: EffectiveFieldDefinition): string
+export function postgresFieldType(field: FieldDefinition | undefined): string | undefined
+export function postgresFieldType(field: FieldDefinition | undefined): string | undefined {
+  if (!field || field.type === 'Collection' || field.type === 'Inverse') return undefined
+  if (field.type === 'Entity' || field.type === 'Enum') return 'text'
+  if (field.type === 'Array') return `${postgresScalarType(field.items.type)}[]`
+  if (field.type === 'JSON') return 'jsonb'
+  return postgresScalarType(field.type)
 }
 
 /**

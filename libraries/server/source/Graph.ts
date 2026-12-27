@@ -6,7 +6,7 @@ import type { AuthoredDocument, AuthoredEntity, AuthoredEnumSource, AuthoredRela
 import { Operator } from './Operator'
 import type { PathFailure, PhysicalPathVariant } from './PathResolution'
 import { resolveCollectionMember, resolvePredicatePath } from './PathResolution'
-import { postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'
+import { postgresFieldType, postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'
 import type { ArrayFilterScope, CollectionFilterScope, Filter } from './Predicate'
 import { ACTOR_FIELD_NAME, Predicate } from './Predicate'
 import { PredicateEligibility } from './PredicateEligibility'
@@ -1436,24 +1436,7 @@ export class Graph {
       if (read.length === 0) return null
       predicate = `((${read.join(' OR ')}) AND (${conditions.join(' OR ')}))`
     }
-    const fields = entity.effectiveFields.map(field => {
-      const column = fieldColumn(field)
-      const key = literal(column)
-      const type = this.#policyType(field)
-      let value: string
-      if (field.type === FieldType.Array) {
-        const element = postgresScalarType(field.items.type)
-        value = `CASE WHEN proposed ? ${key} THEN ` +
-          `CASE WHEN jsonb_typeof(proposed->${key}) = 'null' THEN NULL ELSE ` +
-          `ARRAY(SELECT jsonb_array_elements_text(proposed->${key})::${element}) END ` +
-          'ELSE NULL END'
-      } else if (field.type === FieldType.JSON) {
-        value = `CASE WHEN proposed ? ${key} THEN (proposed->${key})::jsonb ELSE NULL END`
-      } else {
-        value = `CASE WHEN proposed ? ${key} THEN (proposed->>${key})::${type} ELSE NULL END`
-      }
-      return `${value} AS ${quoteIdentifier(column)}`
-    })
+    const fields = entity.effectiveFields.map(proposedField)
     const body = `
       SELECT EXISTS (
         SELECT 1
@@ -1465,23 +1448,11 @@ export class Graph {
       )
     `
     const name = this.#relationshipActionHelperName(leaf, action)
-    const qualified = this.#qualified(name)
-    const generated = securityDefinerFunction({
+    return this.#securityDefinerFunction({
       body: body.trim(),
-      qualified,
-      searchPath: this.#searchPath(),
+      name,
       signature: 'proposed jsonb',
     })
-    return {
-      body: generated.body,
-      lifecycle: false,
-      name,
-      required: [name],
-      searchPath: this.#searchPath(),
-      securityDefiner: true,
-      signature: 'proposed jsonb',
-      sql: generated.sql,
-    }
   }
 
   #lockFunctions(): PhysicalFunction[] {
@@ -1543,26 +1514,14 @@ export class Graph {
         FOR UPDATE OF ${aliases.join(', ')}
       `.trim()
       const name = mutationDeleteLockFunctionName(target)
-      const qualified = this.#qualified(name)
-      const generated = securityDefinerFunction({
+      functions.push(this.#securityDefinerFunction({
         body,
         language: 'sql',
-        qualified,
+        name,
         returns: 'SETOF bigint',
-        searchPath: this.#searchPath(),
         signature: 'keys jsonb',
         volatility: 'VOLATILE',
-      })
-      functions.push({
-        body: generated.body,
-        lifecycle: false,
-        name,
-        required: [name],
-        searchPath: this.#searchPath(),
-        securityDefiner: true,
-        signature: 'keys jsonb',
-        sql: generated.sql,
-      })
+      }))
     }
     return functions
   }
@@ -1576,27 +1535,11 @@ export class Graph {
     const read = this.#createConditions(leaf, virtual, Action.Read, relationship)
     if (create.length === 0 || read.length === 0) return null
     const name = this.#createHelperName(leaf)
-    const qualified = this.#qualified(name)
     const fields = entity.effectiveFields.map(field => {
-      const column = fieldColumn(field)
-      const key = literal(column)
-      const type = this.#policyType(field)
-      let value: string
-      if (relationship === undefined && field.owner !== leaf) {
-        value = `(SELECT ${quoteIdentifier(column)} FROM ${quoteIdentifier(field.owner)} ` +
-          `WHERE ${quoteIdentifier('id')} = root_id)`
-      } else if (field.type === FieldType.Array) {
-        const element = postgresScalarType(field.items.type)
-        value = `CASE WHEN proposed ? ${key} THEN ` +
-          `CASE WHEN jsonb_typeof(proposed->${key}) = 'null' THEN NULL ELSE ` +
-          `ARRAY(SELECT jsonb_array_elements_text(proposed->${key})::${element}) END ` +
-          'ELSE NULL END'
-      } else if (field.type === FieldType.JSON) {
-        value = `CASE WHEN proposed ? ${key} THEN (proposed->${key})::jsonb ELSE NULL END`
-      } else {
-        value = `CASE WHEN proposed ? ${key} THEN (proposed->>${key})::${type} ELSE NULL END`
-      }
-      return `${value} AS ${quoteIdentifier(column)}`
+      if (relationship || field.owner === leaf) return proposedField(field)
+      const column = quoteIdentifier(fieldColumn(field))
+      return `(SELECT ${column} FROM ${quoteIdentifier(field.owner)} ` +
+        `WHERE ${quoteIdentifier('id')} = root_id) AS ${column}`
     })
     const body = `
       SELECT EXISTS (
@@ -1609,22 +1552,11 @@ export class Graph {
       )
     `
     const signature = relationship === undefined ? 'root_id text, proposed jsonb' : 'proposed jsonb'
-    const generated = securityDefinerFunction({
+    return this.#securityDefinerFunction({
       body: body.trim(),
-      qualified,
-      searchPath: this.#searchPath(),
+      name,
       signature,
     })
-    return {
-      body: generated.body,
-      lifecycle: false,
-      name,
-      required: [name],
-      searchPath: this.#searchPath(),
-      securityDefiner: true,
-      signature,
-      sql: generated.sql,
-    }
   }
 
   #createPolicyExpression(leaf: string, alias: string): string | null {
@@ -1665,14 +1597,6 @@ export class Graph {
       conditions.push({ predicate, role: roleCondition(grant.role, this.#schema) })
     }
     return this.#groupRoleConditions(conditions)
-  }
-
-  #policyType(field: EffectiveFieldDefinition): string {
-    if (field.type === FieldType.Entity) return 'text'
-    if (field.type === FieldType.Array) return `${postgresScalarType(field.items.type)}[]`
-    if (field.type === FieldType.JSON) return 'jsonb'
-    if (field.type === FieldType.Enum) return 'text'
-    return postgresScalarType(field.type)
   }
 
   #policies(appRole: string): PhysicalPolicy[] {
@@ -1992,6 +1916,48 @@ export class Graph {
     return `(${where.predicate})`
   }
 
+  /**
+   * Build one SECURITY DEFINER SQL function with a body-safe dollar delimiter.
+   * @param options - Function name, signature, search path and body.
+   * @param options.body - Complete SQL function body.
+   * @param options.language - SQL function language; defaults to `sql`.
+   * @param options.name - Function name.
+   * @param options.returns - SQL return type; defaults to `boolean`.
+   * @param options.signature - Function argument signature.
+   * @param options.volatility - SQL function volatility; defaults to `STABLE`.
+   * @returns The complete physical function.
+   */
+  #securityDefinerFunction(options: {
+    readonly body: string,
+    readonly language?: string,
+    readonly name: string,
+    readonly returns?: string,
+    readonly signature: string,
+    readonly volatility?: string,
+  }): PhysicalFunction {
+    const { name } = options
+    const qualified = this.#qualified(name)
+    const searchPath = this.#searchPath()
+    const delimiter = dollarDelimiter(options.body)
+    return {
+      body: options.body,
+      lifecycle: false,
+      name,
+      required: [name],
+      searchPath,
+      securityDefiner: true,
+      signature: options.signature,
+      sql: `
+      CREATE OR REPLACE FUNCTION ${qualified}(${options.signature})
+      RETURNS ${options.returns ?? 'boolean'}
+      LANGUAGE ${options.language ?? 'sql'} ${options.volatility ?? 'STABLE'} SECURITY DEFINER
+      SET search_path = ${searchPath} AS ${delimiter}
+        ${options.body}
+      ${delimiter};
+    `,
+    }
+  }
+
   #searchPath(): string {
     return this.#schema === 'public'
       ? 'public, basis, pg_temp'
@@ -2013,19 +1979,9 @@ export class Graph {
       const name = this.#helperName(grant)
       if (seen.has(name)) continue
       seen.add(name)
-      const qualified = this.#qualified(name)
       const predicate = this.#compileDirectPredicate(grant, '__row', grant.target, true)
       const relationship = this.definitions.relationship(grant.target)
-      let signature = 'root_id text'
-      let identity = `"__row".${quoteIdentifier('id')} = root_id`
-      if (relationship) {
-        signature = relationship.between
-          .map(endpoint => `${endpoint.field}Id text`)
-          .join(', ')
-        identity = relationship.between
-          .map(endpoint => `"__row".${quoteIdentifier(`${endpoint.field}.id`)} = ${endpoint.field}Id`)
-          .join(' AND ')
-      }
+      const { identity, signature } = policyIdentity(relationship)
       const body = `
         SELECT EXISTS (
           SELECT 1
@@ -2034,22 +1990,11 @@ export class Graph {
             AND ${predicate}
         )
       `.trim()
-      const generated = securityDefinerFunction({
+      functions.push(this.#securityDefinerFunction({
         body,
-        qualified,
-        searchPath: this.#searchPath(),
-        signature,
-      })
-      functions.push({
-        body: generated.body,
-        lifecycle: false,
         name,
-        required: [name],
-        searchPath: this.#searchPath(),
-        securityDefiner: true,
         signature,
-        sql: generated.sql,
-      })
+      }))
     }
     return functions
   }
@@ -2083,18 +2028,7 @@ export class Graph {
       }
       const predicate = this.#compileDirectPredicate(grant, '__row', constraint.owner, true)
       const name = constraint.validator.replace(/^basis\./u, '')
-      const qualified = this.#qualified(name)
-      const signature = relationship
-        ? relationship.between.map(endpoint => `${endpoint.field}Id text`).join(', ')
-        : 'root_id text'
-      let identity = `"__row".${quoteIdentifier('id')} = root_id`
-      if (relationship) {
-        identity = relationship.between
-          .map(endpoint => (
-            `"__row".${quoteIdentifier(`${endpoint.field}.id`)} = ${endpoint.field}Id`
-          ))
-          .join(' AND ')
-      }
+      const { identity, signature } = policyIdentity(relationship)
       const provenance = relationship
         ? `(
             "__row".xmin = pg_current_xact_id()::xid
@@ -2118,22 +2052,11 @@ export class Graph {
             AND ${predicate}
         )
       `.trim()
-      const generated = securityDefinerFunction({
+      functions.push(this.#securityDefinerFunction({
         body,
-        qualified,
-        searchPath: this.#searchPath(),
-        signature,
-      })
-      functions.push({
-        body: generated.body,
-        lifecycle: false,
         name,
-        required: [name],
-        searchPath: this.#searchPath(),
-        securityDefiner: true,
         signature,
-        sql: generated.sql,
-      })
+      }))
     }
     return functions
   }
@@ -2579,42 +2502,46 @@ function roleCondition(role: string, schema: string): string {
 }
 
 /**
- * Build one SECURITY DEFINER SQL function with a body-safe dollar delimiter.
- * @param options - Function name, signature, search path and body.
- * @param options.body - Complete SQL function body.
- * @param options.language - SQL function language; defaults to `sql`.
- * @param options.qualified - Schema-qualified function name.
- * @param options.returns - SQL return type; defaults to `boolean`.
- * @param options.searchPath - Function search path.
- * @param options.signature - Function argument signature.
- * @param options.volatility - SQL function volatility; defaults to `STABLE`.
- * @returns The function body and DDL.
+ * Project one physical field from the proposed JSONB row.
+ * @param field - Effective field metadata.
+ * @returns A typed SQL projection with its physical column alias.
  */
-function securityDefinerFunction(options: {
-  readonly body: string,
-  readonly language?: string,
-  readonly qualified: string,
-  readonly returns?: string,
-  readonly searchPath: string,
-  readonly signature: string,
-  readonly volatility?: string,
-}): { readonly body: string, readonly sql: string } {
-  const delimiter = dollarDelimiter(options.body)
+function proposedField(field: EffectiveFieldDefinition): string {
+  const column = fieldColumn(field)
+  const key = literal(column)
+  const type = postgresFieldType(field)
+  let value: string
+  if (field.type === FieldType.Array) {
+    const element = postgresScalarType(field.items.type)
+    value = `CASE WHEN proposed ? ${key} THEN ` +
+      `CASE WHEN jsonb_typeof(proposed->${key}) = 'null' THEN NULL ELSE ` +
+      `ARRAY(SELECT jsonb_array_elements_text(proposed->${key})::${element}) END ` +
+      'ELSE NULL END'
+  } else if (field.type === FieldType.JSON) {
+    value = `CASE WHEN proposed ? ${key} THEN (proposed->${key})::jsonb ELSE NULL END`
+  } else {
+    value = `CASE WHEN proposed ? ${key} THEN (proposed->>${key})::${type} ELSE NULL END`
+  }
+  return `${value} AS ${quoteIdentifier(column)}`
+}
+
+/**
+ * Derive the row argument list and predicate from the target's endpoint order.
+ * @param relationship - The relationship definition, if the target is an edge.
+ * @returns Matching signature and row identity predicate.
+ */
+function policyIdentity(relationship: RelationshipDefinition | undefined) {
+  if (!relationship) return { identity: '"__row"."id" = root_id', signature: 'root_id text' }
   return {
-    body: options.body,
-    sql: `
-      CREATE OR REPLACE FUNCTION ${options.qualified}(${options.signature})
-      RETURNS ${options.returns ?? 'boolean'}
-      LANGUAGE ${options.language ?? 'sql'} ${options.volatility ?? 'STABLE'} SECURITY DEFINER
-      SET search_path = ${options.searchPath} AS ${delimiter}
-        ${options.body}
-      ${delimiter};
-    `,
+    identity: relationship.between
+      .map(endpoint => `"__row".${quoteIdentifier(`${endpoint.field}.id`)} = ${endpoint.field}Id`)
+      .join(' AND '),
+    signature: relationship.between.map(endpoint => `${endpoint.field}Id text`).join(', '),
   }
 }
 
 /**
- * Choose a dollar-quoteIdentifier delimiter absent from one function body.
+ * Choose a dollar-quote delimiter absent from one function body.
  * @param body - Complete SQL function body.
  * @returns A delimiter that does not occur in the body.
  */

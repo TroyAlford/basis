@@ -2,7 +2,7 @@ import type { ArrayFieldDefinition, EntityDefinition, EntityDefinitions, EnumFie
 import { FieldType } from './FieldType'
 import { Operator } from './Operator'
 import { comparableFieldType } from './PathResolution'
-import { postgresScalarType, quoteIdentifier } from './PostgresTypes'
+import { postgresFieldType, postgresScalarType, quoteIdentifier } from './PostgresTypes'
 import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayItemField, ComparisonOperators, isFieldOperand, Predicate } from './Predicate'
 import { SortDirection } from './SortDirection'
@@ -819,28 +819,19 @@ function queryField(entity: EntityDefinition, name: string): QueryFieldDefinitio
 }
 
 /**
- * Resolve the PostgreSQL array type for one array field.
- * @param field - Native array field.
- * @returns Its declared PostgreSQL array type.
- */
-function arraySQLType(field: ArrayFieldDefinition): string {
-  return `${postgresScalarType(field.items.type)}[]`
-}
-
-/**
  * Render one array operand as parameterized PostgreSQL elements.
  * @param field - Native array field.
  * @param operand - Normalized array elements.
  * @param bind - Parameter binder.
  * @returns PostgreSQL array expression.
  */
-function arrayExpression(
+export function arrayExpression(
   field: ArrayFieldDefinition,
   operand: unknown,
   bind: (value: BoundScalar) => SqlFragment,
 ): SqlFragment {
   const values = operand as readonly BoundScalar[]
-  if (values.length === 0) return sqlText(`ARRAY[]::${arraySQLType(field)}`)
+  if (values.length === 0) return sqlText(`ARRAY[]::${postgresFieldType(field)}`)
   const elementType = postgresScalarType(field.items.type)
   return sqlFragment`ARRAY[${sqlConcat(values.map(value => (
     sqlFragment`${bind(value)}::${sqlText(elementType)}`

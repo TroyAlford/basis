@@ -409,25 +409,39 @@ export class Server<
   }
 
   /**
-   * Merge context response metadata onto a handler or SSR response.
-   * @param response - The response produced by the route or shell.
-   * @param resolved - The request context metadata.
-   * @returns A response with app headers and cookies applied.
+   * Resolve identity and context once, then enrich the response inside the actor scope.
+   * @param request - Incoming request, when rendering for a client.
+   * @param work - The matched operation.
+   * @param requiresContext - Whether the route loads application context.
+   * @returns The operation response with any context metadata.
    */
-  #withContextResponse(
-    response: Response,
-    resolved: ResolvedContext<AppContext>,
-  ): Response {
-    for (const [name, value] of resolved.headers) {
-      if (name.toLowerCase() === 'set-cookie') {
-        throw new Error('Basis: set response cookies through context.cookies, not context.headers')
+  async #withRequestContext<R extends Request | undefined>(
+    request: R,
+    work: (context: Omit<RouteContext<AppContext>, 'request'> & { request: R }) => Response | Promise<Response>,
+    requiresContext = true,
+  ): Promise<Response> {
+    const identity = request && requiresContext ? await this.#resolveRequestIdentity(request) : null
+    return await runAsRequestActor({ id: identity }, async () => {
+      const resolved = request && requiresContext ? await this.#resolveContext(request, identity) : undefined
+      const response = await work({
+        context: resolved?.context ?? {} as AppContext,
+        db: this.#database,
+        identity,
+        logger: this.#logger,
+        request,
+      })
+      if (!resolved) return response
+      for (const [name, value] of resolved.headers) {
+        if (name.toLowerCase() === 'set-cookie') {
+          throw new Error('Basis: set response cookies through context.cookies, not context.headers')
+        }
+        response.headers.append(name, value)
       }
-      response.headers.append(name, value)
-    }
-    for (const cookie of resolved.cookies) {
-      response.headers.append('Set-Cookie', serializeCookie(cookie))
-    }
-    return response
+      for (const cookie of resolved.cookies) {
+        response.headers.append('Set-Cookie', serializeCookie(cookie))
+      }
+      return response
+    })
   }
 
   /**
@@ -441,36 +455,14 @@ export class Server<
    * @returns The API response, or `null` when no template matches.
    */
   async handleAPI(uri: URI, request: Request): Promise<Response | null> {
-    const match = this.#matchAPI(uri, request.method)
+    if (uri.type !== 'api') return null
+    const match = matchRoute(uri.route, this.#apis, route => route.verbs.has(request.method as HttpVerb))
     if (!match) return null
-
-    if (!match.route.requiresContext) {
-      return await runAsRequestActor({ id: null }, async () => (
-        match.route.handler(match.params, {
-          context: {} as AppContext,
-          db: this.#database,
-          identity: null,
-          logger: this.#logger,
-          request,
-        })
-      ))
-    }
-
-    const identity = await this.#resolveRequestIdentity(request)
-    return await runAsRequestActor({ id: identity }, async () => {
-      const resolved = await this.#resolveContext(request, identity)
-      const context: RouteContext<AppContext> = {
-        context: resolved.context,
-        db: this.#database,
-        identity,
-        logger: this.#logger,
-        request,
-      }
-      return this.#withContextResponse(
-        await match.route.handler(match.params, context),
-        resolved,
-      )
-    })
+    return this.#withRequestContext(
+      request,
+      context => match.route.handler(match.params, context),
+      match.route.requiresContext,
+    )
   }
 
   /**
@@ -493,41 +485,22 @@ export class Server<
    * @returns The event-stream response, a `405`, or `null` when no template matches.
    */
   async handleSse(uri: URI, request: Request): Promise<Response | null> {
-    for (const target of this.#sseTargets(uri)) {
-      if (!target) continue
-
-      for (const [template, handler] of this.#sse.entries()) {
-        const params = parseTemplateURI(target, template)
-        if (!params) continue
-        if (this.#executionEnabled) {
-          return new Response(
-            'Basis: SSE execution is not supported in transactional E2E',
-            { status: 501 },
-          )
-        }
-        if (request.method !== 'GET') {
-          return new Response(null, {
-            headers: { allow: 'GET' },
-            status: 405,
-            statusText: 'Method Not Allowed',
-          })
-        }
-        const identity = await this.#resolveRequestIdentity(request)
-        return await runAsRequestActor({ id: identity }, async () => {
-          const resolved = await this.#resolveContext(request, identity)
-          const context = {
-            context: resolved.context,
-            db: this.#database,
-            identity,
-            logger: this.#logger,
-            request,
-          } as RouteContext
-          return this.#withContextResponse(await sseResponse(params, context, handler), resolved)
-        })
-      }
+    const target = uri.type === 'api' ? uri.route : uri.route ? '' : uri.type
+    const match = matchRoute(target, this.#sse)
+    if (!match) return null
+    if (this.#executionEnabled) {
+      return new Response('Basis: SSE execution is not supported in transactional E2E', { status: 501 })
     }
-
-    return null
+    if (request.method !== 'GET') {
+      return new Response(null, {
+        headers: { allow: 'GET' },
+        status: 405,
+        statusText: 'Method Not Allowed',
+      })
+    }
+    return this.#withRequestContext(request, context => (
+      sseResponse(match.params, context as RouteContext, match.route)
+    ))
   }
 
   /**
@@ -672,80 +645,82 @@ export class Server<
    * @returns The UI response.
    */
   async handleUI(request?: Request): Promise<Response> {
-    const identity = request ? await this.#resolveRequestIdentity(request) : null
+    return this.#withRequestContext(request, ({ context, identity }) => this.#renderUI(context, identity ?? null))
+  }
+
+  /**
+   * Render the application shell using the resolved application context.
+   * @param context - Application context.
+   * @param identity - Verified user identity.
+   * @returns The rendered shell.
+   */
+  async #renderUI(context: AppContext, identity: string | null): Promise<Response> {
     const runtime: BasisRuntime = { ...this.runtime, identity }
+    const component = await this.#loadMain()
+    const head: HeadCollector = {}
+    const rendered = component
+      ? React.createElement(HeadProvider, { collector: head }, React.createElement(component, context))
+      : null
+    const application = rendered ? renderToString(rendered) : ''
+    const styleSnapshot = styleEntries()
+    const title = head.title || this.#title
+    const favicon = `<link rel="icon" href="${FAVICON_URL}" />`
+    const runtimeScript = [
+      '<script id="basis-runtime" type="application/json">',
+      serializeBasisRuntime(runtime),
+      '</script>',
+    ].join('')
+    const bootstrapScript = [
+      '<script id="basis-bootstrap" type="application/json">',
+      serializeBootstrap(context),
+      '</script>',
+    ].join('')
 
-    return await runAsRequestActor({ id: identity }, async () => {
-      const resolved = request
-        ? await this.#resolveContext(request, identity)
-        : { context: {} as AppContext, cookies: [], headers: new Headers() }
-      const context = resolved.context
-      const component = await this.#loadMain()
-      const head: HeadCollector = {}
-      const rendered = component
-        ? React.createElement(HeadProvider, { collector: head }, React.createElement(component, context))
-        : null
-      const application = rendered ? renderToString(rendered) : ''
-      const styleSnapshot = styleEntries()
-      const title = head.title || this.#title
-      const favicon = `<link rel="icon" href="${FAVICON_URL}" />`
-      const runtimeScript = [
-        '<script id="basis-runtime" type="application/json">',
-        serializeBasisRuntime(runtime),
-        '</script>',
-      ].join('')
-      const bootstrapScript = [
-        '<script id="basis-bootstrap" type="application/json">',
-        serializeBootstrap(context),
-        '</script>',
-      ].join('')
-
-      if (!this.#server) {
-        const fallback = renderToString(React.createElement(IndexHTML, {
-          favicon: false,
-          runtime,
-          scripts: [],
-          title,
-        }))
-        const html = fallback
-          .replace('<div id="root"></div>', `<div id="root">${application}</div>`)
-          .replace('</head>', `${this.#styleTags(styleSnapshot)}${runtimeScript}${bootstrapScript}</head>`)
-        return this.#withContextResponse(new Response(html, {
-          headers: { 'Content-Type': 'text/html' },
-        }), resolved)
-      }
-
-      const response = await Bun.fetch(this.#devShellURL())
-      const origin = this.#publicOrigin ?? ''
-      const html = this.#vendorScripts.length > 0
-        ? this.#injectVendorScripts(await response.text(), origin)
-        : await response.text()
-      const headers = new Headers(response.headers)
-      headers.delete('content-encoding')
-      headers.delete('content-length')
-      const NativeResponse = Object.getPrototypeOf(await Bun.fetch('data:text/plain,')) as Response
-      const shell = new (NativeResponse.constructor as new (body: BodyInit, init?: ResponseInit) => Response)(html, {
-        headers,
-        status: response.status,
-        statusText: response.statusText,
+    if (!this.#server) {
+      const fallback = renderToString(React.createElement(IndexHTML, {
+        favicon: false,
+        runtime,
+        scripts: [],
+        title,
+      }))
+      const html = fallback
+        .replace('<div id="root"></div>', `<div id="root">${application}</div>`)
+        .replace('</head>', `${this.#styleTags(styleSnapshot)}${runtimeScript}${bootstrapScript}</head>`)
+      return new Response(html, {
+        headers: { 'Content-Type': 'text/html' },
       })
-      return this.#withContextResponse(new HTMLRewriter()
-        .on('title', {
-          element: element => { element.setInnerContent(title) },
-        })
-        .on('head', {
-          element: element => {
-            element.append(
-              `${this.#styleTags(styleSnapshot)}${favicon}${runtimeScript}${bootstrapScript}`,
-              { html: true },
-            )
-          },
-        })
-        .on('#root', {
-          element: element => { element.setInnerContent(application, { html: true }) },
-        })
-        .transform(shell), resolved)
+    }
+
+    const response = await Bun.fetch(this.#devShellURL())
+    const origin = this.#publicOrigin ?? ''
+    const html = this.#vendorScripts.length > 0
+      ? this.#injectVendorScripts(await response.text(), origin)
+      : await response.text()
+    const headers = new Headers(response.headers)
+    headers.delete('content-encoding')
+    headers.delete('content-length')
+    const NativeResponse = Object.getPrototypeOf(await Bun.fetch('data:text/plain,')) as Response
+    const shell = new (NativeResponse.constructor as new (body: BodyInit, init?: ResponseInit) => Response)(html, {
+      headers,
+      status: response.status,
+      statusText: response.statusText,
     })
+    return new HTMLRewriter()
+      .on('title', {
+        element: element => { element.setInnerContent(title) },
+      })
+      .on('head', {
+        element: element => {
+          element.append(
+            `${this.#styleTags(styleSnapshot)}${favicon}${runtimeScript}${bootstrapScript}`,
+            { html: true },
+          )
+        },
+      })
+      .on('#root', {
+        element: element => { element.setInnerContent(application, { html: true }) },
+      })
+      .transform(shell)
   }
 
   /**
@@ -1830,12 +1805,12 @@ export class Server<
         )
       }
       const uri = parseURI(request.url)
-      const match = this.#matchSocket(uri.path)
+      const match = matchRoute(uri.path, this.#sockets, undefined, normalizeSocketTemplate)
       if (match === null) {
         return new Response('WebSocket route not found', { status: 404 })
       }
       const upgraded = this.#server?.upgrade(request, {
-        data: { params: match.params, route: match.route, socket: null },
+        data: { params: match.params, route: match.template, socket: null },
       })
       if (!upgraded) {
         return new Response('WebSocket upgrade failed', { status: 400 })
@@ -1907,23 +1882,6 @@ export class Server<
   }
 
   /**
-   * Find the socket route matching a request pathname.
-   * @param pathname - The request pathname.
-   * @returns The matched handlers, params, and template, or `null`.
-   */
-  #matchSocket(pathname: string): {
-    readonly handlers: SocketHandlers,
-    readonly params: Record<string, string>,
-    readonly route: string,
-  } | null {
-    for (const [template, handlers] of this.#sockets.entries()) {
-      const params = parseTemplateURI(pathname, normalizeSocketTemplate(template))
-      if (params) return { handlers, params, route: template }
-    }
-    return null
-  }
-
-  /**
    * Resolve the socket view for a connection, reusing the one built on open.
    * @param ws - The raw Bun socket.
    * @returns The Basis socket view.
@@ -1932,60 +1890,34 @@ export class Server<
     return ws.data.socket ?? createSocket(ws)
   }
 
-  /**
-   * Find the API route matching a request without loading application context.
-   * @param uri - The parsed URI.
-   * @param method - The request method.
-   * @returns The matched route and params, or `null`.
-   */
-  #matchAPI(uri: URI, method: string): {
-    readonly params: Record<string, string>,
-    readonly route: APIRoute<object, AppContext>,
-  } | null {
-    for (const target of this.#targets(uri)) {
-      if (!target) continue
-
-      for (const [template, route] of this.#apis.entries()) {
-        if (!route.verbs.has(method as HttpVerb)) continue
-
-        const params = parseTemplateURI(target, template)
-        if (!params) continue
-
-        return { params, route }
-      }
-    }
-    return null
-  }
-
-  /**
-   * The route targets an API URI can match.
-   *
-   * APIs live exclusively under `/api`; the root is the SPA surface, so an API
-   * template never claims a root path.
-   * @param uri - The parsed URI.
-   * @returns Candidate template targets.
-   */
-  #targets(uri: URI): string[] {
-    return uri.type === 'api' ? [uri.route] : []
-  }
-
-  /**
-   * The route targets an SSE URI can match.
-   *
-   * SSE streams are a server facility rather than an API or an SPA route, so
-   * both the `/api` form and a root-level route remain available.
-   * @param uri - The parsed URI.
-   * @returns Candidate template targets.
-   */
-  #sseTargets(uri: URI): string[] {
-    return uri.type === 'api' ? [uri.route] : uri.route ? [] : [uri.type]
-  }
-
   /** Handles process shutdown signals by stopping, closing the pool, and exiting cleanly. */
   #handleSignal = (): void => {
     void this.shutdown().finally(() => process.exit(0))
   }
 
+}
+
+/**
+ * Match a template once in registration order, retaining the original route key.
+ * @param pathname - Path in the selected namespace.
+ * @param routes - Registered handlers.
+ * @param accepts - Optional method filter.
+ * @param normalize - Optional socket template normalization.
+ * @returns First matching route and its parameters.
+ */
+function matchRoute<T>(
+  pathname: string,
+  routes: Map<string, T>,
+  accepts?: (handler: T) => boolean,
+  normalize?: (route: string) => string,
+) {
+  if (!pathname) return null
+  for (const [template, route] of routes) {
+    if (accepts && !accepts(route)) continue
+    const params = parseTemplateURI(pathname, normalize ? normalize(template) : template)
+    if (params) return { params, route, template }
+  }
+  return null
 }
 
 /**
