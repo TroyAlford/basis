@@ -86,12 +86,32 @@ style('basis:documentation', css`
       }
     }
     .content {
-      > h1 + section,
-      > section + section {
-        margin-top: .5em;
+      > section {
+        margin-top: 1.5em;
+      }
+      :is(h1, h2, h3, h4, h5, h6) {
+        margin: 1.5em 0 .5em;
+        padding-top: 0;
+        scroll-margin-top: var(--basis-unit-md);
+        > .heading-anchor {
+          color: inherit;
+          margin-left: .25em;
+          opacity: 0;
+          text-decoration: none;
+          transition: opacity .15s ease;
+        }
+        &:hover > .heading-anchor,
+        &:focus-within > .heading-anchor,
+        > .heading-anchor:focus-visible {
+          opacity: .5;
+        }
+        + :is(p, ul, ol, dl, blockquote, pre, figure) {
+          margin-top: 0;
+        }
       }
       h1 {
         border-bottom: 2px solid var(--basis-color-primary);
+        margin: 0 0 .75em;
       }
       select, input:not(.value):not([type='checkbox']):not([type='radio']):not([type='range']) {
         background-color: var(--basis-color-surface);

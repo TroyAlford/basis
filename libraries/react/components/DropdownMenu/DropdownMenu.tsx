@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { isNil, match, noop } from '../../../utilities'
+import { isNil, noop } from '../../../utilities'
 import type { IPopup } from '../../mixins/Popup'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { Keyboard } from '../../types/Keyboard'
@@ -60,6 +60,7 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
   }
 
   private button = React.createRef<HTMLButtonElement>()
+  private menu = React.createRef<PopupMenu>()
 
   get attributes() {
     const attributes = { ...super.attributes } as Record<string, unknown>
@@ -81,9 +82,6 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
       open: this.props.open ?? false,
     }
   }
-  get menuItems(): HTMLElement[] {
-    return Array.from(this.rootNode?.querySelectorAll('.menu-item.component') ?? [])
-  }
   get isOpen(): boolean {
     return isNil(this.props.open)
       ? !!this.state.open
@@ -91,28 +89,49 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
   }
   get tag(): keyof React.JSX.IntrinsicElements { return 'div' }
 
-  private handleClose = (): void => {
+  private handleClose = (restoreFocus = false): void => {
     if (!this.isOpen) return
-    this.setState({ open: false }, () => this.props.onClose())
+    const close = () => {
+      this.props.onClose()
+      if (restoreFocus) this.button.current?.focus()
+    }
+    if (isNil(this.props.open)) this.setState({ open: false }, close)
+    else close()
   }
 
   protected handleKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
-    if (event.defaultPrevented) return
-    match(event.key)
-      .when(Keyboard.Escape).then(this.handleClose)
+    if (event.defaultPrevented || !this.isOpen || event.target !== this.button.current) return
+    if (event.key === Keyboard.Escape) {
+      event.preventDefault()
+      event.stopPropagation()
+      this.menu.current?.dismiss()
+    } else if (event.key === Keyboard.ArrowDown) {
+      event.preventDefault()
+      this.menu.current?.focusFirstItem()
+    } else if (event.key === Keyboard.ArrowUp) {
+      event.preventDefault()
+      this.menu.current?.focusLastItem()
+    }
+  }
+
+  private handleEscape = (): void => {
+    this.handleClose(true)
   }
 
   private handleToggle = (): void => {
     if (this.props.disabled) return
 
-    this.setState(prevState => ({ open: !prevState.open }), () => {
-      if (this.state.open) {
-        this.props.onOpen()
-        this.menuItems[0]?.focus()
-      } else {
-        this.props.onClose()
-      }
-    })
+    if (this.isOpen) {
+      this.handleClose()
+      return
+    }
+
+    const open = () => {
+      this.props.onOpen()
+      this.button.current?.focus()
+    }
+    if (isNil(this.props.open)) this.setState({ open: true }, open)
+    else open()
   }
 
   content(children?: React.ReactNode): React.ReactNode {
@@ -145,11 +164,13 @@ export class DropdownMenu extends Component<Props, HTMLDivElement, State> {
         </Button>
         {this.isOpen && !disabled && (
           <PopupMenu
+            ref={this.menu}
             anchorPoint={this.props.anchorPoint}
             anchorTo={this.button}
             arrow={this.props.arrow}
             disabled={disabled}
             offset={this.props.offset}
+            onEscape={this.handleEscape}
           >
             {clones}
           </PopupMenu>

@@ -46,7 +46,7 @@ style('basis:menu', css`
         background-color: var(--basis-color-selection);
       }
 
-      &:focus-visible {
+      &:focus {
         outline: 1px solid var(--basis-color-focus);
         outline-offset: -1px;
       }

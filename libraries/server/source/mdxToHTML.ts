@@ -6,6 +6,7 @@ import * as runtime from 'react/jsx-runtime'
 import { renderToString } from 'react-dom/server'
 import remarkGfm from 'remark-gfm'
 import { Mermaid } from '../../docs/components/Mermaid/Mermaid'
+import { remarkHeadingAnchors } from '../../docs/utilities/headingAnchors'
 import type { DocumentationEntry, DocumentationRoute } from '../../react/components/Documentation/Documentation'
 import { buildDocumentationNavigation, Documentation } from '../../react/components/Documentation/Documentation'
 import { DOCUMENTATION_FONTS_URL } from '../../react/components/Documentation/typography'
@@ -153,7 +154,7 @@ async function compileDocument(source: string, file: string): Promise<MdxContent
   const version = `${file}:${statSync(file).mtimeMs}`
   const cached = compiled.get(version)
   if (cached) return cached
-  const evaluated = await evaluate(source, { ...runtime, remarkPlugins: [remarkGfm] })
+  const evaluated = await evaluate(source, { ...runtime, remarkPlugins: [remarkGfm, remarkHeadingAnchors] })
   const { default: Content } = evaluated as { default: MdxContent }
   compiled.set(version, Content)
   return Content

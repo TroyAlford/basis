@@ -67,6 +67,73 @@ describe('testing/docs', () => {
     })
   })
 
+  test('focuses the PopupMenu example, navigates it with arrows, and closes on Escape', async () => {
+    await app.visit('/components/menu', { ...NETWORK }, async page => {
+      const demo = page.locator('[data-popup-menu-demo]')
+      const trigger = demo.locator('[data-popup-trigger]')
+      await trigger.waitFor()
+      await trigger.click()
+
+      const menu = demo.locator('.popup-menu.component')
+      const items = menu.locator('[role="menuitem"]')
+      await items.first().waitFor()
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('View Profile')
+      expect(await items.first().evaluate(element => {
+        const style = getComputedStyle(element)
+        return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth }
+      })).toEqual({ outlineStyle: 'solid', outlineWidth: '1px' })
+
+      await page.keyboard.press('ArrowDown')
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Settings')
+      await page.keyboard.press('ArrowUp')
+      await page.keyboard.press('ArrowUp')
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Logout')
+
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'detached' })
+      expect(await page.evaluate(() => (
+        document.activeElement?.hasAttribute('data-popup-trigger')
+      ))).toBe(true)
+    })
+  })
+
+  test('links documentation headings with hover-revealed kebab-case anchors', async () => {
+    await app.visit('/icons', { ...NETWORK }, async page => {
+      const heading = page.locator('main .content h2', { hasText: 'Usage Examples' }).first()
+      await heading.waitFor()
+      const anchor = heading.locator('a.heading-anchor')
+      await anchor.waitFor()
+
+      expect(await heading.getAttribute('id')).toBe('usage-examples')
+      expect(await anchor.getAttribute('href')).toBe('#usage-examples')
+      expect(await anchor.textContent()).toBe('#')
+      expect(await anchor.evaluate(element => getComputedStyle(element).opacity)).toBe('0')
+
+      await heading.hover()
+      await page.waitForFunction(() => {
+        const headings = Array.from(document.querySelectorAll('main .content h2'))
+        const target = headings.find(element => element.id === 'usage-examples')
+        const link = target?.querySelector('a.heading-anchor')
+        return link ? getComputedStyle(link).opacity !== '0' : false
+      })
+      expect(Number(await anchor.evaluate(element => getComputedStyle(element).opacity))).toBeGreaterThan(0)
+    })
+  })
+
+  test('keeps and scrolls to a heading hash on page load', async () => {
+    await app.visit('/icons#usage-examples', { ...NETWORK }, async page => {
+      await page.waitForFunction(() => {
+        const target = document.getElementById('usage-examples')
+        if (!target) return false
+        const rect = target.getBoundingClientRect()
+        return location.hash === '#usage-examples'
+          && rect.top >= 0
+          && rect.top < window.innerHeight
+      })
+      expect(await page.evaluate(() => location.hash)).toBe('#usage-examples')
+    })
+  })
+
   test('follows the system color scheme and toggles the theme page presets', async () => {
     await app.visit('/components/theme', {
       ...NETWORK,
@@ -122,7 +189,7 @@ describe('testing/docs', () => {
 
       // Leaving the page cleans up the explicit override and returns to system.
       await page.locator('nav.links a', { hasText: 'Button' }).click()
-      await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Button')
+      await page.waitForFunction(() => document.querySelector('main h1')?.textContent?.startsWith('Button'))
       expect(await page.evaluate(() => document.body.dataset.theme ?? null)).toBeNull()
       expect(await page.evaluate(() => (
         getComputedStyle(document.body).getPropertyValue('--basis-color-background').trim()
@@ -143,7 +210,7 @@ describe('testing/docs', () => {
       expect(await page.locator('.documentation-shell main pre.shiki').count()).toBeGreaterThan(0)
 
       await page.locator('nav.links a', { hasText: 'Icons' }).click()
-      await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Icons')
+      await page.waitForFunction(() => document.querySelector('main h1')?.textContent?.startsWith('Icons'))
     })
     expect(pageErrors).toEqual([])
   })
@@ -295,6 +362,11 @@ describe('testing/docs', () => {
 
       // Shiki replaces fallback code blocks asynchronously; let that layout settle first.
       await waitForHighlightedCode(page)
+      // Keep the available menu height independent of the preceding docs content.
+      await input.evaluate(async element => {
+        await document.fonts.ready
+        element.scrollIntoView({ block: 'center' })
+      })
       await input.click()
       await input.fill('a')
       await page.waitForSelector('.auto-complete .popup-menu .menu-item.component')

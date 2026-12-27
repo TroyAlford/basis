@@ -12,6 +12,8 @@ import './Menu.styles.ts'
 interface Props {
   /** Whether the menu is disabled. */
   disabled?: boolean,
+  /** Callback invoked when Escape is pressed in a dismissible menu. */
+  onEscape?: () => void,
   /** Callback function called when a key is pressed while the menu has focus. */
   onKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void,
   /** The orientation of the menu. */
@@ -74,8 +76,38 @@ export class Menu<P = unknown> extends Component<Props & P, HTMLUListElement> {
         this.navigateToItem('previous')
       })
       .else(() => {
+        if (event.key === Keyboard.Escape && this.props.onEscape) {
+          event.preventDefault()
+          event.stopPropagation()
+          this.dismiss()
+          return
+        }
         this.props.onKeyDown?.(event)
       })
+  }
+
+  /**
+   * The rendered menu items in DOM order.
+   * @returns The menu item elements.
+   */
+  get menuItems(): HTMLElement[] {
+    return Array.from(this.rootNode?.querySelectorAll<HTMLElement>('.menu-item.component') ?? [])
+  }
+
+  /** Invoke the menu's Escape dismissal callback when provided. */
+  dismiss(): void {
+    this.props.onEscape?.()
+  }
+
+  /** Focus the first menu item. */
+  focusFirstItem(): void {
+    this.menuItems[0]?.focus()
+  }
+
+  /** Focus the last menu item. */
+  focusLastItem(): void {
+    const items = this.menuItems
+    items[items.length - 1]?.focus()
   }
 
   /**
@@ -83,7 +115,7 @@ export class Menu<P = unknown> extends Component<Props & P, HTMLUListElement> {
    * @param direction - The direction to navigate to
    */
   private navigateToItem = (direction: 'next' | 'previous'): void => {
-    const menuItems = Array.from<HTMLDivElement>(this.rootNode.querySelectorAll('.menu-item.component'))
+    const menuItems = this.menuItems
     if (!menuItems.length) return
 
     const currentIndex = menuItems.findIndex(item => item.matches(':focus, :focus-within'))
