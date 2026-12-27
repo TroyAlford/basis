@@ -26,33 +26,29 @@ import { isPlainObject } from './isPlainObject'
 export function merge<T = object>(first: T, ...objects: T[]): T {
   let result: unknown = isNil(first) ? {} : clone(first)
   for (const source of objects) {
-    if (!isPlainObject(result) || !isPlainObject(source)) {
-      result = clone(source)
-      continue
-    }
-    const pending: { source: Record<string, unknown>, target: Record<string, unknown> }[] = [
-      { source, target: result },
-    ]
-    const seen = new WeakMap<object, WeakSet<object>>()
-    for (const { source: record, target } of pending) {
-      const targets = seen.get(record) ?? new WeakSet<object>()
-      if (targets.has(target)) continue
-      targets.add(target)
-      seen.set(record, targets)
-      for (const [key, value] of Object.entries(record)) {
-        const previous = Object.hasOwn(target, key) ? target[key] : undefined
-        if (isPlainObject(value) && isPlainObject(previous)) {
-          pending.push({ source: value, target: previous })
-          continue
-        }
-        Object.defineProperty(target, key, {
+    // Only active ancestors may share a result. Sibling paths own independent copies.
+    const ancestors = new Map<object, Map<object, Record<string, unknown>>>()
+    const combine = (left: unknown, right: unknown): unknown => {
+      if (!isPlainObject(left) || !isPlainObject(right)) return clone(right)
+      const targets = ancestors.get(right) ?? new Map<object, Record<string, unknown>>()
+      if (targets.has(left)) return targets.get(left)
+      const merged = { ...left }
+      targets.set(left, merged)
+      ancestors.set(right, targets)
+      for (const [key, value] of Object.entries(right)) {
+        const previous = Object.hasOwn(left, key) ? left[key] : undefined
+        Object.defineProperty(merged, key, {
           configurable: true,
           enumerable: true,
-          value: clone(value),
+          value: combine(previous, value),
           writable: true,
         })
       }
+      targets.delete(left)
+      if (targets.size === 0) ancestors.delete(right)
+      return merged
     }
+    result = combine(result, source)
   }
   return result as T
 }

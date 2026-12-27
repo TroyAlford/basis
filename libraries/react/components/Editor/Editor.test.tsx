@@ -154,11 +154,19 @@ describe('Editor', () => {
       const initialValue = { a: { b: new Profile() } }
       const onChange = mock()
       const { instance } = await render<NestedEditor>(<NestedEditor initialValue={initialValue} onChange={onChange} />)
+      await instance.testHandleField('initial', 'a.b.c')
+      expect(instance.dirty).toBe(false)
+      expect(onChange).not.toHaveBeenCalled()
       await instance.testHandleField('updated', 'a.b.c')
       expect(initialValue.a.b.c).toBe('initial')
       expect(instance.current.a.b.c).toBe('updated')
       expect(instance.dirty).toBe(true)
       expect(onChange).toHaveBeenCalledWith(instance.current, '', instance)
+      await instance.testHandleField('initial', 'a.b.c')
+      expect(instance.dirty).toBe(false)
+      expect(initialValue.a.b.c).toBe('initial')
+      expect(onChange).toHaveBeenCalledTimes(2)
+      expect(onChange).toHaveBeenLastCalledWith(instance.current, '', instance)
     })
 
     test('handles nested field updates', async () => {

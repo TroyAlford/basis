@@ -3,7 +3,7 @@ import { clone } from './clone'
 import { deepEquals } from './deepEquals'
 
 describe('deepEquals', () => {
-  test('distinguishes dates, patterns, sparse arrays and opaque instances', () => {
+  test('distinguishes dates, patterns, sparse arrays and enumerable class fields', () => {
     expect(deepEquals(new Date(0), new Date(1))).toBe(false)
     expect(deepEquals(/foo/u, /bar/u)).toBe(false)
     expect(deepEquals(/foo/u, /foo/iu)).toBe(false)
@@ -11,7 +11,12 @@ describe('deepEquals', () => {
     expect(deepEquals(Array(2), [])).toBe(false)
     expect(deepEquals(Array(1), [undefined])).toBe(false)
     class Instance { value = 1 }
-    expect(deepEquals(new Instance(), new Instance())).toBe(false)
+    const instance = new Instance()
+    const copied = clone(instance)
+    expect(copied).not.toBe(instance)
+    expect(deepEquals(instance, copied)).toBe(true)
+    copied.value = 2
+    expect(deepEquals(instance, copied)).toBe(false)
   })
 
   test('preserves membership identity and compares cyclic structural values', () => {

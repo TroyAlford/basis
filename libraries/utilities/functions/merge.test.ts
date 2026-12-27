@@ -2,14 +2,15 @@ import { describe, expect, test } from 'bun:test'
 import { merge } from './merge'
 
 describe('merge', () => {
-  test('replaces non-record values and preserves opaque instance identity', () => {
+  test('replaces non-record values and copies enumerable class fields', () => {
     class Value { value = 1 }
     const instance = new Value()
     const next = { date: new Date(1), instance, pattern: /next/iu }
     const result = merge({ date: new Date(0), instance: new Value(), pattern: /before/u }, next)
     expect(result.date.getTime()).toBe(1)
     expect(result.pattern).toEqual(/next/iu)
-    expect(result.instance).toBe(instance)
+    expect(result.instance).not.toBe(instance)
+    expect(result.instance.value).toBe(1)
   })
 
   test('merges a shared source separately into each destination', () => {
@@ -20,6 +21,19 @@ describe('merge', () => {
     expect(result.a).not.toBe(result.b)
     expect(original).toEqual({ a: { left: 1 }, b: { right: 2 } })
     expect(common).toEqual({ enabled: true })
+  })
+
+  test('isolates overrides of shared destination records by path', () => {
+    const common = { count: 0 }
+    const original = { a: common, b: common }
+    expect(merge<Record<string, unknown>>(original, { a: { count: 1 } })).toEqual({
+      a: { count: 1 },
+      b: { count: 0 },
+    })
+    const result = merge<Record<string, unknown>>(original, { a: { left: 1 }, b: { right: 2 } })
+    expect(result).toEqual({ a: { count: 0, left: 1 }, b: { count: 0, right: 2 } })
+    expect(result.a).not.toBe(result.b)
+    expect(original).toEqual({ a: { count: 0 }, b: { count: 0 } })
   })
 
   test('merges cyclic records without revisiting the same pair', () => {

@@ -1,7 +1,6 @@
-import { isPlainObject } from './isPlainObject'
-
 /**
- * Compare structural values, using identity for Map keys, Set members and class instances.
+ * Compare records and class instances by enumerable fields.
+ * Map keys and Set members use identity.
  * @param one - First value.
  * @param two - Second value.
  * @returns Whether both values are equal.
@@ -40,7 +39,7 @@ export function deepEquals<T>(one: T, two: T): boolean {
     }
     if (Array.isArray(a) || Array.isArray(b)) {
       if (!(Array.isArray(a) && Array.isArray(b) && a.length === b.length)) return false
-    } else if (!isPlainObject(a) || !isPlainObject(b)) return false
+    }
 
     const keys = Object.keys(a)
     if (keys.length !== Object.keys(b).length) return false

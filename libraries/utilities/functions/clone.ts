@@ -1,7 +1,5 @@
-import { isPlainObject } from './isPlainObject'
-
 /**
- * Clone structural values, preserving Map keys, Set membership and class identity.
+ * Clone structural values, preserving Map keys, Set membership and enumerable record data.
  * @param value - Value to copy.
  * @returns The cloned value.
  */
@@ -15,10 +13,9 @@ export function clone<V = object>(value: V): V {
     if (source instanceof RegExp) return new RegExp(source.source, source.flags)
     if (source instanceof Set) return new Set(source)
     const map = source instanceof Map
-    if (!map && !Array.isArray(source) && !isPlainObject(source)) return source
     const result = map ? new Map()
       : Array.isArray(source) ? new Array(source.length)
-        : Object.create(Object.getPrototypeOf(source))
+        : Object.getPrototypeOf(source) === null ? Object.create(null) : {}
     copies.set(source, result)
     pending.push([source, result])
     return result

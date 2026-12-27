@@ -116,12 +116,53 @@ describe('Table', () => {
       const { instance, node } = await render<TableInstance<TestRow>>(
         <Table initialValue={[row]} onChange={onChange}>{Column.Text({ field: 'name' })}</Table>,
       )
-      await Simulate.change(node.querySelector('input') as HTMLInputElement, 'Edited')
+      const input = node.querySelector('input') as HTMLInputElement
+      await Simulate.change(input, 'Alpha')
+      await flush()
+      expect(instance.dirty).toBe(false)
+      expect(onChange).not.toHaveBeenCalled()
+      await Simulate.change(input, 'Edited')
       await flush()
       expect(row.name).toBe('Alpha')
       expect(instance.current.get(1)?.name).toBe('Edited')
       expect(instance.dirty).toBe(true)
       expect(onChange).toHaveBeenCalledTimes(1)
+      await Simulate.change(input, 'Alpha')
+      await flush()
+      expect(row.name).toBe('Alpha')
+      expect(instance.dirty).toBe(false)
+      expect(onChange).toHaveBeenCalledTimes(2)
+      expect(onChange).toHaveBeenLastCalledWith(instance.current, '', instance)
+    })
+
+    test('normalizes imperative replacements before reading and editing keyed rows', async () => {
+      const onChange = mock()
+      const { instance, node } = await render<TableInstance<TestRow>>(
+        <Table initialValue={ROWS} onChange={onChange}>{Column.Text({ field: 'name' })}</Table>,
+      )
+      for (const replacement of [ROWS, ROWS.values()]) {
+        await instance.replaceCurrent(replacement)
+        expect(instance.dirty).toBe(false)
+        expect(instance.current.get(1)).toBe(ROWS[0])
+        expect(instance.current.get(2)).toBe(ROWS[1])
+        await Simulate.change(node.querySelector('input') as HTMLInputElement, 'Edited')
+        await flush()
+        expect(instance.current.get(1)?.name).toBe('Edited')
+        expect(instance.current.get(2)).toBe(ROWS[1])
+        expect(instance.dirty).toBe(true)
+      }
+      expect(onChange).toHaveBeenCalledTimes(2)
+    })
+
+    test('rekeys a controlled array when the configured field changes', async () => {
+      const rows = [ROWS[0], { ...ROWS[1], id: 1 }]
+      const { instance, update } = await render<TableInstance<TestRow>>(<Table value={rows} />)
+      expect(instance.current.get(1)).toBe(rows[1])
+      await update(<Table idField="name" value={rows} />)
+      expect(instance.current.get('Alpha')).toBe(rows[0])
+      expect(instance.current.get('Bravo')).toBe(rows[1])
+      expect(instance.current.has(1)).toBe(false)
+      expect(instance.dirty).toBe(false)
     })
 
     test('normalizes a replacement iterator once across dirty reads and edits', async () => {

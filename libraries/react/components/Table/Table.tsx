@@ -1,6 +1,5 @@
 import * as React from 'react'
-import { deepEquals, get, sortBy } from '../../../utilities'
-import { resolvePath } from '../../../utilities/functions/resolvePath'
+import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
 import type { PathOf } from '../../../utilities/types/PathOf'
 import { Pin } from '../../types/Pin'
 import { SortDirection } from '../../types/SortDirection'
@@ -38,7 +37,10 @@ interface ColumnState<T> {
 interface State<T> {
   baseline: Map<TableKey, T>,
   columns: Map<PathOf<T>, ColumnState<T>>,
+  current: Map<TableKey, T>,
+  enableRowSelection?: boolean,
   input?: TableRows<T>,
+  keyField?: PathOf<T>,
 }
 
 /**
@@ -76,7 +78,9 @@ export class Table<T extends object = { id: string }>
       baseline: current,
       columns: new Map(),
       current,
+      enableRowSelection: this.props.enableRowSelection,
       input: base.current,
+      keyField: this.props.idField ?? this.props.keyField,
     }
   }
 
@@ -85,7 +89,11 @@ export class Table<T extends object = { id: string }>
    * @returns The current rows keyed by {@link TableKey}.
    */
   override get current(): Map<TableKey, T> {
-    return this.controlled ? this.state.baseline : this.state.current as Map<TableKey, T>
+    return this.controlled ? this.state.baseline : this.state.current
+  }
+
+  override replaceCurrent(value: TableRows<T>): Promise<void> {
+    return super.replaceCurrent(this.controlled ? value : Table.toRows(this.props, value))
   }
 
   override get dirty(): boolean {
@@ -180,7 +188,15 @@ export class Table<T extends object = { id: string }>
     state: State<T>,
   ): State<T> {
     const input = props.value !== undefined ? props.value : props.initialValue
-    const baseline = input === state.input ? state.baseline : Table.toRows(props, input)
+    const keyField = props.idField ?? props.keyField
+    const { enableRowSelection } = props
+    const sameInput = input === state.input
+    const samePolicy = keyField === state.keyField && enableRowSelection === state.enableRowSelection
+    // Re-key repeatable collections from their original rows, including duplicate keys.
+    const oneShot = input && !(input instanceof Map || input instanceof Set || Array.isArray(input))
+    const baseline = sameInput && samePolicy
+      ? state.baseline
+      : Table.toRows(props, sameInput && oneShot ? state.baseline.values() : input)
     const columns = new Map<PathOf<T>, ColumnState<T>>()
     React.Children.forEach(props.children, child => {
       if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
@@ -198,7 +214,7 @@ export class Table<T extends object = { id: string }>
         ? previous
         : { column, declaredSortDirection })
     })
-    return { baseline, columns, input }
+    return { ...state, baseline, columns, enableRowSelection, input, keyField }
   }
 
   /**
@@ -216,7 +232,8 @@ export class Table<T extends object = { id: string }>
     const row = data.get(rowKey)
     if (row === undefined) return
 
-    const nextRow = resolvePath(row, cell.props.field, { copy: true, value }) as T
+    const nextRow = clone(row)
+    set(nextRow as object, cell.props.field, value)
     const next = new Map(data)
     next.set(rowKey, nextRow)
     void this.handleChange(next)
