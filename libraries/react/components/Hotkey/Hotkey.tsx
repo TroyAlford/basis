@@ -11,6 +11,8 @@ export interface HotkeyProps {
   global?: boolean,
   /** Receive the matching native keydown event. */
   onKeyPress: (event: KeyboardEvent) => void,
+  /** Allow the shortcut only for events that pass this check. */
+  when?: (event: KeyboardEvent) => boolean,
 }
 
 /** A nonvisual keyboard binding at the position of its HTML comment. */
@@ -155,7 +157,7 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
       && (step.shifted === event.shiftKey || (step.key === '+' && !step.shifted))
       && step.option === event.altKey
       && step.ctrl === event.ctrlKey && step.meta === event.metaKey
-    if (!matches) {
+    if (!matches || this.props.when?.(event) === false) {
       this.#step = 0
       return
     }

@@ -141,6 +141,23 @@ describe('Hotkey', () => {
     app.unmount()
   })
 
+  test('leaves rejected keypresses available to the browser and other bindings', async () => {
+    const search = mock()
+    const app = await render(
+      <div>
+        <Hotkey chord="/" when={event => !(event.target instanceof HTMLInputElement)} onKeyPress={search} />
+        <input />
+      </div>,
+    )
+    const input = app.node.querySelector('input')
+    if (!input) throw new Error('Missing input')
+    expect(press(input, { key: '/' }).defaultPrevented).toBe(false)
+    expect(search).not.toHaveBeenCalled()
+    expect(press(app.node, { key: '/' }).defaultPrevented).toBe(true)
+    expect(search).toHaveBeenCalledTimes(1)
+    app.unmount()
+  })
+
   test('the nearest matching shortcut takes priority over a document binding', async () => {
     const local = mock()
     const global = mock()
