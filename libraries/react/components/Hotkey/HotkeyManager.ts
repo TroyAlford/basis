@@ -171,12 +171,18 @@ export class HotkeyManager {
       event.stopPropagation()
       return
     }
-    const index = help ? 0 : active?.index ?? 0
-    const candidates = scopes.flatMap(scope => [...this.#scopes.get(scope) ?? []]).filter(binding => {
+    const bindings = scopes.flatMap(scope => [...this.#scopes.get(scope) ?? []])
+    let index = help ? 0 : active?.index ?? 0
+    let candidates = bindings.filter(binding => {
       if (!help && active && !active.candidates.includes(binding)) return false
       const step = binding.steps[index]
       return step && (help || matches(step, event)) && binding.props.when?.(event) !== false
     })
+    // A modified shortcut can interrupt a chord without swallowing the command.
+    if (!candidates.length && active && !bare) {
+      index = 0
+      candidates = bindings.filter(binding => matches(binding.steps[0], event) && binding.props.when?.(event) !== false)
+    }
     const first = candidates[0]
     if (!first || (event.repeat && first.steps.length > 1)) {
       this.cancel()

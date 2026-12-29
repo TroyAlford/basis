@@ -201,6 +201,24 @@ describe('Hotkey', () => {
     await waitFor(() => document.querySelector('.hotkey-hint') === null)
   })
 
+  test('a modified shortcut can interrupt a pending chord without losing the command', async () => {
+    const save = mock()
+    const copy = mock()
+    const app = await render(
+      <div>
+        <Hotkey chord={['G', 'J']} onKeyPress={copy} />
+        <Hotkey chord="Ctrl+S" onKeyPress={save} />
+      </div>,
+    )
+    press(app.node, { key: 'g' })
+    const event = press(app.node, { ctrlKey: true, key: 's' })
+    expect(event.defaultPrevented).toBe(true)
+    expect(save).toHaveBeenCalledWith(event)
+    expect(press(app.node, { key: 'j' }).defaultPrevented).toBe(false)
+    expect(copy).not.toHaveBeenCalled()
+    app.unmount()
+  })
+
   test('rejects a complete shortcut that is also a prefix in the same scope', async () => {
     const app = await render(
       <div>
