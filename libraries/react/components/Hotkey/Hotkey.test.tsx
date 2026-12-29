@@ -21,7 +21,7 @@ describe('Hotkey', () => {
     const app = await render(
       <div>
         <section>
-          <Hotkey controlOrCommand shift chord={Keys.S} description="Save" onKeyPress={save} />
+          <Hotkey chord="Cmd+Shift+S" description="Save" onKeyPress={save} />
           <button>Inside</button>
         </section>
         <button>Outside</button>
@@ -44,7 +44,56 @@ describe('Hotkey', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(save).toHaveBeenCalledWith(event)
     press(inside, { ctrlKey: true, key: 's', shiftKey: true })
-    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenCalledTimes(1)
+    app.unmount()
+  })
+
+  test('resolves Mod on the owning platform and keeps explicit modifiers distinct', async () => {
+    const browser = document.defaultView?.navigator
+    if (!browser) throw new Error('Missing browser')
+    const original = Object.getOwnPropertyDescriptor(browser, 'platform')
+    try {
+      for (const platform of ['MacIntel', 'Win32']) {
+        Object.defineProperty(browser, 'platform', { configurable: true, value: platform })
+        const save = mock()
+        const app = await render(<div><Hotkey chord="Mod+Shift+S" description="Save" onKeyPress={save} /></div>)
+        const mac = platform === 'MacIntel'
+        expect(app.node.innerHTML).toBe(mac ? '<!-- ⌘⇧+s: Save -->' : '<!-- ⌃⇧+s: Save -->')
+        press(app.node, { ctrlKey: mac, key: 's', metaKey: !mac, shiftKey: true })
+        expect(save).not.toHaveBeenCalled()
+        press(app.node, { ctrlKey: !mac, key: 's', metaKey: mac, shiftKey: true })
+        expect(save).toHaveBeenCalledTimes(1)
+        app.unmount()
+      }
+    } finally {
+      if (original) Object.defineProperty(browser, 'platform', original)
+      else Reflect.deleteProperty(browser, 'platform')
+    }
+  })
+
+  test('matches named, ASCII and glyph modifiers with the same hint', async () => {
+    const run = mock()
+    for (const chord of ['Ctrl+Opt+Cmd+Shift+P', '^~@$P', '⌃⌥⌘⇧P']) {
+      const app = await render(<div><Hotkey chord={chord} onKeyPress={run} /></div>)
+      expect(app.node.innerHTML).toBe('<!-- ⌃⌥⌘⇧+p -->')
+      press(app.node, { altKey: true, ctrlKey: true, key: 'P', metaKey: true, shiftKey: true })
+      app.unmount()
+    }
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
+  test('rejects unknown modifiers rather than binding a bare key', async () => {
+    const app = await render(<div><Hotkey chord="Crtl+S" onKeyPress={mock()} /></div>)
+    expect(app.root.childNodes).toHaveLength(0)
+    app.unmount()
+  })
+
+  test('matches named Plus and Space on successive steps', async () => {
+    const run = mock()
+    const app = await render(<div><Hotkey chord={['Ctrl+Plus', 'Space']} onKeyPress={run} /></div>)
+    press(app.node, { ctrlKey: true, key: '+', shiftKey: true })
+    press(app.node, { key: ' ' })
+    expect(run).toHaveBeenCalledTimes(1)
     app.unmount()
   })
 

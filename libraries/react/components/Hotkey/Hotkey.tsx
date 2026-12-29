@@ -3,24 +3,14 @@ import { HTMLComment } from '../HTMLComment/HTMLComment'
 
 /** A keyboard shortcut scoped to its containing element or the document. */
 export interface HotkeyProps {
-  /** Require Alt or Option. */
-  alt?: boolean,
-  /** A single shortcut or successive keypresses, each with its own modifier symbols. */
+  /** A shortcut or ordered sequence, with modifiers on each step. */
   chord: string | readonly [string, ...string[]],
-  /** Require Command or the platform's Meta key. */
-  command?: boolean,
-  /** Require Control. */
-  control?: boolean,
-  /** Accept either Control or Command. */
-  controlOrCommand?: boolean,
   /** Action shown in the comment. */
   description?: string,
   /** Listen on the owning document instead of the nearest containing element. */
   global?: boolean,
   /** Receive the matching native keydown event. */
   onKeyPress: (event: KeyboardEvent) => void,
-  /** Require Shift. */
-  shift?: boolean,
 }
 
 /** A nonvisual keyboard binding at the position of its HTML comment. */
@@ -28,7 +18,7 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
   static displayName = 'Hotkey'
 
   #step = 0
-  #steps = this.steps
+  #steps: ReturnType<Hotkey['parseChord']> = []
   #lastPress = 0
   #target?: Document | HTMLElement
 
@@ -38,28 +28,57 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
     return attributes
   }
 
-  /** @returns The normalized steps shared by the hint and keyboard matching. */
-  private get steps() {
-    const { alt, chord, command, control, controlOrCommand, shift } = this.props
+  /**
+   * Resolve each step once for both the DOM hint and event matching.
+   * @returns The ordered keypresses for the owning browser.
+   */
+  private parseChord() {
+    const { chord } = this.props
     const sequence = typeof chord === 'string' ? [chord] : chord
-    return sequence.map((step, index) => {
-      const prefix = step.match(/^[⌃⌥⌘⇧]+/)?.[0] ?? ''
-      const first = index === 0
-      const either = first && Boolean(controlOrCommand)
-      const ctrl = prefix.includes('⌃') || (first && Boolean(control))
-      const meta = prefix.includes('⌘') || (first && Boolean(command))
-      const option = prefix.includes('⌥') || (first && Boolean(alt))
-      const shifted = prefix.includes('⇧') || (first && Boolean(shift))
-      const key = step.slice(prefix.length)
-      const modifiers = [
-        ctrl ? '⌃' : '',
-        option ? '⌥' : '',
-        meta || either ? '⌘' : '',
-        shifted ? '⇧' : '',
-      ].join('')
-      const label = key === ' ' ? 'Space' : key.length === 1 ? key.toLowerCase() : key
-      const hint = (modifiers ? modifiers + '+' : '') + label
-      return { ctrl, either, hint, key: key.toLowerCase(), meta, option, shifted }
+    const platform = this.rootNode?.ownerDocument.defaultView?.navigator.platform ?? ''
+    const apple = /Mac|iPhone|iPad|iPod/i.test(platform)
+    return sequence.map(step => {
+      const prefix = step.match(/^[⌃⌥⌘⇧^~@$]+(?=.)/)?.[0] ?? ''
+      const parts = step.slice(prefix.length).split('+')
+      const raw = parts.pop() ?? ''
+      let ctrl = /[⌃^]/.test(prefix)
+      let meta = /[⌘@]/.test(prefix)
+      let option = /[⌥~]/.test(prefix)
+      let shifted = /[⇧$]/.test(prefix)
+      for (const part of parts) {
+        switch (part.toLowerCase()) {
+          case 'mod':
+            if (apple) meta = true
+            else ctrl = true
+            break
+          case 'ctrl':
+          case 'control':
+            ctrl = true
+            break
+          case 'cmd':
+          case 'command':
+          case 'meta':
+            meta = true
+            break
+          case 'alt':
+          case 'opt':
+          case 'option':
+            option = true
+            break
+          case 'shift':
+            shifted = true
+            break
+          default:
+            throw new Error('Unknown Hotkey modifier: ' + part)
+        }
+      }
+      if (!raw) throw new Error('Missing Hotkey key in ' + step)
+      const name = raw.toLowerCase()
+      const key = name === 'space' ? ' ' : name === 'plus' ? '+' : name
+      const symbols = [ctrl ? '⌃' : '', option ? '⌥' : '', meta ? '⌘' : '', shifted ? '⇧' : ''].join('')
+      const label = key === ' ' ? 'Space' : key === '+' ? 'Plus' : key.length === 1 ? key : raw
+      const hint = (symbols ? symbols + '+' : '') + label
+      return { ctrl, hint, key, meta, option, shifted }
     })
   }
 
@@ -70,12 +89,13 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
   }
 
   componentDidMount(): void {
+    this.#steps = this.parseChord()
     super.componentDidMount()
     this.bind(this.target)
   }
 
   componentDidUpdate(previous: Readonly<typeof this.props>, state: Readonly<typeof this.state>): void {
-    const steps = this.steps
+    const steps = this.parseChord()
     if (!deepEquals(steps, this.#steps)) {
       this.#step = 0
       this.#steps = steps
@@ -132,8 +152,9 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
     if (!step) return
     if (event.key.toLowerCase() !== step.key && ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return
     const matches = step.key === event.key.toLowerCase()
-      && step.shifted === event.shiftKey && step.option === event.altKey
-      && (step.either ? event.ctrlKey || event.metaKey : step.ctrl === event.ctrlKey && step.meta === event.metaKey)
+      && (step.shifted === event.shiftKey || (step.key === '+' && !step.shifted))
+      && step.option === event.altKey
+      && step.ctrl === event.ctrlKey && step.meta === event.metaKey
     if (!matches) {
       this.#step = 0
       return
