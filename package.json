@@ -44,6 +44,7 @@
   "engines": {
     "bun": ">=1.4.6-canary.1"
   },
+  "packageManager": "bun@1.5.0",
   "overrides": {
     "@types/estree": "1.0.8",
     "@typescript-eslint/utils": "file:libraries/linter-support",

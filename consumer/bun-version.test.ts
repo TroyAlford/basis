@@ -73,7 +73,7 @@ describe('Basis Server Bun support', () => {
     const reason = basisServerUnsupportedReason({ revision: '1.4.5+stable', version: '1.4.5' })
     expect(reason).toContain('Basis Server requires Bun >= 1.4.6')
     expect(reason).toContain(APPROVED_BUN_SERVER_PACKAGE)
-    expect(reason).toContain('mise npm')
+    expect(reason).toContain('bun upgrade')
     expect(() => assertBasisServerCompatible({ revision: '1.4.4+stable', version: '1.4.4' })).toThrow(
       'Basis Server requires Bun',
     )
@@ -81,7 +81,7 @@ describe('Basis Server Bun support', () => {
       revision: APPROVED_BUN_SERVER_REVISION,
       version: '1.4.6',
     })).toBeUndefined()
-    expect(currentBunRuntime().version).toBe('1.4.6')
+    expect(supportsBasisServer(currentBunRuntime())).toBe(true)
     expect(basisServerUnsupportedReason()).toBeNull()
   })
 })

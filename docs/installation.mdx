@@ -26,33 +26,20 @@ The root `package.json` is the public facade. Supported import surfaces are `bas
 
 ## Bun version
 
-Basis Server and its production HMR pipeline require **Bun 1.4.6 or newer**, or the exact approved canary runtime:
-
-- npm distribution: `bun@1.4.5-canary.20261121.1`
-- `bun --version`: `1.4.6`
-- `bun --revision`: `1.4.6-canary.1+b15f51302`
-
-The install hook and `Server.start()` reject a known-incompatible runtime with an actionable error, and `basis doctor` reports the same requirement. The runtime must identify itself with matching version and revision metadata; a numeric version without an identifiable revision is not accepted, because the approved canary reports `Bun.version` as `1.4.6`. Future stable Bun releases are accepted by version when their revision identifies the same stable release; unverified prereleases are rejected even when their numeric version is newer. The separate `bun --check` type-check capability still requires Bun 1.4.3 or newer. The native lint surface likewise requires a Bun build with `bun lint`; the approved canary above has it, and stable 1.4.5 does not.
-
-Install the approved canary through mise’s npm installer rather than mise’s default aube backend. Aube omits Bun’s optional platform package and does not run its postinstall:
+Basis development and CI use **Bun 1.5.0**. Install the pinned release with mise.
 
 ```toml
-[settings]
-npm.package_manager = "npm"
-
-[tools."npm:bun"]
-allow_builds = true
-npm_args = "--include=optional --ignore-scripts=false"
-version = "1.4.5-canary.20261121.1"
+[tools]
+bun = "1.5.0"
 ```
 
 ```bash
 mise install
 mise exec -- bun --revision
-# 1.4.6-canary.1+b15f51302
+# 1.5.0+9749a871a
 ```
 
-The equivalent direct install is `npm install -g bun@1.4.5-canary.20261121.1`; npm must run the package postinstall so Bun’s platform binary is unpacked. Once a stable Bun release at or above 1.4.6 is verified, `bun upgrade` is the normal path. The package engine records the server minimum, but Bun does not guarantee engine enforcement, so the install hook and server gate remain authoritative. The installer validates the active runtime, not a toolchain file, so consumers may use mise or another installation method that provides a compatible Bun. `mise.toml` remains the recommended reproducible setup.
+Consumers can run `bun upgrade` to install the latest stable release. Basis Server requires Bun 1.4.6 or newer with matching stable version and revision metadata. It also accepts the previously approved `bun@1.4.5-canary.20261121.1` artifact with revision `1.4.6-canary.1+b15f51302`. The install hook, `Server.start()` and `basis doctor` check compatibility. The type checker requires Bun 1.4.3 or newer. Lint and compliance require a build with `bun lint`.
 
 ## Host capabilities
 

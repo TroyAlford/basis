@@ -32,6 +32,6 @@ bunx basis docs build
 - `db` runs optional administrative database lifecycle operations against the managed installation. Ordinary `Server.start()` already resolves `graph.ts` and `migrations/`, applies pending reviewed migrations, and verifies readiness; `db release` is not a startup prerequisite. The CLI resolves the same application-root inputs from the current directory. The application must be offline for explicit `release`, `upgrade`, and `rollback`. Only `release` acquires the installation ownership lock and therefore rejects an active ordinary-server owner; `upgrade` and `rollback` retain their explicit caller-offline precondition. Scheduling and retention remain host responsibilities.
 - `docs check` validates a docs tree; `docs build` writes the static documentation site.
 
-The lint surfaces use the pinned Bun canary's built-in linter; a future stable release must ship `bun lint` before consumers can run them on stable.
+The lint surfaces use Bun's built-in linter. The pinned Bun 1.5.0 release includes `bun lint`.
 
 The CLI is a facade over the same code and policy exported through `basis/eslint`, `basis/stylelint`, `basis/markdown`, and `basis/tsconfig/*`. It does not replace repository-specific scripts or add a second configuration system. `basis check` is no longer supported; use `basis compliance`.

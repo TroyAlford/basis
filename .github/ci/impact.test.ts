@@ -313,7 +313,7 @@ describe('conservative policy rules', () => {
   })
 
   test('a toolchain change runs every code suite', async () => {
-    const toolchain = '[tools]\n"npm:bun" = "1.4.5-canary.20261121.1"\n'
+    const toolchain = '[tools]\nbun = "1.5.0"\n'
     const decision = await decide({ 'mise.toml': toolchain }, [change('mise.toml')])
     expect(needed(decision)).toEqual(['quality', 'unit', 'visual'])
   })

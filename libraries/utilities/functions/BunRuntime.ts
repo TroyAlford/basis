@@ -176,8 +176,8 @@ export const basisServerUnsupportedReason = (
   const revision = runtime.revision === undefined ? '' : ` (revision ${runtime.revision})`
   return `[basis] Basis Server requires Bun >= ${MINIMUM_BUN_FOR_SERVER} or the approved ` +
     `${APPROVED_BUN_SERVER_REVISION} canary; found ${runtime.version}${revision}. ` +
-    `Install the pinned runtime with ${APPROVED_BUN_SERVER_PACKAGE} using the documented ` +
-    'mise npm toolchain configuration, or run `bun upgrade` for a verified stable release.'
+    'Run `bun upgrade` for a stable release or install the approved canary with ' +
+    `${APPROVED_BUN_SERVER_PACKAGE}.`
 }
 
 /**

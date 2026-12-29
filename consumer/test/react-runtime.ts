@@ -124,7 +124,7 @@ const main = async (): Promise<void> => {
     assertNoBasisRuntimeHacks(app)
 
     /*
-     * The documented consumer toolchain is the same mise npm configuration as
+     * The documented consumer toolchain is the same mise configuration as
      * the Basis repository. Install it into a disposable data directory and
      * use the resulting runtime for the external application.
      */
@@ -138,9 +138,9 @@ const main = async (): Promise<void> => {
     }
     run([mise, 'trust'], app, miseEnv)
     run([mise, 'install'], app, miseEnv)
-    assert(run([mise, 'exec', '--', 'bun', '--version'], app, miseEnv).trim() === '1.4.6', 'mise installed Bun 1.4.6')
+    assert(run([mise, 'exec', '--', 'bun', '--version'], app, miseEnv).trim() === '1.5.0', 'mise installed Bun 1.5.0')
     assert(
-      run([mise, 'exec', '--', 'bun', '--revision'], app, miseEnv).trim() === '1.4.6-canary.1+b15f51302',
+      run([mise, 'exec', '--', 'bun', '--revision'], app, miseEnv).trim() === '1.5.0+9749a871a',
       'mise installed the approved Bun revision',
     )
     assert(
@@ -168,7 +168,7 @@ const main = async (): Promise<void> => {
       'incompatible Bun reports the required server runtime',
     )
     assert(
-      `${incompatible.stdout}${incompatible.stderr}`.includes('bun@1.4.5-canary.20261121.1'),
+      `${incompatible.stdout}${incompatible.stderr}`.includes('bun upgrade'),
       'incompatible Bun reports the approved installation',
     )
 
