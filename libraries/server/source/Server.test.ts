@@ -4,6 +4,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { Identity } from '../../oauth'
 import { startServer as startFixtureServer } from '../../testing/server'
 import type { ILogger } from '../../utilities'
 import { HttpVerb, Logger } from '../../utilities'
@@ -812,7 +813,13 @@ describe('Server graph configuration', () => {
     const acquire = spyOn(DatabaseRelease.prototype, 'acquireOwnership').mockImplementation(async () => {
       throw new Error('prepared startup must not acquire installation ownership')
     })
+    const session = new Identity({ provider: 'test', public: 'client', secret: 'secret' })
+    const request = new Request('https://example.test/')
+    const headers = new Headers()
+    session.set(request, headers, 'user')
+    request.headers.set('cookie', headers.get('set-cookie')?.split(';')[0] ?? '')
     const server = new Server()
+      .identity(session)
       .root(fixtureRoot)
       .graph(graph)
       .start({
@@ -823,6 +830,8 @@ describe('Server graph configuration', () => {
       }, { artifact, database })
 
     try {
+      // A signed-in reload during startup must not render an anonymous shell.
+      await expect(server.handleUI(request)).rejects.toThrow('No administrative database connection is configured')
       await expect(server.ready()).rejects.toThrow('No administrative database connection is configured')
       expect(connected).toBe(true)
       expect(closed).toBe(true)

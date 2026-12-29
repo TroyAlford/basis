@@ -367,7 +367,9 @@ export class Server<
    */
   async #resolveRequestIdentity(request: Request): Promise<string | null> {
     const verified = this.#identity?.get(request) ?? null
-    if (!this.#authorization) return verified
+    if (!this.#authorization || !verified) return verified
+    // Never treat a signed-in reload as anonymous while the pool is starting.
+    await this.#databaseStartupRun
     const authorization = this.#authorization
     return await runAsRequestActor({ id: null }, () => authorization.resolve(verified))
   }
