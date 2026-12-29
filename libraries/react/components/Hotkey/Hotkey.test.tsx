@@ -2,6 +2,7 @@ import { Hotkey, Keys } from 'basis/react'
 import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
+import { waitFor } from '../../testing/waitFor'
 
 /**
  * Send a native keydown through the same bubbling path as a focused control.
@@ -155,6 +156,86 @@ describe('Hotkey', () => {
     expect(search).not.toHaveBeenCalled()
     expect(press(app.node, { key: '/' }).defaultPrevented).toBe(true)
     expect(search).toHaveBeenCalledTimes(1)
+    app.unmount()
+  })
+
+  test('shares a prefix across the focused path and shows one panel with the nearest commands', async () => {
+    const local = mock()
+    const global = mock()
+    const copy = mock()
+    const app = await render(
+      <div>
+        <Hotkey global chord={['G', 'J']} description="Global JSON" onKeyPress={global} />
+        <Hotkey global chord={['G', 'Y']} description="Copy YML" onKeyPress={copy} />
+        <Hotkey global chord={['G', 'N']} description="New Card" when={() => false} onKeyPress={global} />
+        <section>
+          <Hotkey chord={['G', 'J']} description="Local JSON" onKeyPress={local} />
+          <button>Inside</button>
+        </section>
+        <aside><Hotkey chord={['G', 'P']} description="Print" onKeyPress={global} /></aside>
+      </div>,
+      document.body.appendChild(document.createElement('div')),
+    )
+    const button = app.node.querySelector('button')
+    if (!button) throw new Error('Missing focused control')
+    button.focus()
+    press(button, { key: 'g' })
+    await waitFor(() => document.querySelector('.hotkey-hint') !== null)
+    expect(document.querySelectorAll('.hotkey-hint')).toHaveLength(1)
+    expect(document.querySelector('.hotkey-hint')?.textContent).toBe('jLocal JSONyCopy YML')
+    expect(document.activeElement).toBe(button)
+    press(button, { key: 'y' })
+    await waitFor(() => document.querySelector('.hotkey-hint') === null)
+    expect(copy).toHaveBeenCalledTimes(1)
+    press(button, { key: 'g' })
+    press(button, { key: 'j' })
+    expect(local).toHaveBeenCalledTimes(1)
+    expect(global).not.toHaveBeenCalled()
+    press(button, { key: 'g' })
+    expect(press(button, { key: 'x' }).defaultPrevented).toBe(false)
+    expect(press(button, { key: 'y' }).defaultPrevented).toBe(false)
+    press(button, { key: 'g' })
+    await waitFor(() => document.querySelector('.hotkey-hint') !== null)
+    app.unmount()
+    app.root.remove()
+    await waitFor(() => document.querySelector('.hotkey-hint') === null)
+  })
+
+  test('rejects a complete shortcut that is also a prefix in the same scope', async () => {
+    const app = await render(
+      <div>
+        <Hotkey chord="G" onKeyPress={mock()} />
+        <Hotkey chord={['G', 'J']} onKeyPress={mock()} />
+      </div>,
+    )
+    expect(app.root.childNodes).toHaveLength(0)
+    app.unmount()
+  })
+
+  test('bare commands leave editable text alone while modified shortcuts still work', async () => {
+    const action = mock()
+    const app = await render(
+      <div>
+        <Hotkey chord={['G', 'J']} onKeyPress={action} />
+        <Hotkey chord="Ctrl+S" onKeyPress={action} />
+        <input />
+        <textarea />
+        <div contentEditable />
+      </div>,
+    )
+    app.node.querySelector('[contenteditable]')?.appendChild(document.createElement('span'))
+    for (const field of app.node.querySelectorAll('input, textarea, span')) {
+      expect(press(field, { key: 'g' }).defaultPrevented).toBe(false)
+      expect(press(field, { key: 'j' }).defaultPrevented).toBe(false)
+    }
+    expect(action).not.toHaveBeenCalled()
+    press(app.node, { key: 'g' })
+    expect(press(app.node, { key: 'Escape' }).defaultPrevented).toBe(true)
+    expect(press(app.node, { key: 'j' }).defaultPrevented).toBe(false)
+    const input = app.node.querySelector('input')
+    if (!input) throw new Error('Missing input')
+    press(input, { ctrlKey: true, key: 's' })
+    expect(action).toHaveBeenCalledTimes(1)
     app.unmount()
   })
 

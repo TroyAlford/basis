@@ -20,7 +20,8 @@ export class HotkeyDocs extends DocumentationPage<Record<string, never>> {
             <Hotkey chord="Mod+P" onKeyPress={this.handlePrint} />
             <Hotkey chord={['Mod+K', 'N']} description="New" onKeyPress={this.handleNew} />
           `)}
-          <p>For a sequence, press each step within one second of the last. An unrelated key or leaving the scope cancels the sequence. The callback receives the final keydown.</p>
+          <p>Start a sequence to see the available next keys. Press Escape or leave the scope to cancel. An unrelated key dismisses the hint and keeps its normal behavior. The callback receives the final keydown.</p>
+          <p>In an ApplicationBase, press ? to see the shortcuts available at the current focus. Bare printable keys stay available for typing in editable fields. Bindings in the same scope can share a prefix, but a complete command cannot also be a prefix.</p>
           <p>Use when to leave a matching keypress untouched when the predicate returns false.</p>
           <p>Matching shortcuts prevent the browser default and stop propagation before calling onKeyPress with the native event. A nearer binding takes priority. Hotkey ignores already handled events and composition input. Unmounting removes the listener.</p>
         </section>

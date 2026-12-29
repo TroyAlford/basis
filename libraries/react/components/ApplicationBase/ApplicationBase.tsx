@@ -7,6 +7,7 @@ import type { SubscriptionDefinition } from '../../runtime/ServerSubscriptions'
 import { ServerSubscriptions } from '../../runtime/ServerSubscriptions'
 import type { ComponentProps } from '../Component/Component'
 import { Component } from '../Component/Component'
+import { HotkeyManager } from '../Hotkey/HotkeyManager'
 import { OverlayProvider } from '../OverlayProvider/OverlayProvider'
 import { Router } from '../Router/Router'
 
@@ -63,6 +64,8 @@ export class ApplicationBase<
 
   /** Disposers for the connections opened from {@link ApplicationBase.subscriptions}. */
   #subscriptionDisposers: (() => void)[] = []
+
+  #releaseHotkeys?: () => void
 
   get classNames(): Set<string> { return super.classNames.add('application') }
   get defaultContext(): C {
@@ -156,6 +159,7 @@ export class ApplicationBase<
   /** Connects the declared server-event subscriptions alongside mixin mounting. */
   componentDidMount(): void {
     super.componentDidMount()
+    if (this.rootNode) this.#releaseHotkeys = HotkeyManager.forDocument(this.rootNode.ownerDocument).enableHelp()
 
     for (const definition of this.subscriptions) {
       this.#subscriptionDisposers.push(this.state.runtime.events.subscribe(definition))
@@ -164,6 +168,8 @@ export class ApplicationBase<
 
   /** Closes the server-event subscriptions alongside mixin unmounting. */
   componentWillUnmount(): void {
+    this.#releaseHotkeys?.()
+    this.#releaseHotkeys = undefined
     for (const dispose of this.#subscriptionDisposers) dispose()
     this.#subscriptionDisposers = []
 

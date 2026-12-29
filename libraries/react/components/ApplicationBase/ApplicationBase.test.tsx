@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { ServerEvent } from '../../runtime/ServerEvent'
 import { render } from '../../testing/render'
 import { waitFor } from '../../testing/waitFor'
+import { Hotkey } from '../Hotkey/Hotkey'
 import { Dialog } from '../OverlayProvider/Dialog'
 import { ApplicationBase } from './ApplicationBase'
 
@@ -51,6 +52,38 @@ class LayoutApplication extends ApplicationBase {
 }
 
 describe('Application', () => {
+  test('question mark shows only available shortcuts and stays inert without bindings', async () => {
+    const app = await render(<TestApplication />)
+    const help = () => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: '?', shiftKey: true })
+      document.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(help()).toBe(false)
+    const bindings = await render(
+      <div>
+        <Hotkey global chord={['G', 'Y']} description="Copy YML" onKeyPress={() => undefined} />
+        <Hotkey global chord="Ctrl+S" description="Save" onKeyPress={() => undefined} />
+        <Hotkey global chord="X" description="Disabled" when={() => false} onKeyPress={() => undefined} />
+      </div>,
+    )
+    const input = document.body.appendChild(document.createElement('input'))
+    const typed = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: '?', shiftKey: true })
+    input.dispatchEvent(typed)
+    expect(typed.defaultPrevented).toBe(false)
+    input.remove()
+    expect(help()).toBe(true)
+    await waitFor(() => document.querySelector('.hotkey-hint') !== null)
+    expect(document.querySelector('.hotkey-hint')?.textContent).toBe('g → yCopy YML⌃+sSave')
+    expect(document.querySelector('.hotkey-hint')?.getAttribute('data-centered')).toBe('true')
+    expect(help()).toBe(true)
+    await waitFor(() => document.querySelector('.hotkey-hint') === null)
+    bindings.unmount()
+    await waitFor(() => document.querySelector('.hotkey-hint') === null)
+    expect(help()).toBe(false)
+    app.unmount()
+  })
+
   describe('Context', () => {
     test('default context', async () => {
       const { instance, unmount } = await render<TestApplication>(<TestApplication />)

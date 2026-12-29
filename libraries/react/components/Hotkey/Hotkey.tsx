@@ -1,5 +1,12 @@
+import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { deepEquals } from '../../../utilities'
+import { AnchorPoint } from '../../types/AnchorPoint'
 import { HTMLComment } from '../HTMLComment/HTMLComment'
+import { Tooltip } from '../Tooltip/Tooltip'
+import { HotkeyManager } from './HotkeyManager'
+
+import './Hotkey.styles.ts'
 
 /** A keyboard shortcut scoped to its containing element or the document. */
 export interface HotkeyProps {
@@ -19,10 +26,13 @@ export interface HotkeyProps {
 export class Hotkey extends HTMLComment<HotkeyProps> {
   static displayName = 'Hotkey'
 
-  #step = 0
+  #manager?: HotkeyManager
   #steps: ReturnType<Hotkey['parseChord']> = []
-  #lastPress = 0
+  #release?: () => void
   #target?: Document | HTMLElement
+
+  /** @returns The normalized steps registered with the document manager. */
+  get steps() { return this.#steps }
 
   get attributes() {
     const attributes = super.attributes
@@ -93,80 +103,67 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
   componentDidMount(): void {
     this.#steps = this.parseChord()
     super.componentDidMount()
-    this.bind(this.target)
+    this.bind()
   }
 
   componentDidUpdate(previous: Readonly<typeof this.props>, state: Readonly<typeof this.state>): void {
     const steps = this.parseChord()
     if (!deepEquals(steps, this.#steps)) {
-      this.#step = 0
+      this.unbind()
       this.#steps = steps
     }
     super.componentDidUpdate(previous, state)
-    this.bind(this.target)
+    this.bind()
   }
 
   componentWillUnmount(): void {
-    this.bind(undefined)
+    this.unbind()
     super.componentWillUnmount()
   }
 
-  /** @returns The event boundary containing the mounted comment. */
-  private get target() {
-    return this.props.global ? this.comment?.ownerDocument : this.comment?.parentElement ?? undefined
-  }
-
-  /**
-   * Move the listeners only when the scope changes.
-   * @param target - The new scope, or undefined on unmount.
-   */
-  private bind(target?: Document | HTMLElement): void {
-    if (this.#target === target) return
-    this.#target?.removeEventListener('keydown', this.onKeyDown)
-    this.#target?.removeEventListener('focusout', this.onFocusOut)
-    this.#step = 0
+  /** Register at the actual comment location, including after a scope change. */
+  private bind(): void {
+    const target = this.props.global ? this.comment?.ownerDocument : this.comment?.parentElement ?? undefined
+    if (target === this.#target || !this.comment) return
+    this.unbind()
+    if (!target) return
+    this.#manager = HotkeyManager.forDocument(this.comment.ownerDocument)
+    this.#release = this.#manager.register(target, this)
     this.#target = target
-    target?.addEventListener('keydown', this.onKeyDown)
-    target?.addEventListener('focusout', this.onFocusOut)
   }
 
-  /**
-   * Cancel an unfinished chord when focus leaves its scope.
-   * @param event - The focus transition.
-   */
-  private onFocusOut = (event: FocusEvent): void => {
-    if (!(event.relatedTarget instanceof Node) || !this.#target?.contains(event.relatedTarget)) this.#step = 0
+  /** Release the scope before React restores and removes the placeholder. */
+  private unbind(): void {
+    this.#release?.()
+    this.#release = undefined
+    this.#manager = undefined
+    this.#target = undefined
   }
 
-  /**
-   * Consume a matching shortcut before it reaches outer bindings or browser defaults.
-   * @param event - The native event bubbling through this scope.
-   */
-  private onKeyDown = (event: KeyboardEvent): void => {
-    const steps = this.#steps
-    if (event.defaultPrevented || event.isComposing) {
-      this.#step = 0
-      return
-    }
-    if (steps.length > 1 && event.repeat) return
-    if (event.timeStamp - this.#lastPress > 1000) this.#step = 0
-    const step = steps[this.#step]
-    if (!step) return
-    if (event.key.toLowerCase() !== step.key && ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return
-    const matches = step.key === event.key.toLowerCase()
-      && (step.shifted === event.shiftKey || (step.key === '+' && !step.shifted))
-      && step.option === event.altKey
-      && step.ctrl === event.ctrlKey && step.meta === event.metaKey
-    if (!matches || this.props.when?.(event) === false) {
-      this.#step = 0
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-    this.#lastPress = event.timeStamp
-    this.#step++
-    if (this.#step !== steps.length) return
-    this.#step = 0
-    this.props.onKeyPress(event)
+  override render(): React.ReactNode {
+    const hint = this.#manager?.hintFor(this)
+    if (!hint) return <>{super.render()}</>
+    return (
+      <>
+        {super.render()}
+        {createPortal(
+          <Tooltip
+            visible
+            anchorPoint={AnchorPoint.Bottom}
+            anchorTo={hint.anchor}
+            arrow={false}
+            className="hotkey-hint"
+            data-centered={String(hint.anchor === hint.anchor.ownerDocument.body)}
+          >
+            <div aria-live="polite" role="status">
+              {hint.options.map(({ description, key }) => (
+                <div key={key}><kbd>{key}</kbd>{description}</div>
+              ))}
+            </div>
+          </Tooltip>,
+          hint.anchor.ownerDocument.body,
+        )}
+      </>
+    )
   }
 }
