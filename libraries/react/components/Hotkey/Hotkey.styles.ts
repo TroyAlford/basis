@@ -13,11 +13,20 @@ style('basis:hotkey', css`
       position: fixed;
       width: fit-content;
     }
-    [role="status"] > div {
-      align-items: center;
-      display: flex;
-      gap: 0.75em;
-      padding: 0.25em;
+    [role="status"] {
+      > strong {
+        display: block;
+        padding: 0.25em;
+      }
+      > div {
+        align-items: center;
+        display: flex;
+        gap: 0.75em;
+        padding: 0.25em;
+        + strong {
+          margin-top: 0.5em;
+        }
+      }
     }
     kbd {
       border: 1px solid var(--basis-color-border);

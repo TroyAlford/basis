@@ -62,8 +62,9 @@ describe('Application', () => {
     expect(help()).toBe(false)
     const bindings = await render(
       <div>
-        <Hotkey global chord={['G', 'Y']} description="Copy YML" onKeyPress={() => undefined} />
-        <Hotkey global chord="Ctrl+S" description="Save" onKeyPress={() => undefined} />
+        <Hotkey global chord={['G', 'Y']} description="Copy YML" group="Export" onKeyPress={() => undefined} />
+        <Hotkey global chord="Ctrl+S" description="Save" group="Document" onKeyPress={() => undefined} />
+        <Hotkey global chord={['G', 'J']} description="Copy JSON" group="Export" onKeyPress={() => undefined} />
         <Hotkey global chord="X" description="Disabled" when={() => false} onKeyPress={() => undefined} />
       </div>,
     )
@@ -74,7 +75,7 @@ describe('Application', () => {
     input.remove()
     expect(help()).toBe(true)
     await waitFor(() => document.querySelector('.hotkey-hint') !== null)
-    expect(document.querySelector('.hotkey-hint')?.textContent).toBe('g → yCopy YML⌃+sSave')
+    expect(document.querySelector('.hotkey-hint')?.textContent).toBe('Document⌃+sSaveExportg → jCopy JSONg → yCopy YML')
     expect(document.querySelector('.hotkey-hint')?.getAttribute('data-centered')).toBe('true')
     expect(help()).toBe(true)
     await waitFor(() => document.querySelector('.hotkey-hint') === null)

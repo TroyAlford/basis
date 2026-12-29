@@ -182,7 +182,7 @@ describe('Hotkey', () => {
     press(button, { key: 'g' })
     await waitFor(() => document.querySelector('.hotkey-hint') !== null)
     expect(document.querySelectorAll('.hotkey-hint')).toHaveLength(1)
-    expect(document.querySelector('.hotkey-hint')?.textContent).toBe('jLocal JSONyCopy YML')
+    expect(document.querySelector('.hotkey-hint')?.textContent).toBe('yCopy YMLjLocal JSON')
     expect(document.activeElement).toBe(button)
     press(button, { key: 'y' })
     await waitFor(() => document.querySelector('.hotkey-hint') === null)

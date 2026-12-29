@@ -128,16 +128,19 @@ export class HotkeyManager {
   hintFor(binding: Hotkey) {
     const sequence = this.#sequence
     if (!sequence || sequence.candidates[0] !== binding) return undefined
-    const options = new Map<string, string>()
+    const options = new Map<string, { description: string, group: string, key: string }>()
     for (const candidate of sequence.candidates) {
       const key = sequence.index === 0
         ? candidate.steps.map(step => step.hint).join(' → ')
         : candidate.steps[sequence.index]?.hint
-      if (key && !options.has(key)) options.set(key, candidate.props.description ?? '')
+      if (!key || options.has(key)) continue
+      const { description = '', group = '' } = candidate.props
+      options.set(key, { description, group: sequence.index === 0 ? group : '', key })
     }
     return {
       anchor: sequence.anchor,
-      options: Array.from(options, ([key, description]) => ({ description, key })),
+      options: [...options.values()].sort((a, b) => a.group.localeCompare(b.group)
+        || a.description.localeCompare(b.description) || a.key.localeCompare(b.key)),
     }
   }
 

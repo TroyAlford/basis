@@ -16,6 +16,8 @@ export interface HotkeyProps {
   description?: string,
   /** Listen on the owning document instead of the nearest containing element. */
   global?: boolean,
+  /** Optional section heading in the question-mark shortcut guide. */
+  group?: string,
   /** Receive the matching native keydown event. */
   onKeyPress: (event: KeyboardEvent) => void,
   /** Allow the shortcut only for events that pass this check. */
@@ -156,8 +158,11 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
             data-centered={String(hint.anchor === hint.anchor.ownerDocument.body)}
           >
             <div aria-live="polite" role="status">
-              {hint.options.map(({ description, key }) => (
-                <div key={key}><kbd>{key}</kbd>{description}</div>
+              {hint.options.map(({ description, group, key }, index) => (
+                <React.Fragment key={key}>
+                  {group && hint.options[index - 1]?.group !== group && <strong>{group}</strong>}
+                  <div><kbd>{key}</kbd>{description}</div>
+                </React.Fragment>
               ))}
             </div>
           </Tooltip>,
