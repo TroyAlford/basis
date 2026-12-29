@@ -33,6 +33,6 @@ style('basis:notification', css`
 
     > header { font-weight: bold; }
     > section { flex: 1; }
-    > .remove { justify-self: flex-end; }
+    > .remove-icon { margin-inline-start: auto; }
   }
 `)
