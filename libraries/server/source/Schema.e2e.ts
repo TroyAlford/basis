@@ -83,11 +83,15 @@ test('verifies transactional rollback and concurrent index outcomes against one 
         { ...index, id: 'failure', sql: 'SELECT 1 / 0' },
       ],
     }, { ...review, version: 'probe-failed' })
+    const compactFailure = await DDL.compact(sql, failed)
     await expect(DDL.apply(sql, failed)).rejects.toThrow('division by zero')
-    expect(await DDL.readiness(sql, failed)).toMatchObject({
-      discrepancies: ['failed migration: probe-failed'],
-      ready: false,
-    })
+    for (const revision of [failed, compactFailure]) {
+      expect(await DDL.readiness(sql, revision)).toEqual({
+        discrepancies: ['failed migration: probe-failed'],
+        ready: false,
+        targetHash: failed.targetHash,
+      })
+    }
     expect(await sql<{ status: string, version: string }[]>`
       SELECT version, status
       FROM basis.schema_migration

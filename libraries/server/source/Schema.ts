@@ -2291,7 +2291,7 @@ async function catalogReadiness(
     const [failed] = await sql<{ id: string }[]>`
       SELECT id
       FROM basis.schema_migration
-      WHERE checksum = ${artifact.checksum} AND status = 'failed'
+      WHERE version = ${artifact.version} AND status = 'failed'
     `
     if (failed) discrepancies.push(`failed migration: ${artifact.version}`)
   }
