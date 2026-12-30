@@ -121,7 +121,7 @@ export default new Graph(${JSON.stringify(graph.toJSON(), null, 2)})
 function writeServer(root: string, fields: readonly string[]): void {
   writeFileSync(
     join(root, 'serve.ts'),
-    `import { DDL, HttpVerb, Server } from 'basis/server'
+    `import { DDL, HttpVerb, loadRelease, Server } from 'basis/server'
 import graph from './graph'
 
 const fields = ${JSON.stringify(fields)}
@@ -141,7 +141,11 @@ const server = new Server()
     install: Bun.env.BASIS_MANAGED_DATABASE_INSTALL,
     rows: startupRows,
   }))
-  .api([HttpVerb.Get], 'schema', async () => Response.json(await server.db.asOwner(async owner => {
+  .api([HttpVerb.Get], 'schema', async (_, { request }) => Response.json(await server.db.asOwner(async owner => {
+    if (new URL(request.url).searchParams.has('compact')) {
+      const release = await loadRelease('migrations', graph)
+      return DDL.compact(owner.sql, release.migrations[0])
+    }
     await owner.sql.unsafe(
       \`SET search_path TO \${JSON.stringify(graph.schema)}, public, basis, pg_temp\`,
     ).simple()
@@ -401,10 +405,13 @@ test('ordinary Server.start applies a reviewed upgrade and reuses a current data
       })
       expect(created.status).toBe(200)
       const actual = await (await fetch(`${first.url}/api/schema`)).json() as PhysicalSchema
+      const compacted = await (await fetch(`${first.url}/api/schema?compact`)).json() as MigrationArtifact
+      expect(compacted.legacyChecksum).toBe(initialArtifact.checksum)
+      expect(compacted.expected).toBeUndefined()
       const upgradeArtifact = prepareUpgradeArtifact(actual, initial, upgraded, initialArtifact)
       writeGraph(root, upgraded)
       writeServer(root, ['label', 'sortOrder'])
-      writeMigrations(root, [initialArtifact, upgradeArtifact], ['0001-initial', '0002-upgrade'])
+      writeMigrations(root, [compacted, upgradeArtifact], ['0001-initial', '0002-upgrade'])
 
       await expect(startServer({
         cwd: root,

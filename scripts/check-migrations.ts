@@ -84,7 +84,10 @@ async function main(): Promise<number> {
       const artifact = JSON.parse(
         await readFile(join(baseMigrations, artifactName), 'utf8'),
       ) as MigrationArtifact
-      baseModel = { physicalSchema: () => artifact.expected }
+      const snapshot = artifact.catalogHash
+        ? JSON.parse(await readFile(join(baseMigrations, 'latest.json'), 'utf8'))
+        : artifact.expected
+      baseModel = { physicalSchema: () => snapshot }
     } else if (baseManifest !== null) {
       throw new Error('Base revision has migrations but no graph.json snapshot')
     }

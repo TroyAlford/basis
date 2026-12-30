@@ -5,7 +5,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { access, open, readFile, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { Directory } from '../../utilities'
-import { checksum, directories } from '../../utilities'
+import { checksum, deepEquals, directories } from '../../utilities'
 import { canonicalDataDigest } from './CanonicalData'
 import { MANAGED_APP_ROLE, ManagedPostgresService } from './ManagedPostgresService'
 import type { PostgresBackup, PostgresCleanupWarning, PostgresVerification } from './PostgresOperations'
@@ -15,6 +15,8 @@ import { DDL, MigrationError, physicalHash, verifyMigrationArtifact } from './Sc
 
 /** The checked-in release manifest filename. */
 const MANIFEST = 'manifest.json'
+/** Shared final physical schema for compact releases. */
+const SNAPSHOT = 'latest.json'
 /** The release lock filename inside `.basis/database`. */
 const LOCK = 'release.lock'
 
@@ -42,6 +44,30 @@ interface LedgerRow {
   readonly status: string,
   /** Applied artifact version. */
   readonly version: string,
+}
+
+/**
+ * Match an applied revision, including a full artifact explicitly compacted after deployment.
+ * @param sql - The owner connection for checking a converted legacy row.
+ * @param row - The ledger entry in deployment order.
+ * @param artifact - The reviewed migration at the same position.
+ * @returns Whether the stored instructions and identity match.
+ */
+async function matchesLedger(sql: BunSQL, row: LedgerRow, artifact?: MigrationArtifact): Promise<boolean> {
+  if (!artifact || row.status !== 'applied' || row.version !== artifact.version) return false
+  if (row.checksum === artifact.checksum) return true
+  if (!artifact.catalogHash || row.checksum !== artifact.legacyChecksum) return false
+  const original = { ...artifact, checksum: row.checksum }
+  delete original.catalogHash
+  delete original.legacyChecksum
+  delete original.expected
+  // Older Bun SQL bindings could store JSON as a JSONB string. Extract either representation.
+  const [stored] = await sql<{ instructions: unknown }[]>`
+    SELECT (artifact #>> '{}')::JSONB - 'expected' AS instructions
+    FROM basis.schema_migration
+    WHERE checksum = ${row.checksum}
+  `
+  return deepEquals(stored?.instructions, JSON.parse(JSON.stringify(original)))
 }
 
 /** The current release plan. */
@@ -561,6 +587,9 @@ export async function loadRelease(directory: string, graph: PhysicalModel): Prom
     seen.add(filename)
     const artifact = JSON.parse(await readFile(join(root, filename), 'utf8')) as MigrationArtifact
     verifyMigrationArtifact(artifact)
+    if (artifact.catalogHash && artifact.expected) {
+      throw new Error('Compact migrations must keep the full schema in latest.json')
+    }
     if (seenChecksums.has(artifact.checksum)) {
       throw new Error(`Release migration checksum is duplicated: ${filename}`)
     }
@@ -571,6 +600,12 @@ export async function loadRelease(directory: string, graph: PhysicalModel): Prom
     migrations.push(artifact)
   }
   const target = migrations.at(-1) as MigrationArtifact
+  if (target.catalogHash) {
+    const expected = JSON.parse(await readFile(join(root, SNAPSHOT), 'utf8'))
+    const latest = { ...target, expected }
+    verifyMigrationArtifact(latest)
+    migrations[migrations.length - 1] = latest
+  }
   const expected = graph.physicalSchema(target.appRole, target.superuser)
   if (physicalHash(expected) !== target.targetHash) {
     throw new Error(
@@ -758,9 +793,14 @@ export class DatabaseRelease {
         throw new ReleaseDeterministicError(`Candidate is not ready: ${readiness.discrepancies.join('; ')}`)
       }
       const ledger = await this.#ledger(candidateSql)
-      const expected = release.migrations.map(artifact => artifact.checksum)
-      if (ledger.length !== expected.length || ledger.some((row, index) => row.checksum !== expected[index])) {
-        throw new ReleaseDeterministicError('Candidate migration ledger does not contain the complete release history')
+      const incomplete = 'Candidate migration ledger does not contain the complete release history'
+      if (ledger.length !== release.migrations.length) {
+        throw new ReleaseDeterministicError(incomplete)
+      }
+      for (const [index, row] of ledger.entries()) {
+        if (!await matchesLedger(candidateSql, row, release.migrations[index])) {
+          throw new ReleaseDeterministicError(incomplete)
+        }
       }
       if (backup) {
         const digest = await canonicalDataDigest(candidateSql)
@@ -945,7 +985,7 @@ export class DatabaseRelease {
     let applied = 0
     for (const row of ledger) {
       const artifact = release.migrations[applied]
-      if (!artifact || row.checksum !== artifact.checksum || row.status !== 'applied') {
+      if (!await matchesLedger(sql, row, artifact)) {
         throw new ReleaseDeterministicError(
           'Live migration ledger is incomplete, out of order, or contains a failed migration',
         )

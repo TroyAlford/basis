@@ -36,7 +36,7 @@ const plan = DDL.plan({
 })
 ```
 
-Supply the historical compiled artifact with `previousPhysical` when planning an existing deployment. Ordinary Graph-backed `Server.start()` resolves the app-root reviewed `migrations/` release and applies it through `DatabaseRelease`; `DatabaseRelease` loads each artifact with its historical source and complete expected physical state, so an upgrade never recompiles previous intent with the current generator. A missing, unreviewed, or incompatible history fails readiness closed. `server.migration(artifact)` can assert a specific prepared artifact for embedded startup but is not required by ordinary startup. A change in generated policy SQL is therefore migration-worthy even when the old and new SQL are semantically equivalent. PostgreSQL's catalog deparsing is normalized only at the previous→actual drift boundary.
+Supply the previous release’s checked-in physical schema as `previousPhysical` when planning an upgrade. Ordinary Graph-backed `Server.start()` resolves the app-root reviewed `migrations/` release and applies it through `DatabaseRelease`; An upgrade verifies the stored migration history without recompiling old Graphs. A missing, unreviewed, or incompatible history fails readiness closed. `server.migration(artifact)` can assert a specific prepared artifact for embedded startup but is not required by ordinary startup. A change in generated policy SQL is therefore migration-worthy even when the old and new SQL are semantically equivalent. PostgreSQL's catalog deparsing is normalized only at the previous→actual drift boundary.
 
 `DDL.plan` is deterministic and read-only. Each operation carries a stable id, target, intended SQL, dependency edges, preconditions, and risk classification. Unresolved dependency cycles fail closed instead of executing an arbitrary pending operation. A populated-table add-column operation is marked `data`; security changes are marked `review`. New tables carry their RLS, grant, index, and constraint dependencies. Intentional previous→desired changes become operations, including policy replacement and graph role metadata updates; unexplained differences from the compiled previous physical state are drift.
 
@@ -67,6 +67,22 @@ const result = await DDL.apply(adminSql, artifact)
 const status = await DDL.readiness(adminSql, artifact)
 ```
 
+### Keep one schema snapshot
+
+To publish a compact release, rehearse the reviewed migration on a disposable database at the preceding revision. After applying it, run:
+
+```ts
+const delta = await DDL.compact(adminSql, artifact)
+await Bun.write('migrations/' + delta.version + '.json', JSON.stringify(delta, null, 2))
+await Bun.write('migrations/latest.json', JSON.stringify(artifact.expected, null, 2))
+```
+
+Compaction checks the live catalog against the full reviewed schema and records its PostgreSQL catalog hash. The compiled Graph hash and the catalog hash serve different purposes. PostgreSQL can represent the same constraint or function differently from the generated DDL.
+
+List only the ordered migration files in `manifest.json`. Replace `latest.json` with the final reviewed schema on each release. Keep prior deltas unchanged. Existing full artifacts remain supported. To compact a deployed artifact, rehearse it at its original revision and preserve the returned `legacyChecksum`. Basis accepts the original ledger entry only when its version, checksum and stored instructions match.
+
+A historical hash mismatch identifies the revision. For a detailed diff, replay the reviewed operations through that revision in a disposable database and compare the resulting catalog with the affected database using `DDL.plan`.
+
 `DDL.apply` rechecks the approved source hash, records the artifact once in `basis.schema_migration`, executes the ordered operations transactionally, verifies the resulting physical state, and rejects duplicate or drifted application. It returns the applied version and target hash. Invalid or interrupted application rolls back before the ledger entry is written.
 
-`DDL.readiness` compares the live catalog with the artifact's expected physical state and never mutates the database. It reports concrete discrepancies and is reused by release candidate verification and post-connect startup verification; `DDL.apply` is the only migration writer and is invoked by `DatabaseRelease` during ordinary startup when reviewed migrations are pending. Operations containing `CONCURRENTLY` use the explicit nontransactional path under a session advisory lock; failures are recorded as failed ledger entries and never presented as readiness.
+`DDL.readiness` checks the live catalog without mutating the database. For a compact migration it verifies the recorded catalog hash. With a full schema it also reports concrete discrepancies and is reused by release candidate verification and post-connect startup verification; `DDL.apply` is the only migration writer and is invoked by `DatabaseRelease` during ordinary startup when reviewed migrations are pending. Operations containing `CONCURRENTLY` use the explicit nontransactional path under a session advisory lock; failures are recorded as failed ledger entries and never presented as readiness.

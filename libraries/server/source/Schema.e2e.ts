@@ -8,7 +8,7 @@ test('verifies transactional rollback and concurrent index outcomes against one 
   const { artifact, ownerDatabase } = preparedE2E()
   const { sql } = ownerDatabase
   const { expected, schema } = artifact
-  if (!schema) throw new Error('Expected the fixture application schema')
+  if (!expected || !schema) throw new Error('Expected the fixture application schema')
   const review = { appRole: artifact.appRole, schema, superuser: artifact.superuser }
   try {
     const snapshot = () => sql.begin(async tx => {
@@ -42,6 +42,7 @@ test('verifies transactional rollback and concurrent index outcomes against one 
     }, { ...review, version: 'probe-transaction' })
     const before = await DDL.readiness(sql, transactional)
     expect(before.ready).toBe(false)
+    await expect(DDL.compact(sql, transactional)).rejects.toMatchObject({ code: 'MIGRATION_VERIFICATION' })
     await expect(DDL.apply(sql, transactional)).rejects.toMatchObject({ code: 'MIGRATION_VERIFICATION' })
     expect(await DDL.readiness(sql, transactional)).toEqual(before)
     expect(await sql<{ status: string }[]>`
@@ -64,6 +65,14 @@ test('verifies transactional rollback and concurrent index outcomes against one 
     expect((await DDL.readiness(sql, concurrent)).ready).toBe(true)
     await expect(DDL.apply(sql, concurrent)).rejects.toMatchObject({ code: 'MIGRATION_DUPLICATE' })
 
+    const compact = await DDL.compact(sql, concurrent)
+    expect(compact.expected).toBeUndefined()
+    expect(compact.legacyChecksum).toBe(concurrent.checksum)
+    expect((await DDL.readiness(sql, compact)).ready).toBe(true)
+    expect(await DDL.readiness(sql, artifact)).toMatchObject({
+      discrepancies: expect.arrayContaining(['catalog hash mismatch: ' + artifact.version]),
+      ready: false,
+    })
     const current = await snapshot()
     const failed = DDL.review({
       ...plan,
@@ -74,11 +83,15 @@ test('verifies transactional rollback and concurrent index outcomes against one 
         { ...index, id: 'failure', sql: 'SELECT 1 / 0' },
       ],
     }, { ...review, version: 'probe-failed' })
+    const compactFailure = await DDL.compact(sql, failed)
     await expect(DDL.apply(sql, failed)).rejects.toThrow('division by zero')
-    expect(await DDL.readiness(sql, failed)).toMatchObject({
-      discrepancies: ['failed migration: probe-failed'],
-      ready: false,
-    })
+    for (const revision of [failed, compactFailure]) {
+      expect(await DDL.readiness(sql, revision)).toEqual({
+        discrepancies: ['failed migration: probe-failed'],
+        ready: false,
+        targetHash: failed.targetHash,
+      })
+    }
     expect(await sql<{ status: string, version: string }[]>`
       SELECT version, status
       FROM basis.schema_migration

@@ -42,6 +42,7 @@ function initialGraph(): Graph {
 export async function prepareMigrations(directory: string, owner: OwnerDatabase): Promise<void> {
   let initial: MigrationArtifact | undefined
   let release: MigrationArtifact | undefined
+  let latest: MigrationArtifact['expected']
   const rollback = new Error('reference migration generation rollback')
 
   try {
@@ -69,6 +70,7 @@ export async function prepareMigrations(directory: string, owner: OwnerDatabase)
         previousPhysical: initial.expected,
         superuser: true,
       })
+      initial = await DDL.compact(sql, initial)
       const dataOperationId = 'data:seed-chain-applied-label'
       const sortOrderOperation = releasePlan.operations.find(
         operation => operation.id === 'column:Label:sortOrder',
@@ -109,18 +111,22 @@ export async function prepareMigrations(directory: string, owner: OwnerDatabase)
         superuser: true,
         version: '0002-release',
       })
+      await DDL.apply(sql, release)
+      latest = release.expected
+      release = await DDL.compact(sql, release)
       throw rollback
     })
   } catch (error) {
     if (error !== rollback) throw error
   }
-  if (initial === undefined || release === undefined) {
+  if (initial === undefined || release === undefined || latest === undefined) {
     throw new Error('Reference migration generation did not produce both artifacts')
   }
 
   await mkdir(directory, { recursive: true })
   await writeFile(join(directory, '0001-initial.json'), `${JSON.stringify(initial, null, 2)}\n`)
   await writeFile(join(directory, '0002-release.json'), `${JSON.stringify(release, null, 2)}\n`)
+  await writeFile(join(directory, 'latest.json'), `${JSON.stringify(latest, null, 2)}\n`)
   await writeFile(join(directory, 'manifest.json'), `${JSON.stringify({
     migrations: ['0001-initial.json', '0002-release.json'],
     version: 'fixture-e2e-runtime-v1',

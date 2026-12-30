@@ -279,6 +279,16 @@ export const pluginHMR = ({ force = false }: PluginHMROptions = {}): BunPlugin =
     if (build.config.target !== 'browser') return
     if (!force && servingMode() !== 'production') return
 
+    /*
+     * Bun's live HTML server selects development React even for production previews.
+     * Vendor-backed builds resolve these imports before the loader runs.
+     */
+    const runtime = new Bun.Transpiler({ define: { 'process.env.NODE_ENV': '"production"' }, loader: 'js' })
+    build.onLoad({ filter: /\/node_modules\/(?:react|react-dom|scheduler)\/[^/]+\.js$/ }, async args => ({
+      contents: runtime.transformSync(await Bun.file(args.path).text()),
+      loader: 'js',
+    }))
+
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (isInstalledDependency(args.path) || /\.d\.[jt]s$/.test(args.path)) return undefined
 
