@@ -115,7 +115,8 @@ describe('Hotkey', () => {
     expect(local).toHaveBeenCalledTimes(1)
     expect(global).toHaveBeenCalledTimes(1)
     await app.update(<div />)
-    press(document, { key: 'Enter' })
+    expect(press(document, { key: 'Enter' }).defaultPrevented).toBe(false)
+    expect(press(document, { key: ' ' }).defaultPrevented).toBe(false)
     expect(global).toHaveBeenCalledTimes(1)
     expect(app.node.childNodes).toHaveLength(0)
     app.unmount()
@@ -274,8 +275,20 @@ describe('Hotkey', () => {
     expect(global).not.toHaveBeenCalled()
     press(document.body, { key: 's' })
     expect(global).toHaveBeenCalledTimes(1)
-    await app.update(<div />)
+    await app.update(
+      <div>
+        <Hotkey global chord={Keyboard.S} onKeyPress={global} />
+        <section>{null}<button>Inside</button></section>
+      </div>,
+    )
+    expect(app.node.querySelector('button')).toBe(button)
+    press(button, { key: 's' })
+    expect(local).toHaveBeenCalledTimes(1)
+    expect(global).toHaveBeenCalledTimes(2)
     app.unmount()
+    await waitFor(() => app.root.childNodes.length === 0)
+    expect(press(document.body, { key: 's' }).defaultPrevented).toBe(false)
+    expect(global).toHaveBeenCalledTimes(2)
     app.root.remove()
   })
 })
