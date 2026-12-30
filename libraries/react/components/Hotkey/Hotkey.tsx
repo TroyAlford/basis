@@ -99,7 +99,7 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
   protected get commentText(): string {
     const hint = this.#steps.map(step => step.hint).join(' → ')
     const { description } = this.props
-    return ' ' + hint + (description ? ': ' + description : '') + ' '
+    return hint + (description ? ': ' + description : '')
   }
 
   componentDidMount(): void {

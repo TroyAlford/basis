@@ -21,11 +21,11 @@ describe('HTMLComment', () => {
     expect(span?.tagName).toBe('SPAN')
     expect(span?.parentNode).toBeNull()
     expect(comment?.nodeType).toBe(Node.COMMENT_NODE)
-    expect(app.root.innerHTML).toBe('<!--first-->')
+    expect(app.root.innerHTML).toBe('<!-- first -->')
 
     await app.update(<HTMLComment nodeRef={ref}>second</HTMLComment>)
     expect(app.root.firstChild).toBe(comment)
-    expect(app.root.innerHTML).toBe('<!--second-->')
+    expect(app.root.innerHTML).toBe('<!-- second -->')
 
     app.unmount()
     await waitFor(() => ref.current === null)
@@ -41,7 +41,7 @@ describe('HTMLComment', () => {
     expect(app.node.innerHTML).toBe('<span>replacement</span><b>next</b>')
     expect(marker?.parentNode).toBeNull()
     await app.update(<div><HTMLComment>second</HTMLComment><b>next</b></div>)
-    expect(app.node.innerHTML).toBe('<!--second--><b>next</b>')
+    expect(app.node.innerHTML).toBe('<!-- second --><b>next</b>')
     app.unmount()
   })
 

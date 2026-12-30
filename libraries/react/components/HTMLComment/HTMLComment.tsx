@@ -22,13 +22,19 @@ export class HTMLComment<Props = object> extends Component<Props & { children?: 
     super.componentDidMount()
     const span = this.rootNode
     if (!span) return
-    this.comment = span.ownerDocument.createComment(this.commentText)
+    this.comment ??= span.ownerDocument.createComment('')
+    this.updateComment()
     span.replaceWith(this.comment)
   }
 
   componentDidUpdate(previous: Readonly<typeof this.props>, state: Readonly<typeof this.state>): void {
     super.componentDidUpdate(previous, state)
-    const text = this.commentText
+    this.updateComment()
+  }
+
+  private updateComment(): void {
+    const body = this.commentText
+    const text = body ? ' ' + body + ' ' : ''
     if (this.comment && this.comment.data !== text) this.comment.data = text
   }
 
