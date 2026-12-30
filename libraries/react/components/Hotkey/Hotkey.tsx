@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { deepEquals } from '../../../utilities'
+import { deepEquals, noop } from '../../../utilities'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { HTMLComment } from '../HTMLComment/HTMLComment'
 import { Tooltip } from '../Tooltip/Tooltip'
@@ -30,7 +30,7 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
 
   #manager?: HotkeyManager
   #steps: ReturnType<Hotkey['parseChord']> = []
-  #release?: () => void
+  #release: () => void = noop
   #target?: Document | HTMLElement
 
   /** @returns The normalized steps registered with the document manager. */
@@ -136,8 +136,8 @@ export class Hotkey extends HTMLComment<HotkeyProps> {
 
   /** Release the scope before React restores and removes the placeholder. */
   private unbind(): void {
-    this.#release?.()
-    this.#release = undefined
+    this.#release()
+    this.#release = noop
     this.#manager = undefined
     this.#target = undefined
   }

@@ -1,4 +1,4 @@
-import { Hotkey, Keys } from 'basis/react'
+import { Hotkey, Keyboard } from 'basis/react'
 import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
@@ -101,11 +101,11 @@ describe('Hotkey', () => {
   test('updates the binding and hint in place, then unregisters on removal', async () => {
     const local = mock()
     const global = mock()
-    const app = await render(<div><Hotkey chord={Keys.S} onKeyPress={local} /></div>)
+    const app = await render(<div><Hotkey chord={Keyboard.S} onKeyPress={local} /></div>)
     const marker = app.node.firstChild
     press(app.node, { key: 's' })
     expect(local).toHaveBeenCalledTimes(1)
-    await app.update(<div><Hotkey global chord={[Keys.Enter, Keys.Space]} onKeyPress={global} /></div>)
+    await app.update(<div><Hotkey global chord={[Keyboard.Enter, Keyboard.Space]} onKeyPress={global} /></div>)
     expect(app.node.firstChild).toBe(marker)
     expect(app.node.innerHTML).toBe('<!-- Enter → Space -->')
     press(app.node, { key: 's' })
@@ -262,8 +262,8 @@ describe('Hotkey', () => {
     const global = mock()
     const app = await render(
       <div>
-        <Hotkey global chord={Keys.S} onKeyPress={global} />
-        <section><Hotkey chord={Keys.S} onKeyPress={local} /><button>Inside</button></section>
+        <Hotkey global chord={Keyboard.S} onKeyPress={global} />
+        <section><Hotkey chord={Keyboard.S} onKeyPress={local} /><button>Inside</button></section>
       </div>,
       document.body.appendChild(document.createElement('div')),
     )

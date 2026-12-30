@@ -24,22 +24,11 @@ import { Logger } from 'basis/logger'
 
 The root `package.json` is the public facade. Supported import surfaces are `basis/cli`, `basis/configuration`, `basis/eslint`, `basis/logger`, `basis/markdown`, `basis/oauth`, `basis/react`, `basis/react/icons`, `basis/docs/mermaid`, `basis/review`, `basis/serve`, `basis/server`, `basis/stylelint`, `basis/testing`, `basis/testing/bun`, `basis/utilities`, and `basis/tsconfig/*`. Internal workspace paths are not consumer imports; see [Reference](./reference.mdx) for the ownership rule.
 
-## Bun version
+## Bun runtime
 
-Basis development and CI use **Bun 1.5.0**. Install the pinned release with mise.
+Use `bun upgrade` for the latest stable Bun. To match Basis development and CI, use the [repository’s mise configuration](https://github.com/TroyAlford/basis/blob/main/mise.toml) and run `mise install`. Run `bunx basis doctor` in your application to check the installed runtime and host tools.
 
-```toml
-[tools]
-bun = "1.5.0"
-```
-
-```bash
-mise install
-mise exec -- bun --revision
-# 1.5.0+9749a871a
-```
-
-Consumers can run `bun upgrade` to install the latest stable release. Basis Server requires Bun 1.4.6 or newer with matching stable version and revision metadata. It also accepts the previously approved `bun@1.4.5-canary.20261121.1` artifact with revision `1.4.6-canary.1+b15f51302`. The install hook, `Server.start()` and `basis doctor` check compatibility. The type checker requires Bun 1.4.3 or newer. Lint and compliance require a build with `bun lint`.
+The [runtime checks](https://github.com/TroyAlford/basis/blob/main/libraries/utilities/functions/BunRuntime.ts) define which builds support the server, type checking and linting.
 
 ## Host capabilities
 
@@ -51,7 +40,7 @@ Non-npm host capabilities are static metadata, not runtime API. Declare only wha
 
 The install hook resolves each declared capability on `PATH` and fails loudly when it is missing or broken. Docker is required when using the managed database.
 
-Basis-owned patches live in the package and are declared in its `patchedDependencies` map. The trusted `postinstall` hook applies them to exact `name@version` installs with `git apply`; consumers never copy patch files, add their own `patchedDependencies` entries, or provision a host browser.
+The [install hook](https://github.com/TroyAlford/basis/blob/main/consumer/install.ts) applies the package’s patches and checks the tools your application declares.
 
 ## Next
 

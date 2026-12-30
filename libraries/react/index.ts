@@ -69,7 +69,7 @@ export { Placeholder } from './mixins/Placeholder'
 export { PrefixSuffix } from './mixins/PrefixSuffix'
 
 export { AnchorPoint } from './types/AnchorPoint'
-export { Keyboard, Keyboard as Keys } from './types/Keyboard'
+export { Keyboard } from './types/Keyboard'
 export { Orientation } from './types/Orientation'
 export { Pin } from './types/Pin'
 export { SortBy } from './types/SortBy'

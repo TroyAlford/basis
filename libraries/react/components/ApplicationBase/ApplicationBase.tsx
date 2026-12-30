@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { deepEquals } from '../../../utilities'
+import { deepEquals, noop } from '../../../utilities'
 import type { ApplicationRuntime } from '../../runtime/ApplicationRuntime'
 import { readBasisRuntime } from '../../runtime/readBasisRuntime'
 import type { ServerEvent } from '../../runtime/ServerEvent'
@@ -65,7 +65,7 @@ export class ApplicationBase<
   /** Disposers for the connections opened from {@link ApplicationBase.subscriptions}. */
   #subscriptionDisposers: (() => void)[] = []
 
-  #releaseHotkeys?: () => void
+  #releaseHotkeys: () => void = noop
 
   get classNames(): Set<string> { return super.classNames.add('application') }
   get defaultContext(): C {
@@ -168,8 +168,8 @@ export class ApplicationBase<
 
   /** Closes the server-event subscriptions alongside mixin unmounting. */
   componentWillUnmount(): void {
-    this.#releaseHotkeys?.()
-    this.#releaseHotkeys = undefined
+    this.#releaseHotkeys()
+    this.#releaseHotkeys = noop
     for (const dispose of this.#subscriptionDisposers) dispose()
     this.#subscriptionDisposers = []
 
