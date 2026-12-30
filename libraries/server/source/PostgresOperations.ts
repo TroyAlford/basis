@@ -1,13 +1,12 @@
 import { runAsync } from 'basis/utilities'
 import { SQL as BunSQL } from 'bun'
 import { randomUUID } from 'node:crypto'
-import { chmod, readFile, rm } from 'node:fs/promises'
-import type { Directory } from '../../utilities'
+import { chmod, readdir, readFile, rm } from 'node:fs/promises'
 import { checksum, directories } from '../../utilities'
 import { canonicalDataDigest } from './CanonicalData'
 import { MANAGED_APP_ROLE, ManagedPostgresService, restoreRecoveryVolume } from './ManagedPostgresService'
 import type { MigrationArtifact } from './Schema'
-import { DDL } from './Schema'
+import { DDL, physicalHash } from './Schema'
 
 /** Managed PostgreSQL database name. */
 const DATABASE = 'basis'
@@ -22,13 +21,13 @@ export interface PostgresOperationsOptions {
 
 /** One completed database backup. */
 export interface PostgresBackup {
-  /** Approved artifact version captured with the backup. */
+  /** Approved artifact version, or standalone when there is no reviewed Graph. */
   readonly artifactVersion: string,
   /** SHA-256 archive digest. */
   readonly checksum: string,
   /** Backup creation timestamp. */
   readonly createdAt: string,
-  /** Canonical User/Role data digest captured with the backup. */
+  /** Canonical User/Role data digest, or the catalog hash for a standalone SQL backup. */
   readonly dataDigest: string,
   /** Source image recorded in the manifest. */
   readonly image: string,
@@ -223,7 +222,6 @@ export function assertBackupChecksum(manifest: BackupManifest, digest: string): 
  */
 export class ManagedPostgresOperations {
   readonly #artifact: MigrationArtifact
-  readonly #backupDirectory: Directory
   readonly #service: ManagedPostgresService
 
   /**
@@ -233,7 +231,6 @@ export class ManagedPostgresOperations {
    */
   constructor(options: PostgresOperationsOptions, service?: ManagedPostgresService) {
     this.#artifact = options.artifact
-    this.#backupDirectory = directories('backups')
     this.#service = service ?? new ManagedPostgresService()
   }
 
@@ -244,53 +241,93 @@ export class ManagedPostgresOperations {
    * or canonical User/Role data changes while the archive is being produced.
    */
   async backup(): Promise<PostgresBackup> {
-    const state = await this.#service.containerState()
-    if (state === 'missing') {
-      throw new Error(`Managed PostgreSQL service "${this.#service.containerName}" is missing`)
+    return ManagedPostgresOperations.#writeBackup(this.#service, this.#artifact, 'backups')
+  }
+
+  /**
+   * Back up the running installation, keeping scheduled archives separate from recovery points.
+   * @param service - The server's managed installation.
+   * @param artifact - Reviewed Graph release, when the application has a Graph.
+   * @returns The completed backup.
+   */
+  static async scheduledBackup(service: ManagedPostgresService, artifact?: MigrationArtifact): Promise<PostgresBackup> {
+    const result = await this.#writeBackup(service, artifact, 'scheduled-backups')
+    const directory = directories('scheduled-backups', service.installation)
+    const files = await readdir(directory.path)
+    const manifests = new Set(files)
+    const archives = files.filter(file => /^\d{4}-\d{2}-\d{2}T[\d-]+\.\d{3}Z-[a-f0-9]{8}\.dump$/u.test(file)
+      && manifests.has(file + '.json')).sort()
+    for (const archive of archives.slice(0, -7)) {
+      await rm(await directory.file(archive))
+      await rm(await directory.file(archive + '.json'))
     }
-    const connection = await this.#service.ensure(false)
+    return result
+  }
+
+  /**
+   * Write a custom-format archive and its verification sidecar.
+   * @param service - The managed installation.
+   * @param artifact - Approved schema, or undefined for a standalone SQL database.
+   * @param folder - Dedicated archive directory.
+   * @returns The completed archive metadata.
+   */
+  static async #writeBackup(
+    service: ManagedPostgresService,
+    artifact: MigrationArtifact | undefined,
+    folder: string,
+  ): Promise<PostgresBackup> {
+    const state = await service.containerState()
+    if (state === 'missing') {
+      throw new Error(`Managed PostgreSQL service "${service.containerName}" is missing`)
+    }
+    const ownerUrl = folder === 'scheduled-backups'
+      ? await service.ownerUrl() : (await service.ensure(false)).ownerUrl
     const createdAt = new Date().toISOString()
     const stem = `${createdAt.replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`
-    const directory = this.#backupDirectory
+    const directory = directories(folder, folder === 'scheduled-backups' ? service.installation : undefined)
     const path = await directory.file(`${stem}.dump`)
     const manifest = `${path}.json`
-    const sql = new BunSQL(connection.ownerUrl)
+    const sql = new BunSQL(ownerUrl)
     const remote = `/tmp/basis-backup-${randomUUID()}.dump`
     try {
       await sql.connect()
-      const readiness = await DDL.readiness(sql, this.#artifact)
-      if (!readiness.ready) {
-        throw new Error(`Backup source schema is not ready: ${readiness.discrepancies.join('; ')}`)
+      if (artifact) {
+        const readiness = await DDL.readiness(sql, artifact)
+        if (!readiness.ready) {
+          throw new Error(`Backup source schema is not ready: ${readiness.discrepancies.join('; ')}`)
+        }
       }
-      const before = await canonicalDataDigest(sql)
-      await this.#docker([
-        'docker', 'exec', this.#service.containerName, 'pg_dump', '-U', DATABASE, '-d', DATABASE,
-        '--format=custom', '--file', remote,
-      ], 'pg_dump failed')
-      await this.#docker([
-        'docker', 'cp', `${this.#service.containerName}:${remote}`, path,
-      ], 'docker cp failed')
-      await chmod(path, 0o600)
-      await this.#docker([
-        'docker', 'exec', this.#service.containerName, 'rm', '-f', remote,
-      ], 'backup cleanup failed')
-      const after = await canonicalDataDigest(sql)
+      const sourceDigest = async () => (artifact
+        ? canonicalDataDigest(sql) : physicalHash(await DDL.introspect(sql)))
+      const before = await sourceDigest()
+      try {
+        await ManagedPostgresOperations.#docker([
+          'docker', 'exec', service.containerName, 'pg_dump', '-U', DATABASE, '-d', DATABASE,
+          '--format=custom', '--file', remote,
+        ], 'pg_dump failed')
+        await ManagedPostgresOperations.#docker([
+          'docker', 'cp', `${service.containerName}:${remote}`, path,
+        ], 'docker cp failed')
+        await chmod(path, 0o600)
+      } finally {
+        await ManagedPostgresOperations.#docker([
+          'docker', 'exec', service.containerName, 'rm', '-f', remote,
+        ], 'backup cleanup failed')
+      }
+      const after = await sourceDigest()
       if (before !== after) {
-        throw new Error('Canonical User/Role data changed during backup; retry while the application is quiescent')
+        const source = artifact ? 'Canonical User/Role data' : 'Standalone schema'
+        throw new Error(source + ' changed during backup; retry while the application is quiescent')
       }
-      const image = await this.#service.containerImage()
+      const image = await service.containerImage()
       const digest = await checksum(Bun.file(path))
-      const record: BackupManifest = {
-        artifact: this.#artifact,
-        checksum: digest,
-        createdAt,
-        dataDigest: after,
-        image,
-        version: MANIFEST_VERSION,
-      }
+      const provenance = { checksum: digest, createdAt, image }
+      const record: BackupManifest | { catalogHash: string, version: 2 } = artifact
+        ? { ...provenance, artifact, dataDigest: after, version: MANIFEST_VERSION }
+        : { ...provenance, catalogHash: after, version: 2 }
       await directory.json(`${stem}.dump.json`, record)
       return {
-        artifactVersion: this.#artifact.version,
+        artifactVersion: artifact?.version ?? 'standalone',
         checksum: digest,
         createdAt,
         dataDigest: after,
@@ -432,10 +469,10 @@ export class ManagedPostgresOperations {
         port,
         manifest.artifact.schema,
       )
-      await this.#docker([
+      await ManagedPostgresOperations.#docker([
         'docker', 'cp', backupPath, `${restore.container}:/tmp/basis-restore.dump`,
       ], 'backup copy failed')
-      await this.#docker([
+      await ManagedPostgresOperations.#docker([
         'docker', 'exec', restore.container, 'pg_restore', '-U', DATABASE, '-d', DATABASE,
         '--clean', '--if-exists', '/tmp/basis-restore.dump',
       ], 'pg_restore failed')
@@ -684,7 +721,7 @@ export class ManagedPostgresOperations {
    * @param message - Failure prefix.
    * @returns The command result.
    */
-  async #docker(args: readonly string[], message: string) {
+  static async #docker(args: readonly string[], message: string) {
     const [command, ...rest] = args
     const result = await runAsync(command as string, rest)
     if (result.exitCode !== 0) throw new Error(`${message}: ${result.stderr.trim() || result.exitCode}`)

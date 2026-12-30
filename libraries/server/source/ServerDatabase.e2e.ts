@@ -357,6 +357,10 @@ test('ordinary Server.start initializes an empty managed database', async () => 
       await first.stop()
     }
 
+    const scheduled = join(root, '.basis', 'scheduled-backups')
+    const archives = readdirSync(scheduled).filter(file => file.endsWith('.dump'))
+    expect(archives).toHaveLength(1)
+    expect(existsSync(join(scheduled, archives[0] + '.json'))).toBe(true)
     const backupsBefore = backups(root)
     const candidatesBefore = await candidateVolumes(root)
     const second = await startServer({
@@ -375,6 +379,7 @@ test('ordinary Server.start initializes an empty managed database', async () => 
     }
 
     expect(backups(root)).toEqual(backupsBefore)
+    expect(readdirSync(scheduled).filter(file => file.endsWith('.dump'))).toEqual(archives)
     expect(await candidateVolumes(root)).toEqual(candidatesBefore)
   } finally {
     await removeService(root)

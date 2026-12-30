@@ -22,13 +22,13 @@ Basis opens a short-lived pool with the existing owner credential, binds the sam
 
 `server.database()` gives the server one owned PostgreSQL capability, exposed as `server.db`. Basis keys the database to the normalized application working directory, lets Docker allocate a loopback port, reconciles an existing app-owned service, and waits for the pool before reporting healthy. The service and its data outlive any one web-server process. Externally managed PostgreSQL is not a supported application configuration.
 
-Managed state and credentials live inside the installation under `.basis/database/`; backups are written beneath `.basis/backups/`. Basis writes a local ignore file and static serving never exposes `.basis`. Managed PostgreSQL uses `postgres:17-alpine` by default; `database({ image })` selects another pinned image for an upgrade proof or test.
+Managed state and credentials live inside the installation under `.basis/database/`; manual and release backups are written beneath `.basis/backups/`, and scheduled backups under `.basis/scheduled-backups/`. Basis writes a local ignore file and static serving never exposes `.basis`. Managed PostgreSQL uses `postgres:17-alpine` by default; `database({ image })` selects another pinned image for an upgrade proof or test.
 
 ## Canonical graph
 
 The application root's `graph.ts` is the canonical authored model: `export default new Graph({ entities, relationships, roles, grants })`. Importing it constructs and validates the complete in-memory graph once. JSON remains an alternate input syntax accepted by `Graph`; it is not a second model authority. Constructing the Graph never creates tables, initializes a schema, or runs migrations. A Graph's `schema` getter reports the physical schema it installs into.
 
-A Graph-backed server owns the complete managed database lifecycle through ordinary `Server.start()`. It resolves the authored `graph.ts` and the reviewed `migrations/` release from the application root, reconciles the managed PostgreSQL service, plans and applies pending reviewed migrations through `DatabaseRelease` (including backup, candidate verification, promotion, and recovery), verifies the resulting schema, migration ledger, and restricted-role connection, and only then connects the application pool and runs startup contributions. An empty managed database initializes automatically; an outdated database applies pending migrations; a current database performs no migration, backup, or candidate creation. Unreviewed Graph changes, incompatible migration history, unexpected drift, and migration failures fail readiness closed.
+A Graph-backed server owns the complete managed database lifecycle through ordinary `Server.start()`. It resolves the authored `graph.ts` and the reviewed `migrations/` release from the application root, reconciles the managed PostgreSQL service, plans and applies pending reviewed migrations through `DatabaseRelease` (including backup, candidate verification, promotion, and recovery), verifies the resulting schema, migration ledger, and restricted-role connection, and only then connects the application pool and runs startup contributions. An empty managed database initializes automatically; an outdated database applies pending migrations; a current database performs no migration, release backup, or candidate creation. Unreviewed Graph changes, incompatible migration history, unexpected drift, and migration failures fail readiness closed.
 
 `server.migration(artifact)` remains available to assert a specific prepared artifact for embedded/test startup, but it is not required by, and never replaces, the ordinary app-root release resolution. `basis db release` remains an optional administrative operation over the same `DatabaseRelease` coordinator; it is not a prerequisite for application startup.
 
@@ -788,7 +788,23 @@ const result = await operations.upgrade('postgres:17-alpine')
 
 The caller must stop application pools before `upgrade()`. Basis first takes a verified recovery point, proves the restore under the target image in disposable storage, copies the current durable volume to an independently restartable recovery volume, and only then detaches the source and stages the verified target. Cutover verifies the restored schema and canonical data again before accepting the target. If cutover fails, Basis restores the recovery volume and the previous image before reporting the failure; unrecoverable failures preserve the recovery and candidate volumes for diagnosis. After a committed cutover, a cleanup failure is returned as `warnings` with the leftover resource names instead of being reported as a failed upgrade; the new database remains active and verified. `rollback(backup.path, previousImage)` is available for an explicit operator rollback through the same safe cutover path and returns the same cleanup warnings.
 
-Use ordinary host facilities for scheduling and retention, such as a cron entry or systemd timer that runs `basis db backup` and prunes old files under `.basis/backups/`. Do not add a Basis-managed scheduler or process manager.
+A managed server installs the [scheduled job](./index.mdx#scheduled-jobs) `database-backup`. It runs in the background after first installation, then daily at 02:00 UTC. It catches up once after a missed window. A failed initial backup is retried on the next startup or scheduled occurrence. The server keeps the latest seven complete scheduled archive and manifest pairs in `.basis/scheduled-backups/`. Manual and release recovery files remain independent.
+
+For Graph databases the job checks the reviewed schema and canonical data just like the CLI. A standalone SQL database has no reviewed artifact. Its sidecar records the catalog hash and archive checksum. Restore that archive with PostgreSQL tooling. The reviewed Graph restore commands still require a reviewed artifact.
+
+Override the job by name, or use `server.schedule('database-backup', null)` to disable automatic backups. For example, to upload the archive and manifest after each backup:
+
+```ts
+import { ScheduleCatchUp, ScheduleStartup } from 'basis/server'
+
+server.schedule('database-backup', '0 3 * * *', async ({ backup, signal }) => {
+  const { path, manifest } = await backup()
+  await uploadToS3([path, manifest], signal)
+}, {
+  catchUp: ScheduleCatchUp.Latest,
+  startup: ScheduleStartup.FirstInstallation,
+})
+```
 
 ## Versioned releases
 

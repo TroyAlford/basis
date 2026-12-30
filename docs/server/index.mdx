@@ -52,6 +52,32 @@ new Server<AppContext>()
 
 Use `lifecycle()` for application-owned startup and teardown; it is intentionally limited to these two boundaries rather than a generalized event system.
 
+## Scheduled jobs
+
+Register jobs before `start()`. Each name has one definition. Registering it again replaces the entire job, and `server.schedule('cleanup', null)` suppresses it. The order relative to `database()` does not matter.
+
+```ts
+import { ScheduleCatchUp, ScheduleStartup, Server } from 'basis/server'
+
+const server = new Server()
+  .schedule('cleanup', '0 1 * * *', async ({ db, logger, signal }) => {
+    await removeExpiredSessions(db, signal)
+    logger.info('Expired sessions removed')
+  }, { catchUp: ScheduleCatchUp.Latest })
+  .schedule('catalog', '0 0 * * *', {
+    data: { directory: '/srv/catalog' },
+    worker: new URL('./refresh.ts', import.meta.url),
+  }, { startup: ScheduleStartup.Run })
+```
+
+Basis uses [Bun’s in-process cron scheduler](https://bun.com/docs/runtime/cron). Use five cron fields in order for minute, hour, day of month, month and day of week. The default timezone is UTC. Set `timezone` to an IANA name for local wall-clock time. A job that is still running skips overlapping occurrences.
+
+- `ScheduleStartup.Skip` waits for the next occurrence. `ScheduleStartup.Run` runs on every startup. `ScheduleStartup.FirstInstallation` runs after a new managed database installation and retries a failed first run on restart.
+- `ScheduleCatchUp.Skip` skips missed times. `ScheduleCatchUp.Latest` runs once for the most recent occurrence missed since registration or the last success. A new job does not replay times before registration. Startup and catch-up coalesce into one run.
+- Jobs start after readiness. Failures are logged and leave the next occurrence armed. Checkpoints for catch-up and first installation live under `.basis/schedules/` in the installation. Each server process schedules its own jobs. The managed installation lease prevents two owners of the same database. Prepared E2E servers do not run background jobs.
+- Use callbacks for asynchronous I/O. An `async` callback still executes JavaScript on the HTTP thread. For CPU work use a worker module with a named `run` export accepting `ScheduleWorkerContext`. It receives structured-cloneable `data`, `scheduledAt` and `signal`, without the database or logger.
+- On shutdown Basis stops timers, aborts each signal and waits for jobs to settle before running shutdown contributions. Handle cancellation in long jobs. The callback context also exposes `backup()` for [managed PostgreSQL backups](./database.mdx#managed-backup-restore-and-major-upgrades).
+
 ## API routes
 
 ```ts
