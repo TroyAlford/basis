@@ -1,7 +1,6 @@
 import { tempDirectory, waitFor } from 'basis/testing'
 import { directories, Logger } from 'basis/utilities'
 import { expect, test } from 'bun:test'
-import { Cron } from 'croner'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -25,14 +24,16 @@ test('schedule registration rejects invalid names and expressions', () => {
 })
 
 test('skip is the default and catch-up selects only the latest missed occurrence in the configured timezone', () => {
-  const cron = new Cron(daily, { timezone: 'America/Los_Angeles' })
   const now = new Date('2026-12-12T10:00:00Z')
   const state = { initial: false, since: Date.parse('2026-12-01T00:00:00Z') }
-  const options = { catchUp: ScheduleCatchUp.Latest }
-  expect(startupOccurrence(cron, {}, state, now)).toBeUndefined()
-  expect(startupOccurrence(cron, options, state, now)).toEqual(now)
-  expect(startupOccurrence(cron, options, { ...state, since: now.getTime() }, now)).toBeUndefined()
-  expect(startupOccurrence(cron, { ...options, startup: ScheduleStartup.Run }, state, now)).toEqual(now)
+  const options = { catchUp: ScheduleCatchUp.Latest, timezone: 'America/Los_Angeles' }
+  expect(startupOccurrence(daily, {}, state, now)).toBeUndefined()
+  expect(startupOccurrence(daily, options, state, now)).toEqual(now)
+  expect(startupOccurrence(daily, options, state, new Date('2026-12-12T09:59:59Z')))
+    .toEqual(new Date('2026-12-11T10:00:00Z'))
+  expect(startupOccurrence('* * * * *', options, state, new Date('2026-12-12T10:00:59Z'))).toEqual(now)
+  expect(startupOccurrence(daily, options, { ...state, since: now.getTime() }, now)).toBeUndefined()
+  expect(startupOccurrence(daily, { ...options, startup: ScheduleStartup.Run }, state, now)).toEqual(now)
 })
 
 test('a failed first installation retries on restart and a success is checkpointed once', async () => {

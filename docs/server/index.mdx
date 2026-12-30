@@ -70,7 +70,7 @@ const server = new Server()
   }, { startup: ScheduleStartup.Run })
 ```
 
-Use five cron fields in order for minute, hour, day of month, month and day of week. The default timezone is UTC. Set `timezone` to an IANA name for local wall-clock time. A job that is still running skips overlapping occurrences.
+Basis uses [Bun’s in-process cron scheduler](https://bun.com/docs/runtime/cron). Use five cron fields in order for minute, hour, day of month, month and day of week. The default timezone is UTC. Set `timezone` to an IANA name for local wall-clock time. A job that is still running skips overlapping occurrences.
 
 - `ScheduleStartup.Skip` waits for the next occurrence. `ScheduleStartup.Run` runs on every startup. `ScheduleStartup.FirstInstallation` runs after a new managed database installation and retries a failed first run on restart.
 - `ScheduleCatchUp.Skip` skips missed times. `ScheduleCatchUp.Latest` runs once for the most recent occurrence missed since registration or the last success. A new job does not replay times before registration. Startup and catch-up coalesce into one run.

@@ -1,4 +1,3 @@
-import { Cron } from 'croner'
 import { Worker } from 'node:worker_threads'
 import type { Directory } from '../../utilities'
 import type { LifecycleContext } from '../types/Lifecycle'
@@ -80,7 +79,7 @@ interface Checkpoint {
  * @returns The occurrence to run, if any.
  */
 export function startupOccurrence(
-  cron: Cron,
+  cron: string,
   options: ScheduleOptions,
   checkpoint: Checkpoint,
   now: Date,
@@ -88,8 +87,18 @@ export function startupOccurrence(
   if (options.startup === ScheduleStartup.Run
     || (options.startup === ScheduleStartup.FirstInstallation && checkpoint.initial)) return now
   if (options.catchUp !== ScheduleCatchUp.Latest) return undefined
-  const latest = cron.previousRuns(1, new Date(now.getTime() + 1))[0]
-  return latest && latest.getTime() > checkpoint.since ? latest : undefined
+  // Bun searches forward. Narrow the missed interval without replaying every tick.
+  const timezone = { tz: options.timezone ?? 'UTC' }
+  let latest = Bun.cron.parse(cron, checkpoint.since, timezone)
+  if (!latest || latest > now) return undefined
+  let end = now.getTime()
+  while (end - latest.getTime() >= 60_000) {
+    const middle = Math.floor((latest.getTime() + end) / 2)
+    const next = Bun.cron.parse(cron, middle, timezone)
+    if (next && next <= now) latest = next
+    else end = middle
+  }
+  return latest
 }
 
 /**
@@ -146,8 +155,9 @@ export class Schedule {
     this.#handler = handler
     this.#options = options
     this.#pattern = pattern
-    const cron = new Cron(pattern, { mode: '5-part', timezone: options.timezone ?? 'UTC' })
-    if (!cron.nextRun()) throw new Error('Schedule has no future occurrence: ' + name)
+    if (!Bun.cron.parse(pattern, Date.now(), { tz: options.timezone ?? 'UTC' })) {
+      throw new Error('Schedule has no future occurrence: ' + name)
+    }
   }
 
   /**
@@ -195,11 +205,10 @@ export class Schedule {
       }).finally(() => { this.#running = undefined })
     }
     const now = new Date()
-    const clock = new Cron(this.#pattern, {
-      mode: '5-part',
-      timezone: this.#options.timezone ?? 'UTC',
-      unref: true,
-    }, job => launch(() => run(job.currentRun() ?? new Date())))
+    const clock = Bun.cron(this.#pattern, () => {
+      launch(() => run(new Date(Math.floor(Date.now() / 60_000) * 60_000)))
+      return this.#running
+    }, { tz: this.#options.timezone ?? 'UTC' }).unref()
     signal.addEventListener('abort', () => clock.stop(), { once: true })
     launch(async () => {
       let checkpoint = track ? await directory.json<Checkpoint>(file) : null
@@ -207,7 +216,7 @@ export class Schedule {
         checkpoint = { initial, since: now.getTime() }
         if (track) await directory.json(file, checkpoint)
       }
-      const due = startupOccurrence(clock, this.#options, checkpoint, now)
+      const due = startupOccurrence(this.#pattern, this.#options, checkpoint, now)
       if (due) await run(due)
     })
   }
