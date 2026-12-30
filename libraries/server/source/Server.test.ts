@@ -1,9 +1,10 @@
-import { tempDirectory } from 'basis/testing'
+import { tempDirectory, waitFor } from 'basis/testing'
 import { runAsync } from 'basis/utilities'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Identity } from '../../oauth'
 import { startServer as startFixtureServer } from '../../testing/server'
 import type { ILogger } from '../../utilities'
@@ -16,6 +17,7 @@ import { EXECUTION_HEADER, registerExecution, removeExecution } from './Executio
 import { Graph } from './Graph'
 import type { InstallationLease } from './Release'
 import { DatabaseRelease } from './Release'
+import { ScheduleStartup } from './Schedule'
 import type { MigrationArtifact, PhysicalSchema } from './Schema'
 import { DDL, physicalHash } from './Schema'
 import { Server } from './Server'
@@ -388,6 +390,62 @@ describe('Server SSE idle streams', () => {
 })
 
 describe('Server readiness', () => {
+  test('serves a live request while a scheduled worker is blocked on its own thread', async () => {
+    const module = join(tempDirectory('worker'), 'job.ts')
+    writeFileSync(module, `export default ({ data }) => {
+      Atomics.store(data, 0, 1)
+      Atomics.wait(data, 1, 0)
+      Atomics.store(data, 0, 2)
+    }`)
+    const data = new Int32Array(new SharedArrayBuffer(8))
+    const server = new Server()
+      .root(fixtureRoot)
+      .main('./Application.tsx')
+      .schedule('worker', '0 0 * * *', { data, worker: pathToFileURL(module) }, { startup: ScheduleStartup.Run })
+      .start({ hostname: '127.0.0.1', logger: new Logger({ silent: true }), port: 0 })
+    try {
+      await server.ready()
+      await waitFor(() => Atomics.load(data, 0) === 1)
+      const response = await Bun.fetch(`http://127.0.0.1:${server.port}/api/health`)
+      expect(response.status).toBe(200)
+      expect(Atomics.load(data, 0)).toBe(1)
+    } finally {
+      Atomics.store(data, 1, 1)
+      Atomics.notify(data, 1)
+      await server.shutdown()
+    }
+    expect(Atomics.load(data, 0)).toBe(2)
+  })
+
+  test('starts only the replacement job after lifecycle startup and drains it before shutdown', async () => {
+    const events: string[] = []
+    const startup = { startup: ScheduleStartup.Run }
+    const server = new Server()
+      .root(fixtureRoot)
+      .main('./Application.tsx')
+      .schedule('job', '0 0 * * *', () => { events.push('replaced') }, startup)
+      .schedule('job', '0 0 * * *', async ({ signal }) => {
+        events.push('active')
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        events.push('drained')
+      }, startup)
+      .schedule('unused', '0 0 * * *', () => { events.push('unused') }, startup)
+      .schedule('unused', null)
+      .lifecycle({
+        shutdown: () => { events.push('shutdown') },
+        startup: () => { events.push('startup') },
+      })
+      .start({ hostname: '127.0.0.1', logger: new Logger({ silent: true }), port: 0 })
+    try {
+      await server.ready()
+      expect(events).toEqual(['startup', 'active'])
+      expect(() => server.schedule('job', null)).toThrow()
+    } finally {
+      await server.shutdown()
+    }
+    expect(events).toEqual(['startup', 'active', 'drained', 'shutdown'])
+  })
+
   test('ready resolves once the initial build succeeds', async () => {
     const server = new Server()
       .root(fixtureRoot)

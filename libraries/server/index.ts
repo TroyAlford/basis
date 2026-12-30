@@ -149,6 +149,14 @@ export { Controller, Delete, Get, Options, Patch, Post, Put } from './source/Con
 export type { ControllerClass } from './source/Controller'
 export { Cookies, serializeCookie } from './source/Cookies'
 export type { CookieChange, CookieOptions } from './source/Cookies'
+export { ScheduleCatchUp, ScheduleStartup } from './source/Schedule'
+export type {
+  ScheduleContext,
+  ScheduleHandler,
+  ScheduleOptions,
+  ScheduleWorker,
+  ScheduleWorkerContext,
+} from './source/Schedule'
 export { Server } from './source/Server'
 export type {
   ContextInput,

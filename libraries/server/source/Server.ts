@@ -16,6 +16,7 @@ import { IndexHTML } from '../../react/components/IndexHTML/IndexHTML'
 import { styleEntries } from '../../react/utilities/style'
 import type { BasisRuntime, ILogger, URI } from '../../utilities'
 import { assertBasisServerCompatible, HttpVerb, Logger, parseTemplateURI, parseURI, serializeBasisRuntime } from '../../utilities'
+import { directories } from '../../utilities'
 import type { HealthStatus } from '../apis/health'
 import { health } from '../apis/health'
 import { ping } from '../apis/ping'
@@ -40,10 +41,13 @@ import { EXECUTION_HEADER, ExecutionAssociationError, runWithExecution } from '.
 import type { FavIconInput, IconOptions, IconRegistry, ResolvedFavIcon } from './FavIcon'
 import { FAVICON_URL, favIconResponse, iconResponse, matchIconPath, resolveFavIcon, resolveIcon } from './FavIcon'
 import type { Graph } from './Graph'
+import { ManagedPostgresService } from './ManagedPostgresService'
 import type { OAuthIdentity, OAuthOptions } from './OAuth'
 import { OAuth } from './OAuth'
-import type { InstallationLease } from './Release'
-import { DatabaseRelease } from './Release'
+import { ManagedPostgresOperations } from './PostgresOperations'
+import { DatabaseRelease, InstallationLease } from './Release'
+import type { ScheduleHandler, ScheduleOptions } from './Schedule'
+import { Schedule, ScheduleCatchUp, ScheduleStartup } from './Schedule'
 import type { MigrationArtifact } from './Schema'
 import { DDL, physicalHash } from './Schema'
 import type { SocketData } from './Sockets'
@@ -226,11 +230,13 @@ export class Server<
   #favIconOptions: IconOptions = {}
   #icons: IconRegistry = {}
   #identity: Identity | null = null
+  #initialInstallation = false
   #installationLease: InstallationLease | null = null
   #logger: ILogger = new Logger()
   #mounts: StaticMount[] = []
   #ready: Promise<void> = Promise.resolve()
   #readyError: Error | null = null
+  #schedules = new Map<string, Schedule | null>()
   #schemaExpectation: MigrationArtifact | null = null
   #root: string = process.cwd()
   #server: BunServer<SocketData> | null = null
@@ -357,6 +363,26 @@ export class Server<
     }
     this.#lifecycleStartup.push(...lifecycleHandlers(definition.startup))
     this.#lifecycleShutdown.push(...lifecycleHandlers(definition.shutdown))
+    return this
+  }
+
+  /**
+   * Register or replace a named cron job before startup. Null suppresses even a built-in job.
+   * @param name - Stable job identity, including database-backup for the managed default.
+   * @param pattern - Five-field cron expression, or null to remove the job.
+   * @param handler - Asynchronous callback or local worker module.
+   * @param options - Startup, catch-up and timezone policies.
+   * @returns The server.
+   */
+  schedule(name: string, pattern: string, handler: ScheduleHandler, options?: ScheduleOptions): this
+  schedule(name: string, pattern: null): this
+  schedule(name: string, pattern: string | null, handler?: ScheduleHandler, options?: ScheduleOptions): this {
+    if (this.#server || this.#stopping) throw new Error('Basis: register schedules before starting the server')
+    if (pattern === null) this.#schedules.set(name, null)
+    else {
+      if (!handler) throw new Error('Basis: schedule requires a handler')
+      this.#schedules.set(name, new Schedule(name, pattern, handler, options))
+    }
     return this
   }
 
@@ -1026,6 +1052,7 @@ export class Server<
     this.#lifecycleStartupRun = null
     this.#lifecycleShutdownRun = null
     this.#stopping = false
+    this.#initialInstallation = false
     if (logger) this.#logger = logger
     this.#publicOrigin = publicOrigin ?? null
     this.#version = version
@@ -1161,6 +1188,7 @@ export class Server<
    */
   stop = (): this => {
     this.#stopping = true
+    const stoppingJobs = Promise.all([...this.#schedules.values()].map(job => job?.stop()))
     process.off('SIGINT', this.#handleSignal)
     process.off('SIGTERM', this.#handleSignal)
 
@@ -1180,6 +1208,7 @@ export class Server<
       const closing = (async () => {
         await this.#databaseStartupRun.catch(() => undefined)
         await this.#lifecycleStartupRun?.catch(() => undefined)
+        await stoppingJobs
         await this.#runLifecycleShutdown()
         await this.#database.close()
         await this.#releaseInstallationOwnership()
@@ -1547,6 +1576,7 @@ export class Server<
         if (this.#stopping) throw new Error('Basis: startup interrupted by shutdown')
         this.#readyError = null
         this.#status = 'ok'
+        if (!this.#executionEnabled) this.#startSchedules()
       })
       .catch((error: unknown) => {
         const failure = this.#stopping
@@ -1560,6 +1590,27 @@ export class Server<
     // Avoid an unhandled rejection when a caller never awaits `ready()`.
     void tracked.catch(() => undefined)
     return tracked
+  }
+
+  /** Start jobs after readiness, keeping background work outside request and E2E scopes. */
+  #startSchedules(): void {
+    const service = this.#installationLease ? new ManagedPostgresService() : undefined
+    if (service && !this.#schedules.has('database-backup')) {
+      this.#schedules.set('database-backup', new Schedule('database-backup', '0 2 * * *', async ({ backup }) => {
+        await backup()
+      }, { catchUp: ScheduleCatchUp.Latest, startup: ScheduleStartup.FirstInstallation }))
+    }
+    if (!this.#schedules.size) return
+    const directory = directories('schedules', service?.installation ?? this.#root)
+    const context = {
+      backup: async () => {
+        if (!service) throw new Error('Basis: a managed database is required for backups')
+        return ManagedPostgresOperations.scheduledBackup(service, this.#schemaExpectation ?? undefined)
+      },
+      db: this.#database,
+      logger: this.#logger,
+    }
+    for (const job of this.#schedules.values()) job?.start(context, directory, this.#initialInstallation)
   }
 
   /**
@@ -1684,6 +1735,11 @@ export class Server<
     return (async () => {
       try {
         if (!prepared && this.#graph) await this.#releaseDatabase()
+        else if (!prepared) {
+          const service = new ManagedPostgresService()
+          this.#installationLease = await InstallationLease.acquire(service.installation)
+          this.#initialInstallation = !await service.volumeExists()
+        }
         if (this.#stopping) throw new Error('Basis: startup interrupted by shutdown')
         await this.#database.connect()
         if (!this.#schemaExpectation) {
@@ -1732,6 +1788,7 @@ export class Server<
     const ownership = await release.acquireOwnership()
     this.#installationLease = ownership
     const result = await release.applyOwned(ownership)
+    this.#initialInstallation = result.changed && !result.backup
     this.#schemaExpectation = model.artifact
     for (const warning of result.warnings) {
       this.#logger.warn(`database release cleanup (${warning.resource}): ${warning.message}`)
