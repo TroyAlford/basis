@@ -7,9 +7,10 @@ export class HotkeyDocs extends DocumentationPage<Record<string, never>> {
       <>
         <h1>Hotkey</h1>
         <section>
-          <p>Place a Hotkey inside the element that should respond. In this toolbar, focus either button and press Mod+Shift+S to save. The binding belongs to the group, so it stays local even when the toolbar moves the group into its overflow menu.</p>
+          <h2>Local shortcuts</h2>
+          <p>By default, Hotkey listens on its immediate parent. Here, Mod+Shift+S saves when either button in the group has focus. Moving focus outside the group disables this binding.</p>
           {Code.format(`
-            import { Button, Hotkey, Keyboard, Toolbar } from 'basis/react'
+            import { Button, Hotkey, Toolbar } from 'basis/react'
 
             <Toolbar>
               <Toolbar.Group>
@@ -18,13 +19,26 @@ export class HotkeyDocs extends DocumentationPage<Record<string, never>> {
                 <Button onActivate={this.handleDiscard}>Discard</Button>
               </Toolbar.Group>
             </Toolbar>
+          `)}
+        </section>
+        <section>
+          <h2>Global shortcuts</h2>
+          <p>Set <code>global</code> to listen on the document instead of the parent element. Mount this shortcut once in your application. Press Mod+P to print from anywhere in the page, including when focus is outside the toolbar.</p>
+          {Code.format(`
+            import { Hotkey } from 'basis/react'
+
             <Hotkey global chord="Mod+P" description="Print" onKeyPress={this.handlePrint} />
           `)}
-          <p>Press Mod+P anywhere in the same document to print, even outside the toolbar. The global prop listens on the owning document. A local shortcut only receives key presses that bubble through its parent.</p>
+          <p>If a local shortcut also matches, the nearest binding wins. Unmounting the global Hotkey removes its binding.</p>
+        </section>
+        <section>
+          <h2>Keys and sequences</h2>
           <p>On a Mac the mounted DOM contains <code>{'<!-- ⌘⇧+s: Save -->'}</code>. Keep the marker in a stable position as with HTMLComment.</p>
           <p>Mod means Command on Apple devices and Control elsewhere. Use Ctrl, Cmd, Alt or Shift for a specific modifier. Names ignore case. Use Plus and Space for those keys, or pass a key from Keyboard.</p>
           <p>Compact prefixes also work. Control accepts ^ or ⌃, Option accepts ~ or ⌥, Command accepts @ or ⌘ and Shift accepts $ or ⇧. For example, ^$P and ⇧⌃P both mean Ctrl+Shift+P.</p>
           {Code.format(`
+            import { Hotkey, Keyboard } from 'basis/react'
+
             <Hotkey chord={Keyboard.Enter} onKeyPress={this.handleConfirm} />
             <Hotkey chord={['Mod+K', 'N']} description="New" onKeyPress={this.handleNew} />
           `)}
