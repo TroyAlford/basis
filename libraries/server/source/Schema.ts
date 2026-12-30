@@ -287,10 +287,14 @@ export interface MigrationReviewOptions {
 export interface MigrationArtifact {
   /** Restricted application role used by security DDL. */
   readonly appRole?: string,
+  /** Verified PostgreSQL catalog hash for a compact migration. */
+  readonly catalogHash?: string,
   /** Artifact checksum, also used as the ledger id. */
   readonly checksum: string,
-  /** Desired physical snapshot used for post-apply verification. */
-  readonly expected: PhysicalSchema,
+  /** Full expectation for legacy artifacts or the latest release snapshot. */
+  readonly expected?: PhysicalSchema,
+  /** Original checksum when converting a previously deployed full artifact. */
+  readonly legacyChecksum?: string,
   /** Deterministic operation SQL and dependency graph. */
   readonly operations: readonly SchemaOperation[],
   /** Plan hash before resolutions. */
@@ -1906,7 +1910,7 @@ function stableValue(value: unknown): unknown {
 export function review(
   planResult: SchemaPlan,
   options: MigrationReviewOptions,
-): MigrationArtifact {
+): MigrationArtifact & { expected: PhysicalSchema } {
   if (planResult.drift.length > 0) {
     throw new Error(`Migration plan has blocking drift: ${planResult.drift.join('; ')}`)
   }
@@ -1983,7 +1987,12 @@ export function review(
  * @throws {Error} When the checksum does not match the artifact contents.
  */
 export function verifyMigrationArtifact(artifact: MigrationArtifact): void {
-  if (artifactChecksum(artifact) !== artifact.checksum) {
+  if (artifactChecksum(artifact) !== artifact.checksum
+    || (!artifact.catalogHash && !artifact.expected)
+    || (artifact.catalogHash !== undefined && !/^[a-f0-9]{64}$/u.test(artifact.catalogHash))
+    || (artifact.legacyChecksum !== undefined
+      && (!artifact.catalogHash || !/^[a-f0-9]{64}$/u.test(artifact.legacyChecksum)))
+    || (artifact.expected && physicalHash(artifact.expected) !== artifact.targetHash)) {
     throw new MigrationError('MIGRATION_CHECKSUM', 'Migration artifact checksum does not match its contents')
   }
 }
@@ -2185,7 +2194,7 @@ async function recordMigration(
       ${artifact.checksum},
       ${artifact.sourceHash},
       ${artifact.targetHash},
-      ${JSON.stringify(artifact)}::JSONB,
+      ${JSON.stringify(artifact.catalogHash ? { ...artifact, expected: undefined } : artifact)}::TEXT::JSONB,
       ${status}
     )
   `
@@ -2221,7 +2230,9 @@ async function withMigrationContext<T>(
 export function artifactChecksum(artifact: MigrationArtifact): string {
   return checksum(JSON.stringify({
     appRole: artifact.appRole,
-    expected: artifact.expected,
+    catalogHash: artifact.catalogHash,
+    expected: artifact.catalogHash ? undefined : artifact.expected,
+    legacyChecksum: artifact.legacyChecksum,
     operations: artifact.operations,
     planHash: artifact.planHash,
     schema: artifact.schema,
@@ -2250,23 +2261,30 @@ export async function readiness(
  * Compare the catalog within the caller's active transaction or reserved session.
  * @param sql - Connection with the artifact search path already selected.
  * @param artifact - Checksum-validated migration.
+ * @param catalog - Existing snapshot from the same SQL scope, when available.
  * @returns Readiness status and concrete discrepancies.
  */
-async function catalogReadiness(sql: BunSQL, artifact: MigrationArtifact): Promise<MigrationReadiness> {
-  const catalog = await introspect(sql)
-  const actual = withoutSubstrateFunctions(catalog)
-  const expected = withoutSubstrateFunctions(artifact.expected)
-  const verification = plan({
-    actual,
-    appRole: artifact.appRole,
-    desired: { physicalSchema: () => expected },
-    previousPhysical: expected,
-    superuser: artifact.superuser,
-  })
-  const discrepancies = [
-    ...verification.drift,
-    ...verification.operations.map(operation => operation.id),
-  ]
+async function catalogReadiness(
+  sql: BunSQL,
+  artifact: MigrationArtifact,
+  catalog?: PhysicalSchema,
+): Promise<MigrationReadiness> {
+  catalog ??= await introspect(sql)
+  const discrepancies: string[] = []
+  if (artifact.catalogHash && physicalHash(catalog, true) !== artifact.catalogHash) {
+    discrepancies.push('catalog hash mismatch: ' + artifact.version)
+  }
+  if (artifact.expected) {
+    const expected = withoutSubstrateFunctions(artifact.expected)
+    const verification = plan({
+      actual: withoutSubstrateFunctions(catalog),
+      appRole: artifact.appRole,
+      desired: { physicalSchema: () => expected },
+      previousPhysical: expected,
+      superuser: artifact.superuser,
+    })
+    discrepancies.push(...verification.drift, ...verification.operations.map(operation => operation.id))
+  }
   // A concurrent operation can leave the expected catalog behind before a later statement fails.
   if (discrepancies.length === 0 && catalog.tables.some(table => table.name === 'basis.schema_migration')
     && artifact.operations.some(requiresSession)) {
@@ -2285,6 +2303,29 @@ async function catalogReadiness(sql: BunSQL, artifact: MigrationArtifact): Promi
 }
 
 /**
+ * Compact a reviewed artifact against the catalog reached by a successful rehearsal.
+ * @param sql - Connection to the rehearsed database.
+ * @param artifact - Full reviewed artifact for this exact revision.
+ * @returns The operations and verified catalog fingerprint without the full schema.
+ */
+export async function compact(sql: BunSQL, artifact: MigrationArtifact): Promise<MigrationArtifact> {
+  verifyMigrationArtifact(artifact)
+  if (!artifact.expected || artifact.catalogHash) throw new Error('Compaction requires a full reviewed migration')
+  return withMigrationContext(sql, artifact.schema, async tx => {
+    const catalog = await introspect(tx)
+    const verification = await catalogReadiness(tx, artifact, catalog)
+    if (!verification.ready) throw new MigrationError('MIGRATION_VERIFICATION', verification.discrepancies.join('; '))
+    const delta = {
+      ...artifact,
+      catalogHash: physicalHash(catalog, true),
+      expected: undefined,
+      legacyChecksum: artifact.checksum,
+    }
+    return { ...delta, checksum: artifactChecksum(delta) }
+  })
+}
+
+/**
  * Hash canonical authoring source for deterministic snapshots.
  * @param source - Canonical JSON source.
  * @returns The SHA-256 hex digest.
@@ -2296,7 +2337,7 @@ export function hash(source: string): string {
 /**
  * The canonical schema-planning capability.
  */
-export const DDL = { apply: applyMigration, hash, introspect, plan, readiness, review }
+export const DDL = { apply: applyMigration, compact, hash, introspect, plan, readiness, review }
 
 /**
  * Normalize a function search_path setting.

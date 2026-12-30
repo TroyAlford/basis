@@ -792,7 +792,7 @@ Use ordinary host facilities for scheduling and retention, such as a cron entry 
 
 ## Versioned releases
 
-A checked-in `migrations/` directory contains a `manifest.json` with the application release `version` and an ordered list of reviewed `MigrationArtifact` JSON files. Each file's version identity is its filename without `.json`; its checksum and complete expected physical/security schema are validated when loaded. The final artifact must reach the exact configured Graph.
+A checked-in `migrations/` directory contains a `manifest.json` with the application release `version` and an ordered list of reviewed `MigrationArtifact` JSON files. Each file's version identity is its filename without `.json`. Basis checks the migration checksums and verifies the final schema against the configured Graph. [Compact releases](./schema.mdx#keep-one-schema-snapshot) store the complete physical schema once in `migrations/latest.json` and verify intermediate revisions by catalog hash.
 
 The application root's `graph.ts` is the authored Graph. A deterministic generated `graph.json` is committed beside it for CI; regenerate it with `bun run graph:generate` and verify freshness with `bun run graph:check`. State and backups resolve under the process working directory's `.basis/` directory. Embedded `Server.start()` passes the selected managed image and installation identity through to the coordinator; ordinary application code should not construct a different installation root.
 

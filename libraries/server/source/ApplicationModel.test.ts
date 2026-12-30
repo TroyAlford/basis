@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadApplicationModel } from './ApplicationModel'
+import { artifactChecksum } from './Schema'
 
 const graphInput = {
   entities: [{
@@ -56,4 +57,18 @@ test('prefers committed migrations without importing a root release module', asy
   const model = await loadApplicationModel(root)
   expect(model.artifact.version).toBe('0001-test')
   expect(model.migrations).toBe(join(root, 'migrations'))
+
+  const delta = { ...artifact, catalogHash: DDL.hash('catalog'), expected: undefined }
+  const compact = { ...delta, checksum: artifactChecksum(delta) }
+  const filename = join(model.migrations, '0001-test.json')
+  const latest = join(model.migrations, 'latest.json')
+  writeFileSync(filename, JSON.stringify(compact))
+  await expect(loadApplicationModel(root)).rejects.toThrow(/latest.json/u)
+  writeFileSync(latest, JSON.stringify({ ...artifact.expected, tables: [] }))
+  await expect(loadApplicationModel(root)).rejects.toMatchObject({ code: 'MIGRATION_CHECKSUM' })
+  writeFileSync(latest, JSON.stringify(artifact.expected))
+  const loaded = await loadApplicationModel(root)
+  expect(loaded.artifact).toEqual(JSON.parse(JSON.stringify({ ...compact, expected: artifact.expected })))
+  writeFileSync(filename, JSON.stringify({ ...compact, catalogHash: DDL.hash('changed') }))
+  await expect(loadApplicationModel(root)).rejects.toMatchObject({ code: 'MIGRATION_CHECKSUM' })
 })
