@@ -392,7 +392,7 @@ describe('Server SSE idle streams', () => {
 describe('Server readiness', () => {
   test('serves a live request while a scheduled worker is blocked on its own thread', async () => {
     const module = join(tempDirectory('worker'), 'job.ts')
-    writeFileSync(module, `export default ({ data }) => {
+    writeFileSync(module, `export const run = ({ data }) => {
       Atomics.store(data, 0, 1)
       Atomics.wait(data, 1, 0)
       Atomics.store(data, 0, 2)

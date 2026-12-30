@@ -42,7 +42,7 @@ export interface ScheduleWorkerContext<T = unknown> {
   readonly signal: AbortSignal,
 }
 
-/** A module whose default export runs on a separate thread. */
+/** A module whose named run function executes on a separate thread. */
 export interface ScheduleWorker {
   /** Structured-cloneable input for the worker. */
   readonly data?: unknown,

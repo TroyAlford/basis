@@ -60,7 +60,7 @@ test('a worker receives a shutdown signal and finishes before teardown', async (
   const root = tempDirectory('schedule-worker')
   const module = join(root, 'job.ts')
   const shared = new Int32Array(new SharedArrayBuffer(8))
-  writeFileSync(module, `export default async ({ data, signal }) => {
+  writeFileSync(module, `export const run = async ({ data, signal }) => {
     Atomics.store(data, 0, 1)
     while (!signal.aborted && !Atomics.load(data, 1)) {
       await new Promise(resolve => setImmediate(resolve))
