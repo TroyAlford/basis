@@ -15,8 +15,7 @@ import { HeadProvider } from '../../react/components/Head/Head'
 import { IndexHTML } from '../../react/components/IndexHTML/IndexHTML'
 import { styleEntries } from '../../react/utilities/style'
 import type { BasisRuntime, ILogger, URI } from '../../utilities'
-import { assertBasisServerCompatible, HttpVerb, Logger, parseTemplateURI, parseURI, serializeBasisRuntime } from '../../utilities'
-import { directories } from '../../utilities'
+import { assertBasisServerCompatible, directories, HttpVerb, Logger, parseTemplateURI, parseURI, serializeBasisRuntime } from '../../utilities'
 import type { HealthStatus } from '../apis/health'
 import { health } from '../apis/health'
 import { ping } from '../apis/ping'
@@ -1594,7 +1593,9 @@ export class Server<
 
   /** Start jobs after readiness, keeping background work outside request and E2E scopes. */
   #startSchedules(): void {
-    const service = this.#installationLease ? new ManagedPostgresService() : undefined
+    const service = this.#installationLease
+      ? new ManagedPostgresService({ installation: this.#installationLease.installation })
+      : undefined
     if (service && !this.#schedules.has('database-backup')) {
       this.#schedules.set('database-backup', new Schedule('database-backup', '0 2 * * *', async ({ backup }) => {
         await backup()

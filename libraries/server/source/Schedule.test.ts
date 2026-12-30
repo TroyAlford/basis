@@ -56,6 +56,24 @@ test('a failed first installation retries on restart and a success is checkpoint
   expect(calls).toBe(2)
 })
 
+test('shutdown requested inside a callback waits for its remaining work', async () => {
+  const directory = directories('schedules', tempDirectory('schedule-stop'))
+  const finished = Promise.withResolvers<undefined>()
+  const events: string[] = []
+  const task = new Schedule('stop', daily, async () => {
+    void task.stop().then(() => {
+      events.push('stopped')
+      finished.resolve()
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    events.push('completed')
+  }, { startup: ScheduleStartup.Run })
+  task.start(context, directory, false)
+  await finished.promise
+  expect(events).toEqual(['completed', 'stopped'])
+})
+
 test('a worker receives a shutdown signal and finishes before teardown', async () => {
   const root = tempDirectory('schedule-worker')
   const module = join(root, 'job.ts')

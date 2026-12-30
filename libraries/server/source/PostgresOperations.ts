@@ -21,13 +21,13 @@ export interface PostgresOperationsOptions {
 
 /** One completed database backup. */
 export interface PostgresBackup {
-  /** Approved artifact version captured with the backup. */
+  /** Approved artifact version, or standalone when there is no reviewed Graph. */
   readonly artifactVersion: string,
   /** SHA-256 archive digest. */
   readonly checksum: string,
   /** Backup creation timestamp. */
   readonly createdAt: string,
-  /** Canonical User/Role data digest captured with the backup. */
+  /** Canonical User/Role data digest, or the catalog hash for a standalone SQL backup. */
   readonly dataDigest: string,
   /** Source image recorded in the manifest. */
   readonly image: string,
@@ -89,7 +89,7 @@ export interface BackupManifest {
   readonly checksum: string,
   /** Backup creation timestamp. */
   readonly createdAt: string,
-  /** Canonical User/Role data digest, or the catalog hash for a standalone SQL backup. */
+  /** Canonical User/Role data digest. */
   readonly dataDigest: string,
   /** Source image. */
   readonly image: string,
@@ -284,7 +284,7 @@ export class ManagedPostgresOperations {
       ? await service.ownerUrl() : (await service.ensure(false)).ownerUrl
     const createdAt = new Date().toISOString()
     const stem = `${createdAt.replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`
-    const directory = directories(folder, service.installation)
+    const directory = directories(folder, folder === 'scheduled-backups' ? service.installation : undefined)
     const path = await directory.file(`${stem}.dump`)
     const manifest = `${path}.json`
     const sql = new BunSQL(ownerUrl)
@@ -300,17 +300,20 @@ export class ManagedPostgresOperations {
       const sourceDigest = async () => (artifact
         ? canonicalDataDigest(sql) : physicalHash(await DDL.introspect(sql)))
       const before = await sourceDigest()
-      await ManagedPostgresOperations.#docker([
-        'docker', 'exec', service.containerName, 'pg_dump', '-U', DATABASE, '-d', DATABASE,
-        '--format=custom', '--file', remote,
-      ], 'pg_dump failed')
-      await ManagedPostgresOperations.#docker([
-        'docker', 'cp', `${service.containerName}:${remote}`, path,
-      ], 'docker cp failed')
-      await chmod(path, 0o600)
-      await ManagedPostgresOperations.#docker([
-        'docker', 'exec', service.containerName, 'rm', '-f', remote,
-      ], 'backup cleanup failed')
+      try {
+        await ManagedPostgresOperations.#docker([
+          'docker', 'exec', service.containerName, 'pg_dump', '-U', DATABASE, '-d', DATABASE,
+          '--format=custom', '--file', remote,
+        ], 'pg_dump failed')
+        await ManagedPostgresOperations.#docker([
+          'docker', 'cp', `${service.containerName}:${remote}`, path,
+        ], 'docker cp failed')
+        await chmod(path, 0o600)
+      } finally {
+        await ManagedPostgresOperations.#docker([
+          'docker', 'exec', service.containerName, 'rm', '-f', remote,
+        ], 'backup cleanup failed')
+      }
       const after = await sourceDigest()
       if (before !== after) {
         const source = artifact ? 'Canonical User/Role data' : 'Standalone schema'

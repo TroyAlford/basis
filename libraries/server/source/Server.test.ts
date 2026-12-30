@@ -438,6 +438,7 @@ describe('Server readiness', () => {
       .start({ hostname: '127.0.0.1', logger: new Logger({ silent: true }), port: 0 })
     try {
       await server.ready()
+      await waitFor(() => events.includes('active'))
       expect(events).toEqual(['startup', 'active'])
       expect(() => server.schedule('job', null)).toThrow()
     } finally {

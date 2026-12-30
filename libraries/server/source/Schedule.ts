@@ -190,7 +190,7 @@ export class Schedule {
     }
     const launch = (work: () => Promise<void>) => {
       if (signal.aborted || this.#running) return
-      this.#running = work().catch((error: unknown) => {
+      this.#running = Promise.resolve().then(work).catch((error: unknown) => {
         if (!signal.aborted) context.logger.error('schedule failed: ' + this.#name + ': ' + String(error))
       }).finally(() => { this.#running = undefined })
     }
