@@ -38,6 +38,8 @@ import { DialogDocs } from './pages/Dialog.docs.tsx'
 import { DropdownMenuDocs } from './pages/DropdownMenu.docs.tsx'
 import { EditorDocs } from './pages/Editor.docs.tsx'
 import { EnumEditorDocs } from './pages/EnumEditor.docs.tsx'
+import { HotkeyDocs } from './pages/Hotkey.docs.tsx'
+import { HTMLCommentDocs } from './pages/HTMLComment.docs.tsx'
 import { IconsDocs } from './pages/Icons.docs.tsx'
 import { ImageDocs } from './pages/Image.docs.tsx'
 import { MarkdownLintingDocs } from './pages/MarkdownLinting.docs.tsx'
@@ -173,6 +175,8 @@ export const routes = [
     page('/components/dialog', 'Dialog', DialogDocs),
     page('/components/dropdown-menu', 'DropdownMenu', DropdownMenuDocs),
     page('/components/enum-editor', 'EnumEditor', EnumEditorDocs),
+    page('/components/hotkey', 'Hotkey', HotkeyDocs),
+    page('/components/html-comment', 'HTMLComment', HTMLCommentDocs),
     page('/components/image', 'Image', ImageDocs),
     page('/components/menu', 'Menu', MenuDocs),
     page('/components/mermaid', 'Mermaid', MermaidDocs),
