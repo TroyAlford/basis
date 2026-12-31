@@ -7,5 +7,6 @@ createRoot(document.getElementById('root')).render(
   <Router>
     <Router.Route template="/preview-fixture"><Link to="/published">Read guide</Link></Router.Route>
     <Router.Route template="/published"><Guide /></Router.Route>
+    <Router.Route template="*"><Router.Redirect to="/preview-fixture" /></Router.Route>
   </Router>,
 )

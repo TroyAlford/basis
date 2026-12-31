@@ -33,8 +33,8 @@ export const PreviewContext = React.createContext<PreviewSource | undefined>(und
 interface PanelProps extends IPopup {
   /** Optional navigation to the full resource. */
   destination?: React.ReactNode,
-  /** Resolved content, or undefined during an asynchronous request. */
-  value?: LinkPreview,
+  /** False shows only the destination, undefined indicates loading. */
+  value?: LinkPreview | false,
 }
 
 /** An interactive popup positioned by the existing Popup mixin. */
@@ -59,9 +59,7 @@ class PreviewPanel extends Component<PanelProps> {
             </PreviewContext.Provider>
             {value.actions}
           </>
-        ) : (
-          <span role="status">Loading preview…</span>
-        )}
+        ) : value === undefined && <span role="status">Loading preview…</span>}
         {this.props.destination}
       </div>
     )
@@ -84,8 +82,8 @@ interface Props {
 }
 
 interface State {
-  /** Null when closed, undefined while loading. */
-  value?: LinkPreview | null,
+  /** Null when closed, false for destination only, undefined while loading. */
+  value?: LinkPreview | false | null,
 }
 
 /**
@@ -109,6 +107,7 @@ function withInteraction<E extends React.SyntheticEvent>(
 export class Preview extends Component<Props, HTMLElement, State> {
   static displayName = 'Preview'
 
+  #activated = false
   #controller?: AbortController
   #pointer = false
   #hover = false
@@ -189,30 +188,41 @@ export class Preview extends Component<Props, HTMLElement, State> {
     }
   }
 
-  private open = (): void => {
+  private unavailable = (): void => {
+    if (this.#activated && this.props.help && this.props.destination) {
+      void this.setState({ value: false })
+    } else this.close()
+  }
+
+  /**
+   * Explicit activation can promote a pending hover request to linked Help.
+   * @param activated - Whether the user clicked or pressed an activation key.
+   */
+  private open = (activated = false): void => {
+    if (activated) this.#activated = true
     if (this.#controller) return
     const { preview, to } = this.props
     const controller = new AbortController()
     this.#controller = controller
+    this.listen(true)
     try {
       const result = typeof preview === 'function' ? preview(to, controller.signal) : preview
       if (!result) {
-        this.#controller = undefined
+        this.unavailable()
         return
       }
-      this.listen(true)
       if (result instanceof Promise) {
         void this.setState({ value: undefined })
         void result.then(value => {
           if (controller.signal.aborted) return
           if (value) void this.setState({ value })
-          else this.close()
+          else this.unavailable()
         }, () => {
-          if (!controller.signal.aborted) this.close()
+          if (!controller.signal.aborted) this.unavailable()
         })
       } else void this.setState({ value: result })
     } catch {
-      this.close()
+      this.unavailable()
     }
   }
 
@@ -220,6 +230,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (!this.#controller) return
     this.#controller.abort()
     this.#controller = undefined
+    this.#activated = false
     this.listen(false)
     this.#hover = false
     this.#pointer = false
@@ -259,7 +270,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (help && (event.key === Keyboard.Enter || event.key === Keyboard.Space)) {
       event.preventDefault()
       event.stopPropagation()
-      this.open()
+      this.open(true)
       return
     }
     if (event.key === Keyboard.Enter && event.target instanceof Element && event.target.closest('a, button')) {
@@ -290,7 +301,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (this.props.help && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return
     event.preventDefault()
     if (this.#toggleClosed) this.close()
-    else this.open()
+    else this.open(true)
     this.#toggleClosed = false
     this.#pointer = false
   }

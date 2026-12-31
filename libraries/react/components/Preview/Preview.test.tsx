@@ -183,6 +183,35 @@ describe('Link previews', () => {
     expect(link.getAttribute('href')).toBe('/new')
   })
 
+  test('activated linked Help keeps its new-tab action when the preview is missing or fails', async () => {
+    const pending = Promise.withResolvers<LinkPreview>()
+    const missing = async () => undefined
+    for (const resolve of [missing, () => pending.promise]) {
+      const { root, unmount } = await render(
+        <div>
+          <input defaultValue="original" />
+          <Help resolve={resolve} to="/guide#saving" />
+        </div>,
+      )
+      const draft = root.querySelector('input')
+      draft.value = 'unsaved'
+      const trigger = root.querySelector<HTMLElement>('[role=button]')
+      if (resolve === missing) await Simulate.pressKey(trigger, Keyboard.Enter)
+      else {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+        await waitFor(() => root.querySelector('[role=status]') !== null)
+        trigger.click()
+        pending.reject(new Error('Offline'))
+      }
+      await waitFor(() => root.querySelector('[data-popup] a') !== null && !root.querySelector('[role=status]'))
+      const action = root.querySelector('[data-popup] a')
+      expect(action.getAttribute('href')).toBe('/guide#saving')
+      expect(action.getAttribute('target')).toBe('_blank')
+      expect(draft.value).toBe('unsaved')
+      unmount()
+    }
+  })
+
   test('a touch press opens local help and a second press closes it', async () => {
     const { root: node } = await render(<Help label="Editing"><em>Keep your draft</em></Help>)
     const button = node.querySelector<HTMLElement>('[role=button]')

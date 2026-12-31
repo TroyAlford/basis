@@ -409,7 +409,8 @@ export class Router extends Component<Props> {
     const url = new URL(to, Router.href)
     if (url.origin !== Router.origin) return undefined
     const route = this.match(url.pathname + url.search)?.route
-    return route ? { route, url } : undefined
+    if (!route || WILDCARD_ROUTES.includes(route.template)) return undefined
+    return { route, url }
   }
 
   /**
@@ -450,7 +451,9 @@ export class Router extends Component<Props> {
      */
     const currentURL = this.#pendingPopstateRenderPathSearch ??
       this.props.url ??
-      (this.#mounted ? Router.windowURL : '')
+      (this.#mounted ? Router.windowURL : undefined)
+    // A catch-all must not redirect before the initial browser URL is available.
+    if (currentURL === undefined) return null
     const match = this.match(currentURL)
     if (!match) return null
     const { children, redirectTo } = match.route

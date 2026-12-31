@@ -39,7 +39,7 @@ export class HelpDocs extends DocumentationPage {
         </section>
         <section>
           <h2>Choosing a destination</h2>
-          <p>Use <code>to</code> for an article or heading. The same resolver powers <Link to="/components/link">Link</Link> previews. A missing article falls back to a new-tab link when no resolver is available. For an application-specific explanation, use <code>resolve</code> with a <code>PreviewResolver</code>.</p>
+          <p>Use <code>to</code> for an article or heading. The same resolver powers <Link to="/components/link">Link</Link> previews. A missing article falls back to a new-tab link when no resolver is available. If a requested preview fails, use Read more to open the destination in a new tab. For an application-specific explanation, use <code>resolve</code> with a <code>PreviewResolver</code>.</p>
           {Code.format(`
             <Help to="/installation#host-capabilities" />
             <Help resolve={resolveProfile} to="/people/42" />
