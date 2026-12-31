@@ -51,7 +51,7 @@ class PreviewPanel extends Component<PanelProps> {
   content(): React.ReactNode {
     const { value } = this.props
     return (
-      <>
+      <div className="preview-body">
         {value ? (
           <>
             <strong>{value.title}</strong>
@@ -64,12 +64,14 @@ class PreviewPanel extends Component<PanelProps> {
           <span role="status">Loading preview…</span>
         )}
         {this.props.destination}
-      </>
+      </div>
     )
   }
 }
 
 interface Props {
+  /** Preferred position relative to the trigger. */
+  anchorPoint?: AnchorPoint,
   /** Link or help affordance to anchor the panel. */
   children?: React.ReactNode,
   /** Full destination action. */
@@ -249,7 +251,7 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   }
 
   content(): React.ReactNode {
-    const { children, destination, help, preview } = this.props
+    const { anchorPoint, children, destination, help, preview } = this.props
     const anchor = this.rootNode?.firstElementChild
     const expanded = this.isOpen
     const attributes = {
@@ -276,8 +278,9 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
         {this.isOpen && anchor instanceof HTMLElement && (
           <PreviewPanel
             constrainHeight
-            anchorPoint={AnchorPoint.BottomStart}
+            anchorPoint={anchorPoint ?? (help ? AnchorPoint.BottomStart : AnchorPoint.TopStart)}
             anchorTo={anchor}
+            arrow={!help}
             destination={destination}
             value={typeof preview === 'function' ? this.state.value : preview}
           />

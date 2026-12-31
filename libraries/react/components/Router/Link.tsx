@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { NavigateEvent } from '../../events/NavigateEvent'
 import { ensureNavigateRequestListener, hasNavigateHandler, NavigateRequestEvent } from '../../events/NavigateRequestEvent'
+import type { AnchorPoint } from '../../types/AnchorPoint'
 import { Component } from '../Component/Component'
 import type { PreviewResolver } from '../Preview/Preview'
 import { Preview, PreviewContext } from '../Preview/Preview'
@@ -15,6 +16,8 @@ interface Props {
   children: React.ReactNode,
   /** Override automatic discovery or opt out for this link. */
   preview?: false | PreviewResolver,
+  /** Preferred preview placement before viewport adjustment. */
+  previewAnchorPoint?: AnchorPoint,
   /** Native link relationship. */
   rel?: string,
   /** Native browsing context, such as _blank. */
@@ -90,6 +93,7 @@ export class Link extends Component<Props> {
     if (!resolver) return link
     return (
       <Preview
+        anchorPoint={this.props.previewAnchorPoint}
         destination={<Link preview={false} rel={rel} target={target} to={to}>Open link</Link>}
         preview={resolver}
         to={to}
