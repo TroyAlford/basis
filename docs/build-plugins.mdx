@@ -14,3 +14,36 @@ plugins = ["basis/serve"]
 The internal `@basis/bun-plugins` workspace implements the loaders, including SASS compilation, asset handling, Markdown transformation, development React refresh registration, and production class-component HMR. It is not a consumer import.
 
 The plugin section is required for applications that use `basis/server`'s source-serving shell. Development uses React Fast Refresh with the development React runtime. Production-React previews opt into HMR explicitly and pre-compile JSX against the production React runtime, registering top-level class components through `basis/react/hmr`; the preview bundle contains neither React Refresh nor `jsxDEV`. Normal production starts with HMR disabled. The active `Server` owns this mode selection, so an explicitly production-serving server keeps the production transform even when the surrounding process sets `NODE_ENV` to a test or development value. An in-place production update copies prototype methods, accessors, and statics onto the existing class, preserving mounted state. Components that declare runtime-private (`#`) members or instance-owned function fields cannot be updated safely in place, so React remounts that subtree and the new handlers take effect. Modules that are not class or style modules have no accept boundary and fall back to Bun's normal reload instead of retaining stale behavior. Vendor virtual modules self-accept HMR updates because their globals are fixed for the server lifetime; changing an installed vendor dependency still requires a server restart. The install hook is idempotent and fails loudly if it cannot safely update an existing `[serve.static]` configuration.
+
+## Article previews
+
+Register a Markdown or MDX page using its default import. The compiler attaches excerpts to the page component. The Router uses the article introduction for the page URL and the first two supported blocks for a heading link. Links, images, emphasis, lists and inline code retain their formatting. Interactive components and expressions are skipped.
+
+To choose a longer excerpt, wrap visible Markdown in `<aside data-preview>` with a blank line before and after the Markdown. This replaces the automatic excerpt for that section. The same prose appears in the article and its preview.
+
+Use your existing routes. For example, for an installation page at `/docs/installation`:
+
+```tsx
+import { ApplicationBase, Help, Link } from 'basis/react'
+import Installation from './docs/installation.mdx'
+
+class Application extends ApplicationBase {
+  protected get routes() {
+    return { '/docs/installation': { component: Installation } }
+  }
+}
+
+<Link to="/docs/installation">Installation</Link>
+<Help to="/docs/installation#host-capabilities" />
+```
+
+For application data, override `resolvePreview` on the application. Return a title and rich content with optional actions. Delegate other destinations to the Router through `super`.
+
+```tsx
+protected resolvePreview(to: string) {
+  if (to.startsWith('/wiki/')) return this.loadArticlePreview
+  return super.resolvePreview(to)
+}
+```
+
+Return a stable resolver for matching resources. It receives the destination and an AbortSignal on interaction. A missing excerpt leaves the link available without opening a panel. The Link and Help pages in the component gallery demonstrate previews, resolver overrides and contextual assistance.

@@ -8,46 +8,32 @@ import { unified } from 'unified'
 import { remarkHeadingAnchors } from '../../docs/utilities/headingAnchors'
 import { splitFrontMatter } from '../../utilities'
 import { resolveDocsHref } from '../../utilities/functions/docsLink'
+import { markdownPreviews } from './markdownPreviews'
 
 /** The minimal Markdown/MDX node shape these transforms read and produce. */
 interface MarkdownNode {
+  attributes?: { name: string, type: string, value: string }[],
   children?: MarkdownNode[],
   lang?: string | null,
   name?: string,
+  properties?: { href?: string, title?: string },
+  tagName?: string,
   type: string,
   url?: string,
   value?: string,
 }
 
 /**
- * Whether a parsed Markdown tree contains a Mermaid code fence.
- *
- * The parser normalizes backtick and tilde fences to the same `code` node, so
- * the import decision and the fence transformation share one source of truth.
- * @param node - The node to inspect.
- * @returns Whether the node or any descendant is a Mermaid fence.
+ * Let MDX parse the import so it supplies the same bindings as an authored import.
+ * @param tree - Document root.
+ * @param source - The component import to insert.
  */
-function containsMermaidFence(node: MarkdownNode): boolean {
-  if (node.type === 'code' && node.lang === 'mermaid') return true
-  return node.children?.some(containsMermaidFence) ?? false
+function addImport(tree: MarkdownNode, source: string): void {
+  const parsed = unified().use(remarkParse).use(remarkMdx).parse(source)
+  if (!('children' in parsed) || !Array.isArray(parsed.children)) return
+  const [statement] = parsed.children
+  if (statement?.type === 'mdxjsEsm') tree.children?.unshift(statement)
 }
-
-/**
- * Whether a Markdown/MDX source contains a Mermaid fence.
- * @param source - The document source.
- * @returns Whether the document needs the docs Mermaid import.
- */
-function hasMermaidFence(source: string): boolean {
-  const tree = unified().use(remarkParse).use(remarkMdx).parse(source)
-  return containsMermaidFence(tree as unknown as MarkdownNode)
-}
-
-/**
- * The import that makes a `mermaid` fence resolve to the docs Mermaid component.
- * The docs setup injects this automatically, so a consumer never imports the
- * diagram component or adds Mermaid to an application bundle.
- */
-const MERMAID_IMPORT = "import { Mermaid } from 'basis/docs/mermaid'\n\n"
 
 /** Options for the Markdown/MDX loader. */
 export interface MarkdownPluginOptions {
@@ -64,10 +50,12 @@ export interface MarkdownPluginOptions {
  */
 function remarkMermaid() {
   return (tree: MarkdownNode): void => {
+    let needsMermaid = false
     const transform = (node: MarkdownNode): void => {
       if (!node.children) return
       node.children = node.children.map(child => {
         if (child.type === 'code' && child.lang === 'mermaid') {
+          needsMermaid = true
           return {
             children: [{ type: 'text', value: child.value ?? '' }],
             name: 'Mermaid',
@@ -80,6 +68,7 @@ function remarkMermaid() {
     }
 
     transform(tree)
+    if (needsMermaid) addImport(tree, "import { Mermaid } from 'basis/docs/mermaid'")
   }
 }
 
@@ -105,6 +94,28 @@ function remarkDocsLinks(filePath: string, docsRoot: string | undefined, route: 
     }
 
     transform(tree)
+  }
+}
+
+/**
+ * Turn internal document links into routed links after the excerpt pass has read their HTML.
+ * @returns A rehype transformer.
+ */
+function rehypeDocsLinks() {
+  return (tree: MarkdownNode): void => {
+    let needsLink = false
+    const transform = (node: MarkdownNode): void => {
+      node.children?.forEach(transform)
+      const { href, title } = node.properties ?? {}
+      if (node.tagName !== 'a' || !href?.startsWith('/') || href.startsWith('//')) return
+      needsLink = true
+      node.type = 'mdxJsxTextElement'
+      node.name = 'BasisDocumentLink'
+      node.attributes = [{ name: 'to', type: 'mdxJsxAttribute', value: href }]
+      if (title) node.attributes.push({ name: 'title', type: 'mdxJsxAttribute', value: title })
+    }
+    transform(tree)
+    if (needsLink) addImport(tree, "import { Link as BasisDocumentLink } from 'basis/react'")
   }
 }
 
@@ -135,9 +146,10 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
     setup(build: PluginBuilder) {
       build.onLoad({ filter: /\.mdx?$/ }, async args => {
         const body = splitFrontMatter(await Bun.file(args.path).text()).body
-        const source = hasMermaidFence(body) ? MERMAID_IMPORT + body : body
-        const compiled = await compile(source, {
+        const previews = markdownPreviews()
+        const compiled = await compile(body, {
           outputFormat: 'program',
+          rehypePlugins: [previews.plugin, rehypeDocsLinks],
           remarkPlugins: [
             remarkGfm,
             remarkDocsLinks(args.path, options.docsRoot, options.route ?? '/'),
@@ -145,7 +157,7 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
             remarkHeadingAnchors,
           ],
         })
-        return { contents: String(compiled), loader: 'js' }
+        return { contents: String(compiled) + previews.source(), loader: 'js' }
       })
     },
   }

@@ -2,12 +2,17 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class CssLintingDocs extends DocumentationPage<Record<string, never>> {
+  static override readonly heading = 'CSS linting'
+  static override readonly introduction = (
+    <p>Component CSS lives in <code>*.styles.ts</code> as <code>css</code> tagged template literals registered through <code>style(...)</code>. Basis lints that CSS with Stylelint, so the embedded stylesheet is parsed as real CSS rather than inspected as a string.</p>
+  )
+
   content() {
     return (
       <>
         <section>
-          <h1>CSS linting</h1>
-          <p>Component CSS lives in <code>*.styles.ts</code> as <code>css</code> tagged template literals registered through <code>style(...)</code>. Basis lints that CSS with Stylelint, so the embedded stylesheet is parsed as real CSS rather than inspected as a string.</p>
+          <h1>{CssLintingDocs.heading}</h1>
+          {CssLintingDocs.introduction}
           <p>The policy is Basis-owned. Consumers enable it through the shared surface instead of installing Stylelint, the custom syntax, and the Basis rules themselves.</p>
         </section>
         <section>

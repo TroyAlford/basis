@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { navigation, routes } from './routes'
+import { navigation, pages as publishedPages, routes } from './routes'
 
 /**
  * Routes that must remain addressable after the monorepo documentation
@@ -18,7 +18,9 @@ const EXISTING = [
   '/components/dropdown-menu',
   '/components/editor',
   '/components/enum-editor',
+  '/components/help',
   '/components/image',
+  '/components/link',
   '/components/menu',
   '/components/mermaid',
   '/components/number-editor',
@@ -47,6 +49,11 @@ const EXISTING = [
 ]
 
 describe('docs routes', () => {
+  test('every interactive page supplies its own preview introduction', () => {
+    const missing = publishedPages.filter(page => !page.markdown && !('introduction' in page.component))
+    expect(missing.map(page => page.path)).toEqual([])
+  })
+
   test('keeps every canonical deep link and the new monorepo pages', () => {
     const pages = routes.filter(route => !route.section).map(route => route.path)
 

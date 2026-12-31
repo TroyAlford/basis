@@ -26,6 +26,11 @@ interface User {
 }
 
 export class TableDocs extends DocumentationPage<Record<string, never>> {
+  static override readonly heading = 'Table'
+  static override readonly introduction = (
+    <p><code>TypedTable</code> is the type-safe entry point for tables. <code>TypedTable.of&lt;Row&gt;()</code> fixes the row type and returns a <code>Table</code> component plus the built-in column factories, so a field path drives the value type that a column component must accept.</p>
+  )
+
   // Generate sample data with faker
   private generateUsers(count = 8): User[] {
     return Array.from({ length: count }, (_, i) => {
@@ -53,9 +58,9 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
   content() {
     return (
       <>
-        <h1>Table</h1>
+        <h1>{TableDocs.heading}</h1>
         <Section title="TypedTable">
-          <p><code>TypedTable</code> is the type-safe entry point for tables. <code>TypedTable.of&lt;Row&gt;()</code> fixes the row type and returns a <code>Table</code> component plus the built-in column factories, so a field path drives the value type that a column component must accept.</p>
+          {TableDocs.introduction}
           <p><code>TypedTable.extend(registry)</code> adds application-defined column factories to that same facade. Register the application's vocabulary once, then select the row with <code>.of&lt;Row&gt;()</code> wherever a table is declared.</p>
         </Section>
         <Section title="Interactive Demo">

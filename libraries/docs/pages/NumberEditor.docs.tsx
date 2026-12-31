@@ -15,6 +15,11 @@ interface State {
 }
 
 export class NumberEditorDocs extends DocumentationPage<State> {
+  static override readonly heading = 'NumberEditor'
+  static override readonly introduction = (
+    <p>NumberEditor is a specialized number input component that extends the Editor base class to parse numeric input, enforce bounds and support step-based navigation.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -30,9 +35,9 @@ export class NumberEditorDocs extends DocumentationPage<State> {
   content() {
     return (
       <>
-        <h1>NumberEditor</h1>
+        <h1>{NumberEditorDocs.heading}</h1>
         <section>
-          <p>NumberEditor is a specialized number input component that extends the Editor base class to parse numeric input, enforce bounds and support step-based navigation.</p>
+          {NumberEditorDocs.introduction}
         </section>
         <section>
           <h2>Key Features</h2>

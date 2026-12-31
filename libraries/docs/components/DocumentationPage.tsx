@@ -1,4 +1,5 @@
 import { Editor } from 'basis/react'
+import type { ReactNode } from 'react'
 
 /**
  * Base class for the gallery pages in this docs app. It extends {@link Editor}
@@ -13,6 +14,14 @@ import { Editor } from 'basis/react'
 export class DocumentationPage<
   T extends object = Record<string, unknown>,
 > extends Editor<T> {
+  /** The same heading and introduction appear in the article and its route preview. */
+  static readonly heading: string
+  static readonly introduction: ReactNode
+
+  static get previews() {
+    return { '': { content: this.introduction, title: this.heading } }
+  }
+
   static override defaultProps = {
     ...Editor.defaultProps,
     initialValue: {},

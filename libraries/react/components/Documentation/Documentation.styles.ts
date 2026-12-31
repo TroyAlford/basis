@@ -1,6 +1,10 @@
 import { css, style } from '../../utilities/style'
 
 style('basis:documentation', css`
+  html:has(.documentation-shell.component), body:has(.documentation-shell.component) {
+    overflow: visible;
+  }
+
   .documentation-shell.component {
     background-color: var(--basis-color-background);
     color: var(--basis-color-foreground);
@@ -9,17 +13,19 @@ style('basis:documentation', css`
     font-size: var(--basis-font-size-md);
     grid-template-areas: 'nav main';
     grid-template-columns: 200px 1fr;
-    height: 100vh;
-    overflow: hidden;
-    width: 100vw;
+    min-height: 100vh;
     > nav.links {
+      align-self: start;
       background: var(--basis-color-surface-muted);
       border-right: 1px solid var(--basis-color-border-subtle);
       color: var(--basis-color-foreground);
       display: flex;
       flex-direction: column;
       grid-area: nav;
+      height: 100vh;
       overflow: hidden;
+      position: sticky;
+      top: 0;
       width: 200px;
       > h1 {
         align-items: center;
@@ -77,7 +83,8 @@ style('basis:documentation', css`
     }
     > main {
       grid-area: main;
-      overflow: auto;
+      min-width: 0;
+      overflow: clip;
       padding: var(--basis-unit-md);
       > .content {
         margin-inline: auto;

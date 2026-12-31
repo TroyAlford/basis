@@ -2,12 +2,17 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class AwaitDocs extends DocumentationPage<Record<string, never>> {
+  static override readonly heading = 'Await'
+  static override readonly introduction = (
+    <p>The Await component provides a declarative way to handle asynchronous content rendering in React components. Built on the Component base class, it automatically manages the loading state and renders content once promises resolve, eliminating the need for manual state management of async operations.</p>
+  )
+
   content() {
     return (
       <>
-        <h1>Await</h1>
+        <h1>{AwaitDocs.heading}</h1>
         <section>
-          <p>The Await component provides a declarative way to handle asynchronous content rendering in React components. Built on the Component base class, it automatically manages the loading state and renders content once promises resolve, eliminating the need for manual state management of async operations.</p>
+          {AwaitDocs.introduction}
           <p>Await is particularly useful for components that need to render content from dynamic imports, API calls, or other asynchronous operations while maintaining a clean, declarative API.</p>
         </section>
         <section>

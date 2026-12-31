@@ -1,4 +1,4 @@
-import { Editor, TextEditor } from 'basis/react'
+import { Editor, Help, TextEditor } from 'basis/react'
 
 interface Value {
   name: string,
@@ -36,7 +36,7 @@ export class DialogEditorExample extends Editor<Value, HTMLDivElement> {
           />
         </div>
         <div>
-          <strong>Slug</strong>
+          <strong>Slug</strong> <Help to="/utilities#string-and-naming" />
           <TextEditor
             field="slug"
             placeholder="slug"
@@ -45,7 +45,7 @@ export class DialogEditorExample extends Editor<Value, HTMLDivElement> {
           />
         </div>
         <div>
-          <strong>Notes</strong>
+          <strong>Notes</strong> <Help to="/components/text-editor" />
           <TextEditor
             multiline
             field="notes"

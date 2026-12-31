@@ -4,6 +4,8 @@ import { NavigateEvent } from '../../events/NavigateEvent'
 import { ensureNavigateRequestListener, registerNavigateHandler } from '../../events/NavigateRequestEvent'
 import { Component } from '../Component/Component'
 import { Dialog } from '../OverlayProvider/Dialog'
+import type { LinkPreview } from '../Preview/Preview'
+import { PreviewContext } from '../Preview/Preview'
 import { Link } from './Link'
 import { Location } from './Location'
 import { Redirect } from './Redirect'
@@ -37,6 +39,13 @@ interface NavigablePage {
   onBeforeNavigate?: (url: string) => boolean | Promise<boolean>,
 }
 
+interface CompiledExcerpt {
+  /** Render relative fragments against the registered route. */
+  content: (destination: string) => React.ReactNode,
+  /** Article or section heading. */
+  title: string,
+}
+
 type RouteComponent = Editable | NavigablePage
 
 const isRouteComponent = (value: unknown): value is RouteComponent => (
@@ -58,8 +67,11 @@ const isRouteComponent = (value: unknown): value is RouteComponent => (
  * </Router>
  */
 export class Router extends Component<Props> {
+  static contextType = PreviewContext
+  declare context: React.ContextType<typeof PreviewContext>
+
   static {
-    registerNavigateHandler(url => Router.navigate(url))
+    registerNavigateHandler(url => Router.navigate(url), to => !!Router.current?.destination(to))
     ensureNavigateRequestListener()
   }
 
@@ -87,7 +99,7 @@ export class Router extends Component<Props> {
     const basisIndex = Router.current ? Router.current.#historyIndex + 1 : (Router.#historyIndexFromState() ?? 0) + 1
     window.history.pushState({ [HISTORY_BASIS_INDEX]: basisIndex }, '', url)
     if (Router.current) Router.current.#historyIndex = basisIndex
-    Router.#handleNavigationScrolling(url)
+    if (!Router.current) Router.#handleNavigationScrolling(url)
     window.dispatchEvent(new NavigateEvent(url))
   }
 
@@ -104,11 +116,11 @@ export class Router extends Component<Props> {
       const targetId = hash.slice(1)
       const targetElement = document.getElementById(targetId)
       if (targetElement) {
-        targetElement.scrollIntoView({ behavior: 'smooth' })
+        targetElement.scrollIntoView()
+        return
       }
-    } else {
-      window.scrollTo({ top: 0 })
     }
+    window.scrollTo({ top: 0 })
   }
 
   static get serverSide() { return typeof window === 'undefined' }
@@ -194,7 +206,9 @@ export class Router extends Component<Props> {
     window.addEventListener('beforeunload', this.#handleBeforeUnload)
     this.forceUpdate(() => {
       if (!window.location.hash) return
-      requestAnimationFrame(() => Router.#handleNavigationScrolling(window.location.href))
+      requestAnimationFrame(() => {
+        if (!window.scrollY) Router.#handleNavigationScrolling(window.location.href)
+      })
     })
   }
 
@@ -211,10 +225,17 @@ export class Router extends Component<Props> {
   #handleNavigateEvent = (): void => {
     this.#lastAcceptedPathSearch = Router.windowURL
     this.#historyIndex = Router.#historyIndexFromState() ?? this.#historyIndex
-    this.forceUpdate()
-    if (typeof window !== 'undefined') {
-      Router.#handleNavigationScrolling(window.location.href)
-    }
+    this.forceUpdate(() => {
+      const { hash, href } = window.location
+      if (!hash) {
+        Router.#handleNavigationScrolling(href)
+        return
+      }
+      // Heading IDs added by the page's MutationObserver are available before paint.
+      requestAnimationFrame(() => {
+        if (window.location.href === href) Router.#handleNavigationScrolling(href)
+      })
+    })
   }
 
   #clearPopstateIgnoreFallbackTimeout(): void {
@@ -234,7 +255,6 @@ export class Router extends Component<Props> {
       this.#lastAcceptedPathSearch = Router.windowURL
       this.#pendingPopstateRenderPathSearch = null
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
       return
     }
 
@@ -244,7 +264,6 @@ export class Router extends Component<Props> {
     if (attempted === this.#lastAcceptedPathSearch) {
       this.#historyIndex = attemptedIndex ?? this.#historyIndex
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
       return
     }
 
@@ -279,7 +298,6 @@ export class Router extends Component<Props> {
       Router.#commitNavigation(attempted)
     } else {
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
     }
   }
 
@@ -303,7 +321,6 @@ export class Router extends Component<Props> {
       )
       this.#pendingPopstateRenderPathSearch = null
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
       return
     }
 
@@ -367,6 +384,63 @@ export class Router extends Component<Props> {
   }
 
   /**
+   * Match once using the same route order and templates for navigation and metadata.
+   * @param url - Path and query string.
+   * @returns The first matching route and its parameters.
+   */
+  private match(url: string) {
+    for (const child of React.Children.toArray(this.props.children)) {
+      if (!React.isValidElement<Route<unknown>['props']>(child) || child.type !== Router.Route) continue
+      const { template } = child.props
+      const params = WILDCARD_ROUTES.includes(template) ? {} : parseTemplateURI(url, template)
+      if (params || template === url) return { params: params ?? {}, route: child.props }
+    }
+    return undefined
+  }
+
+  /**
+   * Resolve a link against the same routes used for navigation.
+   * @param to - Destination including any fragment.
+   * @returns The matched route and its canonical URL.
+   */
+  private destination(to: string) {
+    if (Router.serverSide) return undefined
+    if (!URL.canParse(to, Router.href)) return undefined
+    const url = new URL(to, Router.href)
+    if (url.origin !== Router.origin) return undefined
+    const route = this.match(url.pathname + url.search)?.route
+    if (!route || WILDCARD_ROUTES.includes(route.template)) return undefined
+    return { route, url }
+  }
+
+  /**
+   * Read metadata without invoking the destination's render callback.
+   * @param to - Destination including any fragment.
+   * @returns The requested excerpt or undefined for an ordinary destination.
+   */
+  resolvePreview = (to: string): LinkPreview | undefined => {
+    const destination = this.destination(to)
+    if (!destination || destination.route.redirectTo) return undefined
+    const { route, url } = destination
+    const component = route.component ?? (React.isValidElement(route.children) ? route.children.type : undefined)
+    const previews = (component as { previews?: Record<string, LinkPreview | CompiledExcerpt> })?.previews
+    if (!previews) return undefined
+    try {
+      const id = decodeURIComponent(url.hash.slice(1))
+      if (!Object.hasOwn(previews, id)) return undefined
+      const excerpt = previews[id]
+      const { content, title } = excerpt
+      if (typeof content !== 'function') return excerpt as LinkPreview
+      return {
+        get content() { return content(url.pathname + url.search) },
+        title,
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * Renders the matching route
    * @returns The rendered route or null if no match
    */
@@ -377,27 +451,23 @@ export class Router extends Component<Props> {
      */
     const currentURL = this.#pendingPopstateRenderPathSearch ??
       this.props.url ??
-      (this.#mounted ? Router.windowURL : '')
-    for (const child of React.Children.toArray(this.props.children)) {
-      if (!React.isValidElement<Route<unknown>['props']>(child) || child.type !== Router.Route) continue
-      const { children, redirectTo, template } = child.props
-      const params = WILDCARD_ROUTES.includes(template) ? {} : parseTemplateURI(currentURL, template)
-      if (!params && template !== currentURL) continue
-
-      if (redirectTo) return <Router.Redirect to={redirectTo} />
-      if (typeof children === 'function') return this.#renderGuardedRoute(children(params ?? {}))
-      if (React.isValidElement(children)) return this.#renderGuardedRoute(children)
-      return null
-    }
-
+      (this.#mounted ? Router.windowURL : undefined)
+    // A catch-all must not redirect before the initial browser URL is available.
+    if (currentURL === undefined) return null
+    const match = this.match(currentURL)
+    if (!match) return null
+    const { children, redirectTo } = match.route
+    if (redirectTo) return <Router.Redirect to={redirectTo} />
+    if (typeof children === 'function') return this.#renderGuardedRoute(children(match.params))
+    if (React.isValidElement(children)) return this.#renderGuardedRoute(children)
     return null
   }
 
   render(): React.ReactNode {
     return (
-      <React.Fragment>
+      <PreviewContext.Provider value={this.context ?? this.resolvePreview}>
         {this.renderRoute()}
-      </React.Fragment>
+      </PreviewContext.Provider>
     )
   }
 }

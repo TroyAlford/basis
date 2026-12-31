@@ -4,10 +4,15 @@ import { DocumentationPage } from '../components/DocumentationPage'
 import { imageURL } from '../utilities/imageURL'
 
 export class CarouselDocs extends DocumentationPage {
+  static override readonly heading = 'Carousel'
+  static override readonly introduction = (
+    <p>The Carousel component provides a responsive, accessible image carousel with built-in navigation, lightbox functionality, and touch support. Built on the Component base class, it automatically manages image preloading, navigation state, and accessibility features.</p>
+  )
+
   content() {
     return (
       <>
-        <h1>Carousel</h1>
+        <h1>{CarouselDocs.heading}</h1>
         <section>
           <Carousel
             align={Carousel.Align.Center}
@@ -22,7 +27,7 @@ export class CarouselDocs extends DocumentationPage {
           />
         </section>
         <section>
-          <p>The Carousel component provides a responsive, accessible image carousel with built-in navigation, lightbox functionality, and touch support. Built on the Component base class, it automatically manages image preloading, navigation state, and accessibility features.</p>
+          {CarouselDocs.introduction}
           <p>Carousel is particularly useful for displaying image galleries, product showcases, and any collection of images that benefits from sequential navigation.</p>
         </section>
         <section>

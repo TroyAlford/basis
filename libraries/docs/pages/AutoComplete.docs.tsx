@@ -22,6 +22,11 @@ interface State {
 }
 
 export class AutoCompleteDocs extends DocumentationPage<State> {
+  static override readonly heading = 'AutoComplete'
+  static override readonly introduction = (
+    <p>AutoComplete is a generic component that combines TextEditor with PopupMenu to provide async search functionality with type-safe option handling. It supports any data type through TypeScript generics and provides a clean, accessible interface for search and selection operations.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -75,9 +80,9 @@ export class AutoCompleteDocs extends DocumentationPage<State> {
   content() {
     return (
       <>
-        <h1>AutoComplete</h1>
+        <h1>{AutoCompleteDocs.heading}</h1>
         <section>
-          <p>AutoComplete is a generic component that combines TextEditor with PopupMenu to provide async search functionality with type-safe option handling. It supports any data type through TypeScript generics and provides a clean, accessible interface for search and selection operations.</p>
+          {AutoCompleteDocs.introduction}
         </section>
         <section>
           <h2>Key Features</h2>

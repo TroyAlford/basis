@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { AnchorPoint } from '../../types/AnchorPoint'
 import { Component } from '../Component/Component'
 import { Link } from '../Router/Link'
 
@@ -117,7 +118,11 @@ export class Documentation extends Component<Props> {
   #renderEntry(entry: DocumentationEntry, active: string | undefined): React.ReactNode {
     if (entry.section) return <h2 className="section-title">{entry.title}</h2>
     return (
-      <Link active={active === undefined ? undefined : entry.href === active} to={entry.href}>
+      <Link
+        active={active === undefined ? undefined : entry.href === active}
+        previewAnchorPoint={AnchorPoint.Right}
+        to={entry.href}
+      >
         {entry.title}
       </Link>
     )

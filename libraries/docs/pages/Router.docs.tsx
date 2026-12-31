@@ -1,4 +1,4 @@
-import { Button, TextEditor } from 'basis/react'
+import { Button, Help, Router, TextEditor } from 'basis/react'
 import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
@@ -7,6 +7,11 @@ interface GuardState {
 }
 
 export class RouterDocs extends DocumentationPage<GuardState> {
+  static override readonly heading = 'Router'
+  static override readonly introduction = (
+    <p>The Router component provides client-side routing capabilities for single-page applications. Built on the Component base class, it delivers predictable routing behavior, excellent TypeScript ergonomics, and seamless integration with the browser's history API.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -18,12 +23,22 @@ export class RouterDocs extends DocumentationPage<GuardState> {
     return this.current.value !== 'clean'
   }
 
+  /**
+   * Read the current draft without navigating or loading an article.
+   * @returns A draft summary and an action for the editor.
+   */
+  private previewDraft = async () => ({
+    actions: <Button onActivate={() => void this.handleField('clean', 'value')}>Reset draft</Button>,
+    content: <p>Current value <strong>{this.current.value}</strong></p>,
+    title: 'Guard demo',
+  })
+
   content() {
     return (
       <>
-        <h1>Router</h1>
+        <h1>{RouterDocs.heading}</h1>
         <section>
-          <p>The Router component provides client-side routing capabilities for single-page applications. Built on the Component base class, it delivers predictable routing behavior, excellent TypeScript ergonomics, and seamless integration with the browser's history API.</p>
+          {RouterDocs.introduction}
           <p>Router works together with Link components to create a complete navigation system that handles both programmatic navigation and user interactions while maintaining proper browser history state.</p>
         </section>
         <section>
@@ -96,6 +111,11 @@ export class RouterDocs extends DocumentationPage<GuardState> {
           `)}
         </section>
         <section>
+          <h3>Link previews and contextual help</h3>
+          <p>Pause over <Router.Link to="/installation">Installation</Router.Link> for an overview. Jump straight to <Router.Link to="/installation#host-capabilities">host capabilities</Router.Link> to see what the installer checks.</p>
+          <p>See <Router.Link to="/components/link">Link</Router.Link> for preview resolution, keyboard behavior and placement. Use <Router.Link to="/components/help">Help</Router.Link> for contextual explanations that leave the current editor open.</p>
+        </section>
+        <section>
           <h3>Route Templates</h3>
           <p>Routes support both static paths and dynamic parameters using a simple template syntax. The example above demonstrates all three types:</p>
           <ul>
@@ -131,6 +151,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
             // With query parameters
             await Router.navigate('/search?q=react&page=2')
           `)}
+          <p>New navigations scroll to the top of the document or to the requested heading after the destination renders. The browser handles scroll restoration on reload and history traversal.</p>
           <p>A route component may expose <code>dirty: boolean</code> for automatic unsaved-changes confirmation, or implement <code>onBeforeNavigate(url)</code> for custom navigation control. If both exist, <code>onBeforeNavigate</code> runs first and overrides the default dirty dialog when it returns a value (including <code>true</code> to allow leaving without prompting for discard).</p>
           <p>The Router runs the same guard logic for programmatic navigation, browser Back/Forward, and (where applicable) full document unload:</p>
           <ul>
@@ -139,12 +160,14 @@ export class RouterDocs extends DocumentationPage<GuardState> {
             <li><strong>Reload or tab close:</strong> uses the browser&apos;s native <code>beforeunload</code> prompt only (not a Basis dialog); the handler sets <code>preventDefault</code> and <code>returnValue</code> when the route is dirty.</li>
           </ul>
           <p><code>Router.navigate()</code> resolves <code>false</code> when navigation is canceled and <code>true</code> when it updates browser history.</p>
-          <h3>Guard Demo</h3>
+          <h3 id="guard-demo">Guard Demo</h3>
+          <p>Unsaved changes <Help label="Unsaved changes">Reset to clean before leaving to skip the discard prompt.</Help></p>
           <p>Change the value below, then use the docs navigation to leave this page. Router should show an unsaved-changes confirmation dialog. Internal navigation and Back/Forward use that dialog when an overlay provider exists; reload or closing the tab uses the browser&apos;s native <code>beforeunload</code> prompt instead. <code>onBeforeNavigate</code> on a route component overrides the default dirty behavior when it runs first.</p>
           <TextEditor
             value={this.current.value}
             onChange={value => void this.handleField(value, 'value')}
           />
+          <p>Edit the field, then pause over <Router.Link preview={this.previewDraft} to="/components/router#guard-demo">guard demo draft</Router.Link> to see the current value and reset it. With the link focused, press Alt+Down to open the preview.</p>
           <p>Dirty: {String(this.dirty)}</p>
           <p>
             <Button onActivate={() => void this.handleField('clean', 'value')}>Reset to clean</Button>

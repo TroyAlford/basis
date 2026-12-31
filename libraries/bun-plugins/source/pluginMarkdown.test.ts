@@ -11,20 +11,80 @@ describe('pluginMarkdown', () => {
     mkdirSync(docs)
 
     try {
-      writeFileSync(join(docs, 'index.mdx'), '# Home\n\n[Install](./installation.mdx)\n')
+      writeFileSync(join(docs, 'index.mdx'), [
+        '# Home',
+        '',
+        '[Install](./installation.mdx#setup "Setup") [Guide](/guide) [External](https://example.org) [Jump](#home)',
+      ].join('\n'))
       writeFileSync(join(docs, 'installation.mdx'), '# Installation\n')
 
       const result = await Bun.build({
         entrypoints: [join(docs, 'index.mdx')],
-        external: ['react/jsx-runtime'],
+        external: ['basis/react', 'react/jsx-runtime'],
         plugins: [pluginMarkdown({ docsRoot: docs })],
         target: 'bun',
       })
 
       expect(result.success).toBe(true)
       const code = await result.outputs[0].text()
-      expect(code).toContain('"/installation"')
+      expect(code).toContain('from "basis/react"')
+      expect(code).toContain('to: "/installation#setup"')
+      expect(code).toContain('title: "Setup"')
+      expect(code).toContain('to: "/guide"')
+      expect(code).toContain('href: "https://example.org"')
+      expect(code).toContain('href: "#home"')
       expect(code).not.toContain('./installation.mdx')
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
+  })
+
+  test('exports static rich excerpts by the same heading IDs, skipping interactive MDX', async () => {
+    const root = tempDirectory('basis-markdown-previews-')
+    const file = join(root, 'guide.mdx')
+    try {
+      writeFileSync(file, [
+        '# Guide',
+        '',
+        'Introduction.',
+        '',
+        '## Saving',
+        '',
+        '<Interactive />',
+        '',
+        'Use **Save** and [check](#saving-2) the result.',
+        '',
+        '## Saving',
+        '',
+        'Other text.',
+        '',
+        '<aside data-preview>',
+        '',
+        '![Example](/example.png) and *more*.',
+        '',
+        '</aside>',
+      ].join('\n'))
+      const result = await Bun.build({
+        entrypoints: [file],
+        external: ['react', 'react/jsx-runtime'],
+        plugins: [pluginMarkdown({ docsRoot: root, route: '/docs' })],
+        target: 'bun',
+      })
+      expect(result.success).toBe(true)
+      const source = await result.outputs[0].text()
+      const { default: article } = await import('data:text/javascript,' + encodeURIComponent(source))
+      const { previews } = article
+      expect(previews[''].title).toBe('Guide')
+      expect(previews[''].content('/docs/renamed').props.children.props.children).toContain('Introduction.')
+      const first = previews.saving.content('/docs/renamed').props.children.props.children
+      expect(first[1].type).toBe('strong')
+      expect(first[1].props.children).toBe('Save')
+      expect(first[3].props.href).toBe('/docs/renamed#saving-2')
+      expect(first).not.toContain('Other text')
+      const chosen = previews['saving-2'].content('/docs/renamed').props.children.props.children
+      expect(chosen[0].props.alt).toBe('Example')
+      expect(chosen[2].props.children).toBe('more')
+      expect(chosen).not.toContain('Other text')
     } finally {
       rmSync(root, { force: true, recursive: true })
     }

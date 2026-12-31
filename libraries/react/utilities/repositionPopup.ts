@@ -131,6 +131,7 @@ async function updatePosition(
   const { middlewareData, x, y } = await computePosition(anchorTo, popup, {
     middleware,
     placement: options?.anchorPoint || 'top',
+    strategy: getComputedStyle(popup).position === 'fixed' ? 'fixed' : 'absolute',
   })
 
   // Apply the computed position

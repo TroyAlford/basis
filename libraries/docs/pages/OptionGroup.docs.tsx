@@ -13,6 +13,11 @@ interface State {
 }
 
 export class OptionGroupDocs extends DocumentationPage<State> {
+  static override readonly heading = 'OptionGroup'
+  static override readonly introduction = (
+    <p><code>OptionGroup</code> is a flexible option selection component that extends the Editor base class to provide either radio button groups (single selection) or checkbox groups (multiple selection). It automatically handles keyboard navigation, accessibility, and provides a consistent API for both selection modes.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -41,9 +46,9 @@ export class OptionGroupDocs extends DocumentationPage<State> {
 
     return (
       <>
-        <h1>OptionGroup</h1>
+        <h1>{OptionGroupDocs.heading}</h1>
         <Section title="Overview">
-          <p><code>OptionGroup</code> is a flexible option selection component that extends the Editor base class to provide either radio button groups (single selection) or checkbox groups (multiple selection). It automatically handles keyboard navigation, accessibility, and provides a consistent API for both selection modes.</p>
+          {OptionGroupDocs.introduction}
           <p>Built on the Editor pattern, <code>OptionGroup</code> supports both controlled and uncontrolled modes, making it perfect for forms, settings panels, and any interface requiring option selection with proper accessibility and keyboard navigation.</p>
         </Section>
         <Section title="Key Features">

@@ -25,6 +25,11 @@ interface State {
 }
 
 export class EnumEditorDocs extends DocumentationPage<State> {
+  static override readonly heading = 'EnumEditor'
+  static override readonly introduction = (
+    <p>EnumEditor converts TypeScript enums into user-friendly dropdown menus. It automatically generates formatted options from enum objects, handles both string and numeric enums, and provides consistent keyboard navigation and accessibility.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -41,9 +46,9 @@ export class EnumEditorDocs extends DocumentationPage<State> {
 
     return (
       <>
-        <h1>EnumEditor</h1>
+        <h1>{EnumEditorDocs.heading}</h1>
         <Section>
-          <p>EnumEditor converts TypeScript enums into user-friendly dropdown menus. It automatically generates formatted options from enum objects, handles both string and numeric enums, and provides consistent keyboard navigation and accessibility.</p>
+          {EnumEditorDocs.introduction}
         </Section>
         <Section title="Key Features">
           <ul>

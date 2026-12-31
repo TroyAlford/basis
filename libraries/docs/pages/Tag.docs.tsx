@@ -3,13 +3,18 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class TagDocs extends DocumentationPage<Record<string, never>> {
+  static override readonly heading = 'Tag'
+  static override readonly introduction = (
+    <p>The Tag component displays a labeled element that can optionally be removed. Tags are commonly used to show categories, labels, or selected items.</p>
+  )
+
   content() {
     return (
       <>
-        <h1>Tag</h1>
+        <h1>{TagDocs.heading}</h1>
         <section>
           <h2>Overview</h2>
-          <p>The Tag component displays a labeled element that can optionally be removed. Tags are commonly used to show categories, labels, or selected items.</p>
+          {TagDocs.introduction}
         </section>
         <section>
           <h2>Basic Usage</h2>

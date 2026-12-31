@@ -17,6 +17,19 @@ describe('Link', () => {
     expect(node.textContent).toBe('Click me')
   })
 
+  test('preserves native navigation for modified clicks and new tabs even on an active link', async () => {
+    const { node, update } = await render(<Link active to="/current">Current</Link>)
+    for (const options of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { button: 1 }]) {
+      const event = new MouseEvent('click', { ...options, bubbles: true, cancelable: true })
+      node.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    await update(<Link active target="_blank" to="/current">Current</Link>)
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    node.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
   test('updates active state when location changes', async () => {
     const { node } = await render<Link>(
       <Link to="/current">Current</Link>,
@@ -51,23 +64,50 @@ describe('Link', () => {
     expect(window.location.pathname).toBe('/current')
   })
 
-  test('allows navigation when not active', async () => {
-    const { instance } = await render<Link>(
-      <Link to="/new/path">Navigate</Link>,
+  test('leaves unowned same-origin resources and external destinations to the browser', async () => {
+    const { node, unmount } = await render(
+      <Router url="/">
+        <Router.Route template="/">
+          <div>
+            <Link to="/api/schema.json">Schema</Link>
+            <Link to="https://example.org/">External</Link>
+          </div>
+        </Router.Route>
+      </Router>,
     )
+    for (const link of node.querySelectorAll('a')) {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+      link.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    unmount()
+  })
 
-    const event = new MouseEvent('click')
-    instance.handleClick(event as unknown as React.MouseEvent<HTMLAnchorElement, MouseEvent>)
-    await new Promise<void>(resolve => setImmediate(resolve))
+  test('allows navigation when not active', async () => {
+    const { root, unmount } = await render(
+      <Router url="/">
+        <Router.Route template="/"><Link to="/new/path">Navigate</Link></Router.Route>
+        <Router.Route template="/new/path"><div>Destination</div></Router.Route>
+      </Router>,
+    )
+    const link = root.querySelector('a')
+
+    link.click()
+    await waitFor(() => window.location.pathname === '/new/path')
 
     // Should now be at the new location
     expect(window.location.pathname).toBe('/new/path')
+    unmount()
   })
 
   test('awaits Router.navigate when activating', async () => {
-    const { instance } = await render<Link>(
-      <Link to="/delayed">Go</Link>,
+    const { root, unmount } = await render(
+      <Router url="/">
+        <Router.Route template="/"><Link to="/delayed">Go</Link></Router.Route>
+        <Router.Route template="/delayed"><div>Destination</div></Router.Route>
+      </Router>,
     )
+    const link = root.querySelector('a')
 
     let navigateFinished = false
     let release!: () => void
@@ -80,8 +120,7 @@ describe('Link', () => {
     })
 
     try {
-      const event = new MouseEvent('click')
-      instance.handleClick(event as unknown as React.MouseEvent<HTMLAnchorElement, MouseEvent>)
+      link.click()
 
       expect(navigateFinished).toBe(false)
       release()
@@ -91,6 +130,7 @@ describe('Link', () => {
       expect(navigateSpy).toHaveBeenCalledWith('/delayed')
     } finally {
       navigateSpy.mockRestore()
+      unmount()
     }
   })
 })
