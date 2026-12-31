@@ -113,7 +113,6 @@ export class RouterDocs extends DocumentationPage<GuardState> {
         <section>
           <h3>Link previews and contextual help</h3>
           <p>Hover or focus <Router.Link to="/installation">Installation</Router.Link> for an overview. Jump straight to <Router.Link to="/installation#host-capabilities">host capabilities</Router.Link> to see what the installer checks.</p>
-          <p>After editing the field below, preview the <Router.Link preview={this.previewDraft} to="/components/router#guard-demo">guard demo draft</Router.Link> to see an application-defined action.</p>
           <p>See <Router.Link to="/components/link">Link</Router.Link> for preview resolution, keyboard behavior and placement. Use <Router.Link to="/components/help">Help</Router.Link> for contextual explanations that leave the current editor open.</p>
         </section>
         <section>
@@ -161,13 +160,14 @@ export class RouterDocs extends DocumentationPage<GuardState> {
             <li><strong>Reload or tab close:</strong> uses the browser&apos;s native <code>beforeunload</code> prompt only (not a Basis dialog); the handler sets <code>preventDefault</code> and <code>returnValue</code> when the route is dirty.</li>
           </ul>
           <p><code>Router.navigate()</code> resolves <code>false</code> when navigation is canceled and <code>true</code> when it updates browser history.</p>
-          <h3>Guard Demo</h3>
+          <h3 id="guard-demo">Guard Demo</h3>
           <p>Unsaved changes <Help label="Unsaved changes">Reset to clean before leaving to skip the discard prompt.</Help></p>
           <p>Change the value below, then use the docs navigation to leave this page. Router should show an unsaved-changes confirmation dialog. Internal navigation and Back/Forward use that dialog when an overlay provider exists; reload or closing the tab uses the browser&apos;s native <code>beforeunload</code> prompt instead. <code>onBeforeNavigate</code> on a route component overrides the default dirty behavior when it runs first.</p>
           <TextEditor
             value={this.current.value}
             onChange={value => void this.handleField(value, 'value')}
           />
+          <p>Edit the field, then hover over or focus <Router.Link preview={this.previewDraft} to="/components/router#guard-demo">guard demo draft</Router.Link> to see the current value and reset it.</p>
           <p>Dirty: {String(this.dirty)}</p>
           <p>
             <Button onActivate={() => void this.handleField('clean', 'value')}>Reset to clean</Button>

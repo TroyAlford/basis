@@ -58,7 +58,7 @@ export class LinkDocs extends DocumentationPage {
             <Link preview={resolveProfile} to="/people/42">Profile with a local resolver</Link>
           `)}
           <p>Each opening calls the resolver with the destination and an <code>AbortSignal</code>. Pass the signal to the request. Closing or changing the destination cancels the work. A late result is ignored. Missing content or a failed request leaves navigation available.</p>
-          <p>Check access on the server. A <code>LinkPreview</code> contains a string <code>title</code>, React <code>content</code> and optional React <code>actions</code>. Try the <Link to="/components/router#link-previews-and-contextual-help">draft preview</Link> to see an action without navigating.</p>
+          <p>Check access on the server. A <code>LinkPreview</code> contains a string <code>title</code>, React <code>content</code> and optional React <code>actions</code>. Open the <Link to="/components/router#guard-demo">Router guard demo</Link>, edit the field and hover over <strong>guard demo draft</strong>. Choose <strong>Reset draft</strong> in the preview to restore the field without leaving the page.</p>
         </section>
         <section>
           <h2>Link options</h2>

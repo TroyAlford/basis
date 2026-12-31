@@ -66,6 +66,20 @@ describe('testing/docs', () => {
     })
   })
 
+  test('opens the guard demo from Link and resets the draft through its preview', async () => {
+    await app.visit('/components/link', { ...NETWORK }, async page => {
+      await page.getByRole('link', { name: 'Router guard demo' }).click()
+      await page.waitForURL('**/components/router#guard-demo')
+      const field = page.getByRole('textbox')
+      await field.fill('draft value')
+      await page.getByRole('link', { name: 'guard demo draft' }).hover()
+      const panel = page.getByRole('group', { name: 'Preview' })
+      await panel.getByText('draft value').waitFor()
+      await panel.getByRole('button', { name: 'Reset draft' }).click()
+      expect(await field.inputValue()).toBe('clean')
+    })
+  })
+
   test('previews an article and section, keeps the link interactive and navigates normally', async () => {
     await app.visit('/components/router', { ...NETWORK }, async page => {
       const article = page.getByRole('link', { exact: true, name: 'Installation' }).last()
