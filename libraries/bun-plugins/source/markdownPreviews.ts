@@ -84,7 +84,7 @@ export function markdownPreviews(path: string) {
         blocks.length ? '[' + JSON.stringify(id) + ']:{title:' + JSON.stringify(title) +
           ',get content(){return __preview("div",null,' + blocks.join(',') + ')}}' : ''
       )).filter(Boolean)
-      return '\nimport {createElement as __preview} from "react"\nexport const previews = {' + entries.join(',') + '}\n'
+      return '\nimport {createElement as __preview} from "react"\nMDXContent.previews = {' + entries.join(',') + '}\n'
     },
   }
 }

@@ -36,7 +36,7 @@ export class DialogEditorExample extends Editor<Value, HTMLDivElement> {
           />
         </div>
         <div>
-          <strong>Slug</strong> <Help href="/utilities#string-and-naming" label="Choosing a slug" />
+          <strong>Slug</strong> <Help label="Choosing a slug" to="/utilities#string-and-naming" />
           <TextEditor
             field="slug"
             placeholder="slug"

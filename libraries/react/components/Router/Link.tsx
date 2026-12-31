@@ -13,8 +13,8 @@ interface Props {
   active?: boolean,
   /** The content to render inside the link */
   children: React.ReactNode,
-  /** Use the nearest resolver or supply one for this link. */
-  preview?: boolean | PreviewResolver,
+  /** Override automatic discovery or opt out for this link. */
+  preview?: false | PreviewResolver,
   /** Native link relationship. */
   rel?: string,
   /** Native browsing context, such as _blank. */
@@ -86,13 +86,13 @@ export class Link extends Component<Props> {
   render(): React.ReactNode {
     const link = super.render()
     const { preview, rel, target, to } = this.props
-    const resolver = preview === true ? this.context : preview
+    const resolver = preview ?? (this.#mounted && this.context?.(to))
     if (!resolver) return link
     return (
       <Preview
-        destination={<Link rel={rel} target={target} to={to}>Open link</Link>}
-        href={to}
+        destination={<Link preview={false} rel={rel} target={target} to={to}>Open link</Link>}
         preview={resolver}
+        to={to}
       >
         {link}
       </Preview>

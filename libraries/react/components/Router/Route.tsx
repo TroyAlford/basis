@@ -4,6 +4,8 @@ import * as React from 'react'
 interface Props<P = object> {
   /** The children to render. Can be a function that receives route params, or a React node */
   children: React.ReactNode | ((params: P) => React.ReactNode),
+  /** Original page behind a render callback, for metadata lookup without rendering. */
+  component?: React.ComponentType,
   /** Whether to match the exact path */
   exact?: boolean,
   /** The URL to redirect to */

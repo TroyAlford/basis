@@ -21,65 +21,35 @@ export interface LinkPreview {
 
 /** Resolve one destination when its preview opens. Return nothing for unavailable content. */
 export type PreviewResolver = (
-  href: string,
+  to: string,
   signal: AbortSignal,
 ) => LinkPreview | undefined | Promise<LinkPreview | undefined>
 
-/** Scope a resolver to an application subtree. A per-link resolver takes precedence. */
-export const PreviewContext = React.createContext<PreviewResolver | undefined>(undefined)
+/** Discover static metadata or defer an application lookup until interaction. */
+type PreviewSource = (to: string) => LinkPreview | PreviewResolver | undefined
+
+/** Internal bridge between the router, application layout and dialogs. */
+export const PreviewContext = React.createContext<PreviewSource | undefined>(undefined)
 
 interface PanelProps extends IPopup {
   /** Optional navigation to the full resource. */
   destination?: React.ReactNode,
-  /** Destination including the requested section. */
-  href: string,
-  /** Local help or the destination resolver. */
-  preview: LinkPreview | PreviewResolver,
+  /** Resolved content, or undefined during an asynchronous request. */
+  value?: LinkPreview,
 }
 
-interface PanelState {
-  /** Undefined while loading, null when unavailable. */
-  value?: LinkPreview | null,
-}
-
-/** A short-lived popup owns exactly one resolution and its cancellation. */
-class PreviewPanel extends Component<PanelProps, HTMLDivElement, PanelState> {
+/** An interactive popup positioned by the existing Popup mixin. */
+class PreviewPanel extends Component<PanelProps> {
   static displayName = 'PreviewPanel'
 
   static get mixins(): Set<Mixin> { return super.mixins.add(Popup) }
-
-  readonly #controller = new AbortController()
 
   get attributes() {
     return { ...super.attributes, 'aria-label': 'Preview', 'role': 'group' }
   }
 
-  componentDidMount(): void {
-    super.componentDidMount()
-    void this.resolve()
-  }
-
-  componentWillUnmount(): void {
-    this.#controller.abort()
-    super.componentWillUnmount()
-  }
-
-  /** Resolve only after opening. An abandoned request cannot update the panel. */
-  private async resolve(): Promise<void> {
-    const { href, preview } = this.props
-    if (typeof preview !== 'function') return
-    const { signal } = this.#controller
-    try {
-      const value = await preview(href, signal)
-      if (!signal.aborted) void this.setState({ value: value ?? null })
-    } catch {
-      if (!signal.aborted) void this.setState({ value: null })
-    }
-  }
-
   content(): React.ReactNode {
-    const { preview } = this.props
-    const value = typeof preview === 'function' ? this.state.value : preview
+    const { value } = this.props
     return (
       <>
         {value ? (
@@ -89,7 +59,7 @@ class PreviewPanel extends Component<PanelProps, HTMLDivElement, PanelState> {
             {value.actions}
           </>
         ) : (
-          <span role="status">{value === undefined ? 'Loading preview…' : 'Preview unavailable'}</span>
+          <span role="status">Loading preview…</span>
         )}
         {this.props.destination}
       </>
@@ -104,21 +74,22 @@ interface Props {
   destination?: React.ReactNode,
   /** A Help button opens on activation, while a link still navigates. */
   help?: boolean,
-  /** Destination, including any fragment. */
-  href: string,
   /** Local content or a lazy resolver. */
   preview: LinkPreview | PreviewResolver,
+  /** Destination, including any fragment. */
+  to: string,
 }
 
 interface State {
-  /** Whether this trigger currently owns a visible panel. */
-  open: boolean,
+  /** Null when closed, undefined while loading. */
+  value?: LinkPreview | null,
 }
 
 /** Shared interaction boundary. The popup is a sibling of the trigger, outside its activation target. */
 export class Preview extends Component<Props, HTMLSpanElement, State> {
   static displayName = 'Preview'
 
+  #controller?: AbortController
   #pointer = false
   #hover = false
   #toggleClosed = false
@@ -126,7 +97,9 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
 
   get tag(): 'span' { return 'span' }
 
-  get defaultState(): State { return { open: false } }
+  get defaultState(): State { return { value: null } }
+
+  private get isOpen(): boolean { return this.state.value !== null }
 
   get attributes() {
     return {
@@ -142,13 +115,14 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
 
   componentDidUpdate(previous: Readonly<Props>, state: Readonly<State>): void {
     super.componentDidUpdate(previous, state)
-    if (previous.href !== this.props.href || (
+    if (previous.to !== this.props.to || (
       previous.preview !== this.props.preview
       && (typeof previous.preview === 'function' || typeof this.props.preview === 'function')
     )) this.close()
   }
 
   componentWillUnmount(): void {
+    this.#controller?.abort()
     this.listen(false)
     super.componentWillUnmount()
   }
@@ -177,17 +151,41 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   }
 
   private open = (): void => {
-    if (this.state.open) return
-    this.listen(true)
-    void this.setState({ open: true })
+    if (this.#controller) return
+    const { preview, to } = this.props
+    const controller = new AbortController()
+    this.#controller = controller
+    try {
+      const result = typeof preview === 'function' ? preview(to, controller.signal) : preview
+      if (!result) {
+        this.#controller = undefined
+        return
+      }
+      this.listen(true)
+      if (result instanceof Promise) {
+        void this.setState({ value: undefined })
+        void result.then(value => {
+          if (controller.signal.aborted) return
+          if (value) void this.setState({ value })
+          else this.close()
+        }, () => {
+          if (!controller.signal.aborted) this.close()
+        })
+      } else void this.setState({ value: result })
+    } catch {
+      this.close()
+    }
   }
 
   private close = (): void => {
+    if (!this.#controller) return
+    this.#controller.abort()
+    this.#controller = undefined
     this.listen(false)
     this.#hover = false
     this.#pointer = false
     this.#trigger = null
-    if (this.state.open) void this.setState({ open: false })
+    void this.setState({ value: null })
   }
 
   private enter = (event: React.PointerEvent): void => {
@@ -205,7 +203,7 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   private pointerDown = (event: React.PointerEvent): void => {
     this.#pointer = true
     if (event.target instanceof HTMLButtonElement && event.target.parentElement === this.rootNode) {
-      this.#toggleClosed = this.state.open && !this.#hover
+      this.#toggleClosed = this.isOpen && !this.#hover
       this.#trigger = event.target
     }
   }
@@ -223,7 +221,7 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   }
 
   private escape = (event: KeyboardEvent): void => {
-    if (event.key !== Keyboard.Escape || event.defaultPrevented || !this.state.open) return
+    if (event.key !== Keyboard.Escape || event.defaultPrevented || !this.isOpen) return
     event.preventDefault()
     event.stopPropagation()
     const root = this.rootNode
@@ -249,9 +247,9 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   }
 
   content(): React.ReactNode {
-    const { children, destination, help, href, preview } = this.props
+    const { children, destination, help, preview } = this.props
     const anchor = this.rootNode?.firstElementChild
-    const expanded = this.state.open
+    const expanded = this.isOpen
     const attributes = {
       'aria-expanded': expanded,
       ...(help ? { onClick: this.activate } : {}),
@@ -273,14 +271,13 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
             ?
           </button>
         )}
-        {this.state.open && anchor instanceof HTMLElement && (
+        {this.isOpen && anchor instanceof HTMLElement && (
           <PreviewPanel
             constrainHeight
             anchorPoint={AnchorPoint.BottomStart}
             anchorTo={anchor}
             destination={destination}
-            href={href}
-            preview={preview}
+            value={typeof preview === 'function' ? this.state.value : preview}
           />
         )}
       </>

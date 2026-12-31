@@ -107,22 +107,20 @@ export class RouterDocs extends DocumentationPage<GuardState> {
         </section>
         <section>
           <h3>Link previews and contextual help</h3>
-          <p>Hover or focus <Router.Link preview to="/installation">Installation</Router.Link> for an overview. Jump straight to <Router.Link preview to="/installation#host-capabilities">host capabilities</Router.Link> to see what the installer checks.</p>
+          <p>Hover or focus <Router.Link to="/installation">Installation</Router.Link> for an overview. Jump straight to <Router.Link to="/installation#host-capabilities">host capabilities</Router.Link> to see what the installer checks.</p>
           <p>After editing the field below, preview the <Router.Link preview={this.previewDraft} to="/components/router#guard-demo">guard demo draft</Router.Link> to see an application-defined action.</p>
           <p>A normal click follows the link. Move into the preview or press Tab to reach its controls. On touch screens, tap the question mark beside the link. Escape closes the preview and returns focus.</p>
           <p>Help opens on hover, focus or activation. Its documentation link opens in a separate tab so a draft stays intact. For a short local explanation, put the content inside <code>Help</code>.</p>
           {Code.format(`
-            import { Help, Link, PreviewContext } from 'basis/react'
+            import { Help, Link } from 'basis/react'
 
-            <PreviewContext.Provider value={resolvePreview}>
-              <Link preview to="/installation">Installation</Link>
-              <Help href="/installation#host-capabilities" label="Host capabilities" />
-              <Help label="Draft">This change stays local until you save.</Help>
-            </PreviewContext.Provider>
+            <Link to="/installation">Installation</Link>
+            <Help to="/installation#host-capabilities" />
+            <Help label="Draft">This change stays local until you save.</Help>
 
             <Link preview={resolveUser} to="/users/123">User profile</Link>
           `)}
-          <p>A <code>PreviewResolver</code> receives the destination and an <code>AbortSignal</code> when the panel opens. Return a <code>LinkPreview</code> with a title, rich content and optional actions, or return undefined when unavailable. Pass the signal to your request and check access on the server. Each opening resolves afresh. A link can override the nearest provider with its own resolver. For Help, use <code>resolve</code> for the same override.</p>
+          <p>A <code>PreviewResolver</code> receives the destination and an <code>AbortSignal</code> when the panel opens. Return a <code>LinkPreview</code> with a title, rich content and optional actions, or return undefined when unavailable. Pass the signal to your request and check access on the server. Each opening resolves afresh. Links discover routed articles automatically. Use <code>preview=false</code> to opt out or pass a resolver for a specific link. For Help, use <code>resolve</code> for the same override.</p>
         </section>
         <section>
           <h3>Route Templates</h3>

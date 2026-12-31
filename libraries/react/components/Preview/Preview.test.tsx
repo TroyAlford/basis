@@ -1,25 +1,110 @@
 import { describe, expect, mock, test } from 'bun:test'
+import type { ReactNode } from 'react'
+import { renderToString } from 'react-dom/server'
 import { render } from '../../testing/render'
 import { Simulate } from '../../testing/Simulate'
 import { waitFor } from '../../testing/waitFor'
 import { Keyboard } from '../../types/Keyboard'
+import { ApplicationBase } from '../ApplicationBase/ApplicationBase'
 import { Button } from '../Button/Button'
+import { Component } from '../Component/Component'
 import { Link } from '../Router/Link'
+import { Router } from '../Router/Router'
 import { Help } from './Help'
 import type { LinkPreview, PreviewResolver } from './Preview'
-import { PreviewContext } from './Preview'
+
+class Guide extends Component {
+  static previews = {
+    '': { content: 'Introduction', title: 'Guide' },
+    'saving': { content: 'Save a draft', title: 'Saving' },
+  }
+
+  content(): never { throw new Error('The destination must not mount') }
+}
+
+class Wiki extends ApplicationBase {
+  protected get routes() {
+    return { '/guide': { component: Guide } }
+  }
+
+  protected resolvePreview(to: string, signal: AbortSignal) {
+    if (to === '/wiki/hero') return Promise.resolve({ content: 'Wiki entry', title: 'Hero' })
+    return super.resolvePreview(to, signal)
+  }
+
+  protected layout(content: ReactNode) {
+    return (
+      <main>
+        <Link to="/wiki/hero">Hero</Link>
+        <Help to="/guide#saving" />
+        <Link to="/guide#missing">Missing</Link>
+        {content}
+      </main>
+    )
+  }
+}
 
 describe('Link previews', () => {
+  test('automatic discovery starts with ordinary anchors and leaves unknown destinations plain', async () => {
+    const routes = (
+      <Router url="/">
+        <Router.Route template="/">
+          <div>
+            <Link to="/guide">Guide</Link>
+            <Link to="/guide#missing">Missing</Link>
+            <Link to="/other">Other</Link>
+          </div>
+        </Router.Route>
+        <Router.Route template="/guide"><Guide /></Router.Route>
+      </Router>
+    )
+    expect(renderToString(routes)).not.toContain('preview component')
+    const { node } = await render(routes)
+    await waitFor(() => node.querySelector('.preview') !== null)
+    expect(node.querySelectorAll('.preview')).toHaveLength(1)
+    expect(node.querySelector('a[href="/guide#missing"]')?.parentElement).toBe(node)
+    expect(node.querySelector('a[href="/other"]')?.parentElement).toBe(node)
+  })
+
+  test('a standalone Router discovers a routed page without mounting its component', async () => {
+    const { node } = await render(
+      <Router url="/">
+        <Router.Route template="/"><Link to="/guide">Read</Link></Router.Route>
+        <Router.Route template="/guide"><Guide /></Router.Route>
+      </Router>,
+    )
+    const link = node.querySelector('a')
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await waitFor(() => node.textContent.includes('Introduction'))
+    expect(node.querySelector('[data-popup] strong')?.textContent).toBe('Guide')
+  })
+
+  test('application overrides can delegate to the routed section and skip unknown anchors', async () => {
+    const { node, update } = await render(<Wiki url="/" />)
+    const [hero, missing] = node.querySelectorAll('a')
+    hero.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await waitFor(() => node.textContent.includes('Wiki entry'))
+    hero.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    const help = node.querySelector<HTMLButtonElement>('button[aria-label=Help]')
+    help.click()
+    await waitFor(() => node.textContent.includes('Save a draft'))
+    expect(node.querySelector('[data-popup] strong')?.textContent).toBe('Saving')
+    help.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    await waitFor(() => !node.querySelector('[data-popup]'))
+    missing.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await update()
+    expect(node.querySelector('[data-popup]')).toBeNull()
+    expect(missing.getAttribute('href')).toBe('/guide#missing')
+  })
+
   test('only resolves the hovered link and cancels abandoned work on exit and unmount', async () => {
     const pending = Promise.withResolvers<LinkPreview>()
     const resolve = mock<PreviewResolver>(() => pending.promise)
     const { node, root, unmount } = await render(
-      <PreviewContext.Provider value={resolve}>
-        <div>
-          <Link preview to="/first">First</Link>
-          <Link preview to="/second">Second</Link>
-        </div>
-      </PreviewContext.Provider>,
+      <div>
+        <Link preview={resolve} to="/first">First</Link>
+        <Link preview={resolve} to="/second">Second</Link>
+      </div>,
     )
     document.body.append(root)
     const [first, second] = node.querySelectorAll('a')
@@ -41,7 +126,7 @@ describe('Link previews', () => {
 
   test('a late response cannot replace another target and failure leaves navigation available', async () => {
     const pending = Promise.withResolvers<LinkPreview>()
-    const resolve: PreviewResolver = href => (href === '/old' ? pending.promise : Promise.reject(new Error('Offline')))
+    const resolve: PreviewResolver = to => (to === '/old' ? pending.promise : Promise.reject(new Error('Offline')))
     const { node, update } = await render(<Link preview={resolve} to="/old">Old</Link>)
     const link = node.querySelector('a')
     link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
@@ -49,11 +134,12 @@ describe('Link previews', () => {
     await update(<Link preview={resolve} to="/new">New</Link>)
     await waitFor(() => !node.querySelector('[data-popup]'))
     link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
-    await waitFor(() => node.textContent.includes('Preview unavailable'))
+    await update()
+    await waitFor(() => !node.querySelector('[data-popup]'))
     pending.resolve({ content: 'Stale', title: 'Old' })
     await update()
     expect(node.textContent).not.toContain('Stale')
-    expect(node.querySelector('[data-popup] a')?.getAttribute('href')).toBe('/new')
+    expect(node.querySelector('[data-popup]')).toBeNull()
     expect(link.getAttribute('href')).toBe('/new')
   })
 
@@ -97,8 +183,8 @@ describe('Link previews', () => {
     const action = mock()
     const { node, root } = await render(
       <Help
-        href="/guide"
         resolve={() => ({ actions: <Button onActivate={action}>Try it</Button>, content: 'Example', title: 'Guide' })}
+        to="/guide"
       />,
     )
     document.body.append(root)

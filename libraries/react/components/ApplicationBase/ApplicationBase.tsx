@@ -9,6 +9,8 @@ import type { ComponentProps } from '../Component/Component'
 import { Component } from '../Component/Component'
 import { HotkeyManager } from '../Hotkey/HotkeyManager'
 import { OverlayProvider } from '../OverlayProvider/OverlayProvider'
+import type { PreviewResolver } from '../Preview/Preview'
+import { PreviewContext } from '../Preview/Preview'
 import { Router } from '../Router/Router'
 
 interface Props {
@@ -66,6 +68,8 @@ export class ApplicationBase<
   #subscriptionDisposers: (() => void)[] = []
 
   #releaseHotkeys: () => void = noop
+
+  readonly #router = React.createRef<Router>()
 
   get classNames(): Set<string> { return super.classNames.add('application') }
   get defaultContext(): C {
@@ -177,6 +181,24 @@ export class ApplicationBase<
   }
 
   /**
+   * Resolve a destination on demand. Override for application resources and delegate to super for articles.
+   * @param to - Destination including any fragment.
+   * @param signal - Aborted when the preview is dismissed or retargeted.
+   * @returns The destination preview, if available.
+   */
+  protected resolvePreview(to: string, signal: AbortSignal): ReturnType<PreviewResolver> {
+    return this.#router.current?.resolvePreview(to, signal)
+  }
+
+  private resolveResource: PreviewResolver = (to, signal) => this.resolvePreview(to, signal)
+
+  // Static metadata is safe to inspect during render. Application lookups wait for interaction.
+  private preview = (to: string) => {
+    if (this.resolvePreview !== ApplicationBase.prototype.resolvePreview) return this.resolveResource
+    return this.#router.current?.resolvePreview(to)
+  }
+
+  /**
    * Renders the routes.
    * @returns The rendered routes
    */
@@ -184,6 +206,7 @@ export class ApplicationBase<
     return Object.entries(this.routes).map(([template, config]) => (
       <Router.Route
         key={template}
+        component={config.component}
         exact={config.exact}
         redirectTo={config.redirectTo}
         template={template}
@@ -205,14 +228,16 @@ export class ApplicationBase<
     const { Provider: RuntimeProvider } = this.Runtime
     return (
       <Provider value={this.state.context}>
-        <RuntimeProvider value={this.state.runtime}>
-          {this.layout(
-            <Router url={this.props.url}>
-              {this.renderRoutes()}
-            </Router>,
-          )}
-        </RuntimeProvider>
-        <OverlayProvider />
+        <PreviewContext.Provider value={this.preview}>
+          <RuntimeProvider value={this.state.runtime}>
+            {this.layout(
+              <Router ref={this.#router} url={this.props.url}>
+                {this.renderRoutes()}
+              </Router>,
+            )}
+          </RuntimeProvider>
+          <OverlayProvider />
+        </PreviewContext.Provider>
       </Provider>
     )
   }

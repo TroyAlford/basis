@@ -63,7 +63,8 @@ describe('pluginMarkdown', () => {
       })
       expect(result.success).toBe(true)
       const source = await result.outputs[0].text()
-      const { previews } = await import('data:text/javascript,' + encodeURIComponent(source))
+      const { default: article } = await import('data:text/javascript,' + encodeURIComponent(source))
+      const { previews } = article
       expect(previews[''].title).toBe('Guide')
       expect(previews[''].content.props.children.props.children).toContain('Introduction.')
       const first = previews.saving.content.props.children.props.children

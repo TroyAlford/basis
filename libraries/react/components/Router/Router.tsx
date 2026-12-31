@@ -4,6 +4,8 @@ import { NavigateEvent } from '../../events/NavigateEvent'
 import { ensureNavigateRequestListener, registerNavigateHandler } from '../../events/NavigateRequestEvent'
 import { Component } from '../Component/Component'
 import { Dialog } from '../OverlayProvider/Dialog'
+import type { LinkPreview } from '../Preview/Preview'
+import { PreviewContext } from '../Preview/Preview'
 import { Link } from './Link'
 import { Location } from './Location'
 import { Redirect } from './Redirect'
@@ -58,6 +60,9 @@ const isRouteComponent = (value: unknown): value is RouteComponent => (
  * </Router>
  */
 export class Router extends Component<Props> {
+  static contextType = PreviewContext
+  declare context: React.ContextType<typeof PreviewContext>
+
   static {
     registerNavigateHandler(url => Router.navigate(url))
     ensureNavigateRequestListener()
@@ -367,6 +372,45 @@ export class Router extends Component<Props> {
   }
 
   /**
+   * Match once using the same route order and templates for navigation and metadata.
+   * @param url - Path and query string.
+   * @returns The first matching route and its parameters.
+   */
+  private match(url: string) {
+    for (const child of React.Children.toArray(this.props.children)) {
+      if (!React.isValidElement<Route<unknown>['props']>(child) || child.type !== Router.Route) continue
+      const { template } = child.props
+      const params = WILDCARD_ROUTES.includes(template) ? {} : parseTemplateURI(url, template)
+      if (params || template === url) return { params: params ?? {}, route: child.props }
+    }
+    return undefined
+  }
+
+  /**
+   * Read the compiled article or section without invoking the destination's render callback.
+   * @param to - Destination including any fragment.
+   * @param signal - Optional cancellation for an active request.
+   * @returns The requested excerpt or undefined for an ordinary destination.
+   */
+  resolvePreview = (to: string, signal?: AbortSignal): LinkPreview | undefined => {
+    if (signal?.aborted || Router.serverSide) return undefined
+    if (!URL.canParse(to, Router.href)) return undefined
+    const url = new URL(to, Router.href)
+    if (url.origin !== Router.origin) return undefined
+    const route = this.match(url.pathname + url.search)?.route
+    if (!route || route.redirectTo) return undefined
+    const component = route.component ?? (React.isValidElement(route.children) ? route.children.type : undefined)
+    const previews = (component as { previews?: Record<string, LinkPreview> })?.previews
+    if (!previews) return undefined
+    try {
+      const id = decodeURIComponent(url.hash.slice(1))
+      return Object.hasOwn(previews, id) ? previews[id] : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * Renders the matching route
    * @returns The rendered route or null if no match
    */
@@ -378,26 +422,20 @@ export class Router extends Component<Props> {
     const currentURL = this.#pendingPopstateRenderPathSearch ??
       this.props.url ??
       (this.#mounted ? Router.windowURL : '')
-    for (const child of React.Children.toArray(this.props.children)) {
-      if (!React.isValidElement<Route<unknown>['props']>(child) || child.type !== Router.Route) continue
-      const { children, redirectTo, template } = child.props
-      const params = WILDCARD_ROUTES.includes(template) ? {} : parseTemplateURI(currentURL, template)
-      if (!params && template !== currentURL) continue
-
-      if (redirectTo) return <Router.Redirect to={redirectTo} />
-      if (typeof children === 'function') return this.#renderGuardedRoute(children(params ?? {}))
-      if (React.isValidElement(children)) return this.#renderGuardedRoute(children)
-      return null
-    }
-
+    const match = this.match(currentURL)
+    if (!match) return null
+    const { children, redirectTo } = match.route
+    if (redirectTo) return <Router.Redirect to={redirectTo} />
+    if (typeof children === 'function') return this.#renderGuardedRoute(children(match.params))
+    if (React.isValidElement(children)) return this.#renderGuardedRoute(children)
     return null
   }
 
   render(): React.ReactNode {
     return (
-      <React.Fragment>
+      <PreviewContext.Provider value={this.context ?? this.resolvePreview}>
         {this.renderRoute()}
-      </React.Fragment>
+      </PreviewContext.Provider>
     )
   }
 }

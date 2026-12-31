@@ -17,26 +17,33 @@ The plugin section is required for applications that use `basis/server`'s source
 
 ## Article previews
 
-Import a Markdown or MDX module's named `previews` export alongside its default page component. The empty key selects the article introduction. Each heading ID selects the first two supported blocks in that section. Links, images, emphasis, lists and inline code retain their formatting. Interactive components and expressions are skipped.
+Register a Markdown or MDX page using its default import. The compiler attaches excerpts to the page component. The Router uses the article introduction for the page URL and the first two supported blocks for a heading link. Links, images, emphasis, lists and inline code retain their formatting. Interactive components and expressions are skipped.
 
 To choose a longer excerpt, wrap visible Markdown in `<aside data-preview>` with a blank line before and after the Markdown. This replaces the automatic excerpt for that section. The same prose appears in the article and its preview.
 
-Use your existing route inventory to resolve a destination. For example, for an installation page at `/docs/installation`:
+Use your existing routes. For example, for an installation page at `/docs/installation`:
 
 ```tsx
-import { PreviewContext } from 'basis/react'
-import * as installation from './docs/installation.mdx'
+import { ApplicationBase, Help, Link } from 'basis/react'
+import Installation from './docs/installation.mdx'
 
-const resolvePreview = (href: string) => {
-  const url = new URL(href, window.location.href)
-  if (url.origin !== window.location.origin || url.pathname !== '/docs/installation') return
-  const id = decodeURIComponent(url.hash.slice(1))
-  return Object.hasOwn(installation.previews, id) ? installation.previews[id] : undefined
+class Application extends ApplicationBase {
+  protected get routes() {
+    return { '/docs/installation': { component: Installation } }
+  }
 }
 
-<PreviewContext.Provider value={resolvePreview}>
-  <Application />
-</PreviewContext.Provider>
+<Link to="/docs/installation">Installation</Link>
+<Help to="/docs/installation#host-capabilities" />
 ```
 
-Place the provider above the overlay host so dialogs share the same resolver. The Router page in the component gallery demonstrates links and help controls.
+For application data, override `resolvePreview` on the application. Return a title and rich content with optional actions. Delegate other destinations to the Router through `super`.
+
+```tsx
+protected resolvePreview(to: string, signal: AbortSignal) {
+  if (to.startsWith('/wiki/')) return this.loadArticlePreview(to, signal)
+  return super.resolvePreview(to, signal)
+}
+```
+
+Resolution starts on interaction. A missing excerpt leaves the link available without opening a panel. The Router page in the component gallery demonstrates links and help controls.
