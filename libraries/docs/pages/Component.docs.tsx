@@ -3,14 +3,15 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class ComponentDocs extends DocumentationPage<Record<string, never>> {
-  static readonly introduction = (
+  static override readonly heading = 'Component'
+  static override readonly introduction = (
     <p>The Component class provides a foundation for building React components with consistent patterns and reduced boilerplate. It extends React's base Component class with additional functionality that addresses common development needs.</p>
   )
 
   content() {
     return (
       <>
-        <h1>Component</h1>
+        <h1>{ComponentDocs.heading}</h1>
         <section>
           {ComponentDocs.introduction}
           <p>Every Basis application component extends this class (or <code>Editor</code>) directly or indirectly. React's own <code>Component</code> is the implementation boundary used by the Basis root, not an application-level alternative; function components and hooks are outside the contract. See <Link to="/compliance">Component compliance</Link>.</p>

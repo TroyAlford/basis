@@ -39,6 +39,13 @@ interface NavigablePage {
   onBeforeNavigate?: (url: string) => boolean | Promise<boolean>,
 }
 
+interface CompiledExcerpt {
+  /** Render relative fragments against the registered route. */
+  content: (destination: string) => React.ReactNode,
+  /** Article or section heading. */
+  title: string,
+}
+
 type RouteComponent = Editable | NavigablePage
 
 const isRouteComponent = (value: unknown): value is RouteComponent => (
@@ -64,7 +71,7 @@ export class Router extends Component<Props> {
   declare context: React.ContextType<typeof PreviewContext>
 
   static {
-    registerNavigateHandler(url => Router.navigate(url))
+    registerNavigateHandler(url => Router.navigate(url), to => !!Router.current?.destination(to))
     ensureNavigateRequestListener()
   }
 
@@ -392,24 +399,41 @@ export class Router extends Component<Props> {
   }
 
   /**
-   * Read the compiled article or section without invoking the destination's render callback.
+   * Resolve a link against the same routes used for navigation.
    * @param to - Destination including any fragment.
-   * @param signal - Optional cancellation for an active request.
-   * @returns The requested excerpt or undefined for an ordinary destination.
+   * @returns The matched route and its canonical URL.
    */
-  resolvePreview = (to: string, signal?: AbortSignal): LinkPreview | undefined => {
-    if (signal?.aborted || Router.serverSide) return undefined
+  private destination(to: string) {
+    if (Router.serverSide) return undefined
     if (!URL.canParse(to, Router.href)) return undefined
     const url = new URL(to, Router.href)
     if (url.origin !== Router.origin) return undefined
     const route = this.match(url.pathname + url.search)?.route
-    if (!route || route.redirectTo) return undefined
+    return route ? { route, url } : undefined
+  }
+
+  /**
+   * Read metadata without invoking the destination's render callback.
+   * @param to - Destination including any fragment.
+   * @returns The requested excerpt or undefined for an ordinary destination.
+   */
+  resolvePreview = (to: string): LinkPreview | undefined => {
+    const destination = this.destination(to)
+    if (!destination || destination.route.redirectTo) return undefined
+    const { route, url } = destination
     const component = route.component ?? (React.isValidElement(route.children) ? route.children.type : undefined)
-    const previews = (component as { previews?: Record<string, LinkPreview> })?.previews
+    const previews = (component as { previews?: Record<string, LinkPreview | CompiledExcerpt> })?.previews
     if (!previews) return undefined
     try {
       const id = decodeURIComponent(url.hash.slice(1))
-      return Object.hasOwn(previews, id) ? previews[id] : undefined
+      if (!Object.hasOwn(previews, id)) return undefined
+      const excerpt = previews[id]
+      const { content, title } = excerpt
+      if (typeof content !== 'function') return excerpt as LinkPreview
+      return {
+        get content() { return content(url.pathname + url.search) },
+        title,
+      }
     } catch {
       return undefined
     }

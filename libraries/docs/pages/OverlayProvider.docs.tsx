@@ -7,14 +7,15 @@ import { DocumentationPage } from '../components/DocumentationPage'
  * {@link Dialog} and {@link Notification}.
  */
 export class OverlayProviderDocs extends DocumentationPage<Record<string, never>> {
-  static readonly introduction = (
+  static override readonly heading = 'OverlayProvider'
+  static override readonly introduction = (
     <p><code>OverlayProvider</code> is the single registration, update, terminal-transition, callback, and cleanup host for both dialogs and notifications. While it is mounted, <code>window.overlayProvider</code> points at the instance, so <code>Dialog</code> and <code>Notification</code> helpers register work from any call site while the provider owns the React host.</p>
   )
 
   content() {
     return (
       <>
-        <h1>OverlayProvider</h1>
+        <h1>{OverlayProviderDocs.heading}</h1>
         <section>
           {OverlayProviderDocs.introduction}
           <p>Both kinds share the provider-owned lifecycle and keep type-specific renderers: dialogs use native modal stacking, focus, and backdrop handling; notifications use independent live regions and timers.</p>

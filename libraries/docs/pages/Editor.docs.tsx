@@ -3,14 +3,15 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class EditorDocs extends DocumentationPage<Record<string, never>> {
-  static readonly introduction = (
+  static override readonly heading = 'Editor'
+  static override readonly introduction = (
     <p>The Editor class provides a powerful abstraction for building form input components with consistent controlled and uncontrolled behavior, field management, and change handling. It extends the <Router.Link to="/components/component">Component</Router.Link> base class to create a clean, simple foundation for any type of data editor.</p>
   )
 
   content() {
     return (
       <>
-        <h1>Editor</h1>
+        <h1>{EditorDocs.heading}</h1>
         <section>
           {EditorDocs.introduction}
           <p>The Editor abstraction eliminates the complexity of managing form state, field identifiers, and change propagation while providing a consistent API that works seamlessly with form libraries and state management systems.</p>

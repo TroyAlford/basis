@@ -14,19 +14,21 @@ const tags = new Set(['a', 'blockquote', 'br', 'code', 'del', 'em', 'img', 'li',
 /**
  * Collect only static prose. Never evaluate an expression or instantiate an MDX component.
  * @param node - Compiled HTML node.
- * @param path - Article URL for local fragments.
  * @returns A static React expression or an empty string.
  */
-function markup(node: Node, path: string): string {
+function markup(node: Node): string {
   if (node.type === 'text') return JSON.stringify(node.value)
   if (node.type !== 'element' || !node.tagName || !tags.has(node.tagName)) return ''
   const { alt, href, src, title } = node.properties ?? {}
   const props = node.tagName === 'a'
-    ? { href: typeof href === 'string' && href.startsWith('#') ? path + href : href, title }
+    ? { href, title }
     : node.tagName === 'img' ? { alt, src, title } : {}
-  const children = (node.children ?? []).map(child => markup(child, path)).filter(Boolean)
+  const children = (node.children ?? []).map(markup).filter(Boolean)
   if (!children.length && !['br', 'img'].includes(node.tagName)) return ''
-  return '__preview(' + JSON.stringify(node.tagName) + ',' + JSON.stringify(props) +
+  const attributes = node.tagName === 'a' && typeof href === 'string' && href.startsWith('#')
+    ? '{href:destination+' + JSON.stringify(href) + ',title:' + JSON.stringify(title) + '}'
+    : JSON.stringify(props)
+  return '__preview(' + JSON.stringify(node.tagName) + ',' + attributes +
     (children.length ? ',' + children.join(',') : '') + ')'
 }
 
@@ -43,10 +45,9 @@ function text(node: Node): string {
 
 /**
  * Collect short excerpts in the same compiler pass as the article.
- * @param path - Canonical article path.
  * @returns A per-document transform and its module export.
  */
-export function markdownPreviews(path: string) {
+export function markdownPreviews() {
   const sections = new Map<string, { blocks: string[], selected: boolean, title: string }>()
   const article = { blocks: [] as string[], selected: false, title: '' }
 
@@ -64,7 +65,7 @@ export function markdownPreviews(path: string) {
         }
         const selected = node.name === 'aside' && node.attributes?.some(attr => attr.name === 'data-preview')
         if (!selected && (section.selected || section.blocks.length >= 2 || node.type !== 'element')) continue
-        const blocks = (selected ? node.children ?? [] : [node]).map(child => markup(child, path)).filter(Boolean)
+        const blocks = (selected ? node.children ?? [] : [node]).map(markup).filter(Boolean)
         if (!blocks.length) continue
         if (selected) {
           section.selected = true
@@ -82,7 +83,7 @@ export function markdownPreviews(path: string) {
     source(): string {
       const entries = Array.from(sections, ([id, { blocks, title }]) => (
         blocks.length ? '[' + JSON.stringify(id) + ']:{title:' + JSON.stringify(title) +
-          ',get content(){return __preview("div",null,' + blocks.join(',') + ')}}' : ''
+          ',content:destination=>__preview("div",null,' + blocks.join(',') + ')}' : ''
       )).filter(Boolean)
       return '\nimport {createElement as __preview} from "react"\nMDXContent.previews = {' + entries.join(',') + '}\n'
     },

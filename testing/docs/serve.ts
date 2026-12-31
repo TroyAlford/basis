@@ -7,6 +7,7 @@
  * readiness probe and `/*` falls back to the bundle for client-side routes.
  */
 import index from '../../libraries/docs/index.html'
+import preview from './preview.html'
 
 Bun.serve({
   development: process.env.NODE_ENV !== 'production',
@@ -15,5 +16,7 @@ Bun.serve({
   routes: {
     '/*': index,
     '/api/health': () => new Response('ok'),
+    '/preview-fixture': preview,
+    '/published': preview,
   },
 })

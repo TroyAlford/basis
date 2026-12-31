@@ -2,14 +2,15 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class HotkeyDocs extends DocumentationPage<Record<string, never>> {
-  static readonly introduction = (
+  static override readonly heading = 'Hotkey'
+  static override readonly introduction = (
     <p>By default, Hotkey listens on its immediate parent. Here, Mod+Shift+S saves when either button in the group has focus. Moving focus outside the group disables this binding.</p>
   )
 
   content() {
     return (
       <>
-        <h1>Hotkey</h1>
+        <h1>{HotkeyDocs.heading}</h1>
         <section>
           <h2>Local shortcuts</h2>
           {HotkeyDocs.introduction}

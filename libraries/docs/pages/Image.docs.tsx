@@ -11,7 +11,8 @@ interface State {
 }
 
 export class ImageDocs extends DocumentationPage<State> {
-  static readonly introduction = (
+  static override readonly heading = 'Image'
+  static override readonly introduction = (
     <p>The Image component provides a robust, accessible way to display images with built-in loading states, error handling, and intelligent caching. Built on the Component base class, it automatically manages image loading, provides fallbacks, and ensures proper accessibility attributes.</p>
   )
 
@@ -26,7 +27,7 @@ export class ImageDocs extends DocumentationPage<State> {
   content() {
     return (
       <>
-        <h1>Image</h1>
+        <h1>{ImageDocs.heading}</h1>
         <section>
           <h3>Interactive Demo</h3>
           <p>Try different alignment and sizing options to see how they affect the image:</p>

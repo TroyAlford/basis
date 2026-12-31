@@ -12,7 +12,8 @@ interface State {
 }
 
 export class TooltipDocs extends DocumentationPage<State> {
-  static readonly introduction = (
+  static override readonly heading = 'Tooltip'
+  static override readonly introduction = (
     <p>A <code>Tooltip</code> is a contextual information bubble shown next to an anchor element or its parent. It provides helpful descriptions, hints, or additional context without cluttering the main interface.</p>
   )
 
@@ -27,7 +28,7 @@ export class TooltipDocs extends DocumentationPage<State> {
   content() {
     return (
       <>
-        <h1>Tooltip</h1>
+        <h1>{TooltipDocs.heading}</h1>
         <section>
           {TooltipDocs.introduction}
           <p>For an explanation with links or controls, use <Link to="/components/help">Help</Link> or a <Link to="/components/link">link preview</Link>.</p>

@@ -2,14 +2,15 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class HTMLCommentDocs extends DocumentationPage<Record<string, never>> {
-  static readonly introduction = (
+  static override readonly heading = 'HTMLComment'
+  static override readonly introduction = (
     <p>Use HTMLComment to mark a position in the DOM without adding a visible element.</p>
   )
 
   content() {
     return (
       <>
-        <h1>HTMLComment</h1>
+        <h1>{HTMLCommentDocs.heading}</h1>
         <section>
           {HTMLCommentDocs.introduction}
           {Code.format(`

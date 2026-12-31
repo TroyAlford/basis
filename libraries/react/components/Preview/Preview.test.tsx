@@ -22,14 +22,18 @@ class Guide extends Component {
   content(): never { throw new Error('The destination must not mount') }
 }
 
+class ComponentPage extends Component {}
+
 class Wiki extends ApplicationBase {
   protected get routes() {
-    return { '/guide': { component: Guide } }
+    return { '/guide': { component: Guide }, '/ordinary': { component: ComponentPage } }
   }
 
-  protected resolvePreview(to: string, signal: AbortSignal) {
-    if (to === '/wiki/hero') return Promise.resolve({ content: 'Wiki entry', title: 'Hero' })
-    return super.resolvePreview(to, signal)
+  private hero = async () => ({ content: 'Wiki entry', title: 'Hero' })
+
+  protected resolvePreview(to: string) {
+    if (to === '/wiki/hero') return this.hero
+    return super.resolvePreview(to)
   }
 
   protected layout(content: ReactNode) {
@@ -38,6 +42,8 @@ class Wiki extends ApplicationBase {
         <Link to="/wiki/hero">Hero</Link>
         <Help to="/guide#saving" />
         <Link to="/guide#missing">Missing</Link>
+        <Link to="/ordinary">Ordinary</Link>
+        <Link to="https://example.org">External</Link>
         {content}
       </main>
     )
@@ -60,14 +66,22 @@ describe('Link previews', () => {
     )
     expect(renderToString(routes)).not.toContain('preview component')
     const { node } = await render(routes)
-    await waitFor(() => node.querySelector('.preview') !== null)
-    expect(node.querySelectorAll('.preview')).toHaveLength(1)
+    await waitFor(() => node.querySelector('[aria-expanded]') !== null)
+    expect(node.querySelectorAll('a[aria-expanded]')).toHaveLength(1)
+    const anchor = node.querySelector<HTMLAnchorElement>('a[href="/guide"]')
+    expect(anchor.parentElement).toBe(node)
+    anchor.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await waitFor(() => node.querySelector('[data-popup]') !== null)
+    expect(node.querySelector<HTMLAnchorElement>('a[href="/guide"]')).toBe(anchor)
+    anchor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    await waitFor(() => !node.querySelector('[data-popup]'))
+    expect(node.querySelector<HTMLAnchorElement>('a[href="/guide"]')).toBe(anchor)
     expect(node.querySelector('a[href="/guide#missing"]')?.parentElement).toBe(node)
     expect(node.querySelector('a[href="/other"]')?.parentElement).toBe(node)
   })
 
   test('a standalone Router discovers a routed page without mounting its component', async () => {
-    const { node } = await render(
+    const { root: node } = await render(
       <Router url="/">
         <Router.Route template="/"><Link to="/guide">Read</Link></Router.Route>
         <Router.Route template="/guide"><Guide /></Router.Route>
@@ -81,11 +95,18 @@ describe('Link previews', () => {
 
   test('application overrides can delegate to the routed section and skip unknown anchors', async () => {
     const { node, update } = await render(<Wiki url="/" />)
-    const [hero, missing] = node.querySelectorAll('a')
+    const hero = node.querySelector('a[href="/wiki/hero"]')
+    const missing = node.querySelector('a[href="/guide#missing"]')
+    for (const href of ['/guide#missing', '/ordinary', 'https://example.org']) {
+      const anchor = node.querySelector('a[href="' + href + '"]')
+      expect(anchor.parentElement).toBe(node.querySelector('main'))
+      expect(anchor.hasAttribute('aria-expanded')).toBe(false)
+    }
+    expect(node.querySelectorAll('.touch-preview')).toHaveLength(1)
     hero.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     await waitFor(() => node.textContent.includes('Wiki entry'))
     hero.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
-    const help = node.querySelector<HTMLButtonElement>('button[aria-label=Help]')
+    const help = node.querySelector<HTMLElement>('[aria-label="Help: Saving"]')
     help.click()
     await waitFor(() => node.textContent.includes('Save a draft'))
     expect(node.querySelector('[data-popup] strong')?.textContent).toBe('Saving')
@@ -127,7 +148,7 @@ describe('Link previews', () => {
   test('a late response cannot replace another target and failure leaves navigation available', async () => {
     const pending = Promise.withResolvers<LinkPreview>()
     const resolve: PreviewResolver = to => (to === '/old' ? pending.promise : Promise.reject(new Error('Offline')))
-    const { node, update } = await render(<Link preview={resolve} to="/old">Old</Link>)
+    const { root: node, update } = await render(<Link preview={resolve} to="/old">Old</Link>)
     const link = node.querySelector('a')
     link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     await waitFor(() => node.textContent.includes('Loading preview'))
@@ -144,8 +165,8 @@ describe('Link previews', () => {
   })
 
   test('a touch press opens local help and a second press closes it', async () => {
-    const { node } = await render(<Help label="Editing"><em>Keep your draft</em></Help>)
-    const button = node.querySelector('button')
+    const { root: node } = await render(<Help label="Editing"><em>Keep your draft</em></Help>)
+    const button = node.querySelector<HTMLElement>('[role=button]')
     button.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
     expect(node.querySelector('[data-popup]')).toBeNull()
     button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
@@ -159,20 +180,20 @@ describe('Link previews', () => {
 
   test('a touch preview leaves the link intact and dismisses on an outside press', async () => {
     const resolve = mock(() => ({ content: 'Details', title: 'Guide' }))
-    const { node, root } = await render(<Link preview={resolve} to="/guide">Guide</Link>)
+    const { root } = await render(<Link preview={resolve} to="/guide">Guide</Link>)
     document.body.append(root)
     try {
-      const link = node.querySelector('a')
-      const button = node.querySelector('button')
+      const link = root.querySelector('a')
+      const button = root.querySelector('button')
       expect(link.getAttribute('href')).toBe('/guide')
       expect(link.getAttribute('aria-expanded')).toBe('false')
       button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
       button.click()
-      await waitFor(() => node.textContent.includes('Details'))
+      await waitFor(() => root.textContent.includes('Details'))
       expect(link.getAttribute('aria-expanded')).toBe('true')
       document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
       await waitFor(() => link.getAttribute('aria-expanded') === 'false')
-      expect(node.querySelector('[data-popup]')).toBeNull()
+      expect(root.querySelector('[data-popup]')).toBeNull()
       expect(resolve).toHaveBeenCalledTimes(1)
     } finally {
       root.remove()
@@ -181,7 +202,7 @@ describe('Link previews', () => {
 
   test('keyboard focus can enter a preview, activate its action and return on Escape', async () => {
     const action = mock()
-    const { node, root } = await render(
+    const { root } = await render(
       <Help
         resolve={() => ({ actions: <Button onActivate={action}>Try it</Button>, content: 'Example', title: 'Guide' })}
         to="/guide"
@@ -189,16 +210,16 @@ describe('Link previews', () => {
     )
     document.body.append(root)
     try {
-      const trigger = node.querySelector('button')
+      const trigger = root.querySelector<HTMLElement>('[role=button]')
       trigger.focus()
-      await waitFor(() => node.querySelectorAll('button').length === 2)
-      const control = node.querySelectorAll('button')[1]
+      await waitFor(() => root.querySelector('button') !== null)
+      const control = root.querySelector('button')
       control.focus()
       await Simulate.pressKey(control, Keyboard.Enter)
       expect(action).toHaveBeenCalledTimes(1)
-      expect(node.querySelector('a')?.target).toBe('_blank')
+      expect(root.querySelector('[data-popup] a')?.getAttribute('target')).toBe('_blank')
       await Simulate.pressKey(control, Keyboard.Escape)
-      await waitFor(() => !node.querySelector('[data-popup]'))
+      await waitFor(() => !root.querySelector('[data-popup]'))
       expect(document.activeElement).toBe(trigger)
     } finally {
       root.remove()

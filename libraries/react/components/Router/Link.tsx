@@ -79,7 +79,7 @@ export class Link extends Component<Props> {
     }
 
     // With no Router (for example a statically built page), let the anchor navigate natively.
-    if (!hasNavigateHandler()) return
+    if (!hasNavigateHandler(this.props.to)) return
 
     event.preventDefault()
     ensureNavigateRequestListener()
@@ -90,12 +90,12 @@ export class Link extends Component<Props> {
     const link = super.render()
     const { preview, rel, target, to } = this.props
     const resolver = preview ?? (this.#mounted && this.context?.(to))
-    if (!resolver) return link
     return (
       <Preview
         anchorPoint={this.props.previewAnchorPoint}
         destination={<Link preview={false} rel={rel} target={target} to={to}>Open link</Link>}
-        preview={resolver}
+        nodeRef={this.nodeRef}
+        preview={resolver || undefined}
         to={to}
       >
         {link}

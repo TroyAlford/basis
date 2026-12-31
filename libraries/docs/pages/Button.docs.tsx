@@ -9,7 +9,8 @@ interface State {
 }
 
 export class ButtonDocs extends DocumentationPage<State> {
-  static readonly introduction = (
+  static override readonly heading = 'Button'
+  static override readonly introduction = (
     <p>The Button component provides a unified interaction pattern that handles both mouse clicks and keyboard navigation automatically. Built on the Component base class, it delivers predictable structure, excellent TypeScript ergonomics, and first-class accessibility out of the box.</p>
   )
 
@@ -42,7 +43,7 @@ export class ButtonDocs extends DocumentationPage<State> {
 
     return (
       <>
-        <h1>Button</h1>
+        <h1>{ButtonDocs.heading}</h1>
         <section>
           {ButtonDocs.introduction}
           <p>Every Button automatically supports Enter and Space key activation, includes proper ARIA attributes, and follows the library's design principles for consistent behavior across your application.</p>

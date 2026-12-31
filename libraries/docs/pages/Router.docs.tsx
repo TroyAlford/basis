@@ -7,7 +7,8 @@ interface GuardState {
 }
 
 export class RouterDocs extends DocumentationPage<GuardState> {
-  static readonly introduction = (
+  static override readonly heading = 'Router'
+  static override readonly introduction = (
     <p>The Router component provides client-side routing capabilities for single-page applications. Built on the Component base class, it delivers predictable routing behavior, excellent TypeScript ergonomics, and seamless integration with the browser's history API.</p>
   )
 
@@ -35,7 +36,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
   content() {
     return (
       <>
-        <h1>Router</h1>
+        <h1>{RouterDocs.heading}</h1>
         <section>
           {RouterDocs.introduction}
           <p>Router works together with Link components to create a complete navigation system that handles both programmatic navigation and user interactions while maintaining proper browser history state.</p>

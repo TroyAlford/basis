@@ -46,6 +46,26 @@ describe('testing/docs', () => {
     })
   })
 
+  test('uses the registered article URL for fragments and leaves resources to the browser', async () => {
+    await app.visit('/preview-fixture', { ...NETWORK }, async page => {
+      const link = page.getByRole('link', { name: 'Read guide' })
+      await link.hover()
+      const fragment = page.getByRole('group', { name: 'Preview' }).getByRole('link', { name: 'Details' })
+      expect(await fragment.getAttribute('href')).toBe('/published#details')
+      await fragment.click()
+      await page.waitForURL('**/published#details')
+      const section = page.getByRole('link', { name: 'Jump to details' })
+      await section.hover()
+      await page.getByRole('group', { name: 'Preview' }).getByText('Detailed instructions.').waitFor()
+      await page.keyboard.press('Escape')
+      const resource = page.getByRole('link', { name: 'Health check' })
+      const response = page.waitForResponse('**/api/health')
+      await resource.click()
+      expect((await response).status()).toBe(200)
+      await page.waitForURL('**/api/health')
+    })
+  })
+
   test('previews an article and section, keeps the link interactive and navigates normally', async () => {
     await app.visit('/components/router', { ...NETWORK }, async page => {
       const article = page.getByRole('link', { exact: true, name: 'Installation' }).last()
@@ -80,8 +100,9 @@ describe('testing/docs', () => {
 
   test('uses consistent sidebar links and previews the interactive page introduction', async () => {
     await app.visit('/components/button', { ...NETWORK }, async page => {
-      const links = page.locator('nav.links .entries li > .preview > a')
+      const links = page.locator('nav.links .entries li > a')
       await links.first().waitFor()
+      await page.locator('nav.links .entries li > a[aria-expanded]').first().waitFor()
       expect(await links.count()).toBe(await page.locator('nav.links .entries a').count())
       const article = links.filter({ hasText: 'Installation' })
       const component = page.locator('nav.links a[href="/components/button"]')
@@ -92,7 +113,7 @@ describe('testing/docs', () => {
       await article.hover()
       await panel.getByText('Installation', { exact: true }).waitFor()
       await links.filter({ hasText: 'OAuth Preview' }).hover()
-      await panel.getByText('OAuth Preview', { exact: true }).waitFor()
+      await panel.getByText('OAuth browser preview', { exact: true }).waitFor()
       await page.locator('[data-popup-anchor-point="right"][data-popup-arrow="true"]').waitFor()
       expect(await panel.textContent()).toContain('controlled preview provider')
       await panel.getByRole('link', { name: 'Open link' }).hover()
@@ -127,7 +148,7 @@ describe('testing/docs', () => {
     await app.visit('/components/help', { ...NETWORK }, async page => {
       const input = page.getByPlaceholder('draft-slug')
       await input.fill('example-draft')
-      await page.getByRole('button', { name: 'Choosing a slug' }).focus()
+      await page.getByRole('button', { name: 'Help: String and naming' }).focus()
       await page.getByText('String and naming', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
       await page.getByRole('button', { name: 'Draft status' }).focus()
@@ -148,7 +169,11 @@ describe('testing/docs', () => {
       const dialog = page.locator('dialog[open]')
       const input = dialog.getByPlaceholder('slug')
       await input.fill('draft-slug')
-      const help = dialog.getByRole('button', { name: 'Choosing a slug' })
+      const help = dialog.getByRole('button', { name: 'Help: String and naming' })
+      const notes = dialog.getByRole('button', { name: 'Help: TextEditor' })
+      await notes.focus()
+      await dialog.getByText('TextEditor', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
       await help.focus()
       const article = dialog.getByRole('link', { name: 'Read more (new tab)' })
       await dialog.getByText('String and naming', { exact: true }).waitFor()

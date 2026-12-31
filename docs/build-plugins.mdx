@@ -40,10 +40,10 @@ class Application extends ApplicationBase {
 For application data, override `resolvePreview` on the application. Return a title and rich content with optional actions. Delegate other destinations to the Router through `super`.
 
 ```tsx
-protected resolvePreview(to: string, signal: AbortSignal) {
-  if (to.startsWith('/wiki/')) return this.loadArticlePreview(to, signal)
-  return super.resolvePreview(to, signal)
+protected resolvePreview(to: string) {
+  if (to.startsWith('/wiki/')) return this.loadArticlePreview
+  return super.resolvePreview(to)
 }
 ```
 
-Resolution starts on interaction. A missing excerpt leaves the link available without opening a panel. The Link and Help pages in the component gallery demonstrate previews, resolver overrides and contextual assistance.
+Return a stable resolver for matching resources. It receives the destination and an AbortSignal on interaction. A missing excerpt leaves the link available without opening a panel. The Link and Help pages in the component gallery demonstrate previews, resolver overrides and contextual assistance.

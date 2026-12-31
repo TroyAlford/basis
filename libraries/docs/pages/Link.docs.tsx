@@ -3,14 +3,15 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class LinkDocs extends DocumentationPage {
-  static readonly introduction = (
+  static override readonly heading = 'Link'
+  static override readonly introduction = (
     <p>Use <code>Link</code> to navigate to a destination. Hover or focus a link to preview a routed article or section before opening it.</p>
   )
 
   content() {
     return (
       <>
-        <h1>Link</h1>
+        <h1>{LinkDocs.heading}</h1>
         <section>
           {LinkDocs.introduction}
           <p>Try <Link to="/installation">Installation</Link> for the article introduction, or <Link to="/installation#host-capabilities">Host capabilities</Link> for the section. Both use the same destination for the preview and the full page.</p>
@@ -47,9 +48,9 @@ export class LinkDocs extends DocumentationPage {
             }
 
             class Application extends ApplicationBase {
-              protected resolvePreview(to: string, signal: AbortSignal) {
-                if (to.startsWith('/people/')) return resolveProfile(to, signal)
-                return super.resolvePreview(to, signal)
+              protected resolvePreview(to: string) {
+                if (to.startsWith('/people/')) return resolveProfile
+                return super.resolvePreview(to)
               }
             }
 

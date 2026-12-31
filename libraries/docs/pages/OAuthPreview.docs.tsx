@@ -23,7 +23,8 @@ interface State {
  * and an unsettled attempt can be cancelled explicitly.
  */
 export class OAuthPreviewDocs extends DocumentationPage<State> {
-  static readonly introduction = (
+  static override readonly heading = 'OAuth browser preview'
+  static override readonly introduction = (
     <p>This page exercises the real Basis OAuth popup against a controlled preview provider. The identity below always comes from the server session, never from the browser completion message.</p>
   )
 
@@ -97,7 +98,7 @@ export class OAuthPreviewDocs extends DocumentationPage<State> {
       : null
     return (
       <article>
-        <h1>OAuth browser preview</h1>
+        <h1>{OAuthPreviewDocs.heading}</h1>
         {OAuthPreviewDocs.introduction}
         <label>
           <input

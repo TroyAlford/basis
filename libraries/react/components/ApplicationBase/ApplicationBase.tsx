@@ -9,7 +9,7 @@ import type { ComponentProps } from '../Component/Component'
 import { Component } from '../Component/Component'
 import { HotkeyManager } from '../Hotkey/HotkeyManager'
 import { OverlayProvider } from '../OverlayProvider/OverlayProvider'
-import type { PreviewResolver } from '../Preview/Preview'
+import type { PreviewSource } from '../Preview/Preview'
 import { PreviewContext } from '../Preview/Preview'
 import { Router } from '../Router/Router'
 
@@ -181,22 +181,16 @@ export class ApplicationBase<
   }
 
   /**
-   * Resolve a destination on demand. Override for application resources and delegate to super for articles.
+   * Discover a preview without starting I/O. Return a stable resolver for application resources
+   * and delegate other destinations to super for routed articles.
    * @param to - Destination including any fragment.
-   * @param signal - Aborted when the preview is dismissed or retargeted.
-   * @returns The destination preview, if available.
+   * @returns Static metadata, a lazy resolver or undefined.
    */
-  protected resolvePreview(to: string, signal: AbortSignal): ReturnType<PreviewResolver> {
-    return this.#router.current?.resolvePreview(to, signal)
-  }
-
-  private resolveResource: PreviewResolver = (to, signal) => this.resolvePreview(to, signal)
-
-  // Static metadata is safe to inspect during render. Application lookups wait for interaction.
-  private preview = (to: string) => {
-    if (this.resolvePreview !== ApplicationBase.prototype.resolvePreview) return this.resolveResource
+  protected resolvePreview(to: string): ReturnType<PreviewSource> {
     return this.#router.current?.resolvePreview(to)
   }
+
+  private preview: PreviewSource = to => this.resolvePreview(to)
 
   /**
    * Renders the routes.

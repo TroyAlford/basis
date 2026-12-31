@@ -10,13 +10,16 @@ export class NavigateRequestEvent extends CustomEvent<{ url: string }> {
 type NavigateHandler = (url: string) => Promise<boolean>
 
 let navigateHandler: NavigateHandler | null = null
+let ownsDestination: (to: string) => boolean
 
 /**
  * Registers the handler that performs client-side navigation.
  * @param handler Function invoked when a {@link NavigateRequestEvent} is dispatched
+ * @param owns Whether the mounted router owns this destination.
  */
-export function registerNavigateHandler(handler: NavigateHandler): void {
+export function registerNavigateHandler(handler: NavigateHandler, owns: (to: string) => boolean): void {
   navigateHandler = handler
+  ownsDestination = owns
 }
 
 /**
@@ -24,10 +27,11 @@ export function registerNavigateHandler(handler: NavigateHandler): void {
  *
  * A {@link Link} only intercepts a click when a Router is present; with no
  * handler (for example a statically built page), the browser navigates normally.
- * @returns True when a navigate handler is registered.
+ * @param to - Requested destination.
+ * @returns True when a mounted router owns the destination.
  */
-export function hasNavigateHandler(): boolean {
-  return navigateHandler !== null
+export function hasNavigateHandler(to: string): boolean {
+  return navigateHandler !== null && ownsDestination(to)
 }
 
 /**

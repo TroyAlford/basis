@@ -75,13 +75,13 @@ describe('pluginMarkdown', () => {
       const { default: article } = await import('data:text/javascript,' + encodeURIComponent(source))
       const { previews } = article
       expect(previews[''].title).toBe('Guide')
-      expect(previews[''].content.props.children.props.children).toContain('Introduction.')
-      const first = previews.saving.content.props.children.props.children
+      expect(previews[''].content('/docs/renamed').props.children.props.children).toContain('Introduction.')
+      const first = previews.saving.content('/docs/renamed').props.children.props.children
       expect(first[1].type).toBe('strong')
       expect(first[1].props.children).toBe('Save')
-      expect(first[3].props.href).toBe('/docs/guide#saving-2')
+      expect(first[3].props.href).toBe('/docs/renamed#saving-2')
       expect(first).not.toContain('Other text')
-      const chosen = previews['saving-2'].content.props.children.props.children
+      const chosen = previews['saving-2'].content('/docs/renamed').props.children.props.children
       expect(chosen[0].props.alt).toBe('Example')
       expect(chosen[2].props.children).toBe('more')
       expect(chosen).not.toContain('Other text')

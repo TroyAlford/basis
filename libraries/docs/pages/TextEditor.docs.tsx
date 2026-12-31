@@ -14,7 +14,8 @@ interface State {
 }
 
 export class TextEditorDocs extends DocumentationPage<State> {
-  static readonly introduction = (
+  static override readonly heading = 'TextEditor'
+  static override readonly introduction = (
     <p>TextEditor is a powerful text input component that extends the Editor base class to provide flexible text editing capabilities. It automatically handles single-line and multi-line input, with support for auto-growing textareas and customizable text wrapping.</p>
   )
 
@@ -33,7 +34,7 @@ export class TextEditorDocs extends DocumentationPage<State> {
   content() {
     return (
       <>
-        <h1>TextEditor</h1>
+        <h1>{TextEditorDocs.heading}</h1>
         <section>
           {TextEditorDocs.introduction}
         </section>

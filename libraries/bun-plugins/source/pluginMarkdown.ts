@@ -30,7 +30,9 @@ interface MarkdownNode {
  */
 function addImport(tree: MarkdownNode, source: string): void {
   const parsed = unified().use(remarkParse).use(remarkMdx).parse(source)
-  tree.children?.unshift(parsed.children[0] as MarkdownNode)
+  if (!('children' in parsed) || !Array.isArray(parsed.children)) return
+  const [statement] = parsed.children
+  if (statement?.type === 'mdxjsEsm') tree.children?.unshift(statement)
 }
 
 /** Options for the Markdown/MDX loader. */
@@ -144,9 +146,7 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
     setup(build: PluginBuilder) {
       build.onLoad({ filter: /\.mdx?$/ }, async args => {
         const body = splitFrontMatter(await Bun.file(args.path).text()).body
-        const root = options.docsRoot ?? inferDocsRoot(args.path)
-        const articlePath = root ? resolveDocsHref(args.path, args.path, root, options.route ?? '/') : null
-        const previews = markdownPreviews(articlePath ?? '')
+        const previews = markdownPreviews()
         const compiled = await compile(body, {
           outputFormat: 'program',
           rehypePlugins: [previews.plugin, rehypeDocsLinks],

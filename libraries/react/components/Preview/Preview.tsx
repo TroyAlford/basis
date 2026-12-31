@@ -4,7 +4,6 @@ import { Popup } from '../../mixins/Popup'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { Keyboard } from '../../types/Keyboard'
 import type { Mixin } from '../../types/Mixin'
-import { focusBoundary } from '../../utilities/focusBoundary'
 import { Component } from '../Component/Component'
 
 import './Preview.styles.ts'
@@ -26,7 +25,7 @@ export type PreviewResolver = (
 ) => LinkPreview | undefined | Promise<LinkPreview | undefined>
 
 /** Discover static metadata or defer an application lookup until interaction. */
-type PreviewSource = (to: string) => LinkPreview | PreviewResolver | undefined
+export type PreviewSource = (to: string) => LinkPreview | PreviewResolver | undefined
 
 /** Internal bridge between the router, application layout and dialogs. */
 export const PreviewContext = React.createContext<PreviewSource | undefined>(undefined)
@@ -79,7 +78,7 @@ interface Props {
   /** A Help button opens on activation, while a link still navigates. */
   help?: boolean,
   /** Local content or a lazy resolver. */
-  preview: LinkPreview | PreviewResolver,
+  preview?: LinkPreview | PreviewResolver,
   /** Destination, including any fragment. */
   to: string,
 }
@@ -90,7 +89,7 @@ interface State {
 }
 
 /** Shared interaction boundary. The popup is a sibling of the trigger, outside its activation target. */
-export class Preview extends Component<Props, HTMLSpanElement, State> {
+export class Preview extends Component<Props, HTMLElement, State> {
   static displayName = 'Preview'
 
   #controller?: AbortController
@@ -99,16 +98,20 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   #toggleClosed = false
   #trigger: HTMLElement | null = null
 
-  get tag(): 'span' { return 'span' }
+  readonly #panel = React.createRef<HTMLDivElement>()
+  readonly #touch = React.createRef<HTMLButtonElement>()
 
   get defaultState(): State { return { value: null } }
 
   private get isOpen(): boolean { return this.state.value !== null }
 
-  get attributes() {
+  /**
+   * The trigger, optional touch control and panel remain siblings.
+   * @returns Shared pointer and keyboard handlers.
+   */
+  private get interactions() {
     return {
-      ...super.attributes,
-      onBlur: focusBoundary(this.close),
+      onBlur: this.blur,
       onFocus: this.focus,
       onKeyDown: this.keyDown,
       onPointerDown: this.pointerDown,
@@ -132,11 +135,26 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
   }
 
   /**
+   * Treat the trigger and its interactive siblings as one focus boundary.
+   * @param target - Pointer or focus destination.
+   * @returns Whether the destination belongs to this preview.
+   */
+  private contains(target: EventTarget | null | undefined): boolean {
+    return target instanceof Node && Boolean(
+      this.rootNode?.contains(target) || this.#panel.current?.contains(target) || this.#touch.current?.contains(target),
+    )
+  }
+
+  private blur = (event: React.FocusEvent): void => {
+    if (!this.contains(event.relatedTarget)) this.close()
+  }
+
+  /**
    * Outside presses dismiss even when the target cannot receive focus.
    * @param event - Pointer press anywhere in the document.
    */
   private outside = (event: PointerEvent): void => {
-    if (!this.rootNode?.contains(event.target as Node)) this.close()
+    if (!this.contains(event.target)) this.close()
   }
 
   /**
@@ -198,17 +216,17 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
     this.open()
   }
 
-  private leave = (): void => {
+  private leave = (event: React.PointerEvent): void => {
+    if (this.contains(event.relatedTarget)) return
     this.#hover = false
-    const root = this.rootNode
-    if (!root?.contains(root.ownerDocument.activeElement)) this.close()
+    if (!this.contains(this.rootNode?.ownerDocument.activeElement)) this.close()
   }
 
   private pointerDown = (event: React.PointerEvent): void => {
     this.#pointer = true
-    if (event.target instanceof HTMLButtonElement && event.target.parentElement === this.rootNode) {
+    if (event.currentTarget === this.#touch.current || (this.props.help && event.currentTarget === this.rootNode)) {
       this.#toggleClosed = this.isOpen && !this.#hover
-      this.#trigger = event.target
+      this.#trigger = event.currentTarget as HTMLElement
     }
   }
 
@@ -219,6 +237,13 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
 
   private keyDown = (event: React.KeyboardEvent): void => {
     this.#pointer = false
+    const help = this.props.help && event.currentTarget === this.rootNode
+    if (help && (event.key === Keyboard.Enter || event.key === Keyboard.Space)) {
+      event.preventDefault()
+      event.stopPropagation()
+      this.open()
+      return
+    }
     if (event.key === Keyboard.Enter && event.target instanceof Element && event.target.closest('a, button')) {
       event.stopPropagation()
     }
@@ -229,8 +254,8 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
     event.preventDefault()
     event.stopPropagation()
     const root = this.rootNode
-    const trigger = this.#trigger ?? root?.firstElementChild
-    if (trigger instanceof HTMLElement && root?.contains(root.ownerDocument.activeElement)) trigger.focus()
+    const trigger = this.#trigger ?? root
+    if (trigger instanceof HTMLElement && this.contains(root?.ownerDocument.activeElement)) trigger.focus()
     this.close()
   }
 
@@ -244,17 +269,21 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
       children.props.onClick?.(event)
     }
     if (event.defaultPrevented) return
+    if (this.props.help && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return
+    event.preventDefault()
     if (this.#toggleClosed) this.close()
     else this.open()
     this.#toggleClosed = false
     this.#pointer = false
   }
 
-  content(): React.ReactNode {
+  render(): React.ReactNode {
     const { anchorPoint, children, destination, help, preview } = this.props
-    const anchor = this.rootNode?.firstElementChild
+    if (!preview) return children
+    const anchor = this.rootNode
     const expanded = this.isOpen
     const attributes = {
+      ...this.interactions,
       'aria-expanded': expanded,
       ...(help ? { onClick: this.activate } : {}),
     }
@@ -266,6 +295,8 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
         {trigger}
         {!help && (
           <button
+            ref={this.#touch}
+            {...this.interactions}
             aria-expanded={expanded}
             aria-label="Preview link"
             className="touch-preview"
@@ -278,10 +309,12 @@ export class Preview extends Component<Props, HTMLSpanElement, State> {
         {this.isOpen && anchor instanceof HTMLElement && (
           <PreviewPanel
             constrainHeight
+            {...this.interactions}
             anchorPoint={anchorPoint ?? (help ? AnchorPoint.BottomStart : AnchorPoint.TopStart)}
             anchorTo={anchor}
             arrow={!help}
             destination={destination}
+            nodeRef={this.#panel}
             value={typeof preview === 'function' ? this.state.value : preview}
           />
         )}

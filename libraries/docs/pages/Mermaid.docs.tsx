@@ -84,14 +84,15 @@ const GALLERY: readonly { readonly source: string, readonly title: string }[] = 
 ]
 
 export class MermaidDocs extends DocumentationPage<Record<string, never>> {
-  static readonly introduction = (
+  static override readonly heading = 'Mermaid'
+  static override readonly introduction = (
     <p>The Mermaid component renders Mermaid source with <code>beautiful-mermaid</code>. Rendering is synchronous and DOM-free, so server rendering emits the final SVG — there is no lazy runtime, no client bootstrap, and no network at render time.</p>
   )
 
   content() {
     return (
       <>
-        <h1>Mermaid</h1>
+        <h1>{MermaidDocs.heading}</h1>
         <section>
           <h2>Overview</h2>
           {MermaidDocs.introduction}

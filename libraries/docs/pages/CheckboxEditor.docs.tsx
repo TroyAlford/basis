@@ -10,7 +10,8 @@ interface State {
 }
 
 export class CheckboxEditorDocs extends DocumentationPage<State> {
-  static readonly introduction = (
+  static override readonly heading = 'CheckboxEditor'
+  static override readonly introduction = (
     <p>The CheckboxEditor component provides a flexible, accessible checkbox input that extends the Editor base class. It uses custom square icons for visual representation while maintaining full accessibility with a hidden native checkbox.</p>
   )
 
@@ -27,7 +28,7 @@ export class CheckboxEditorDocs extends DocumentationPage<State> {
   content() {
     return (
       <>
-        <h1>CheckboxEditor</h1>
+        <h1>{CheckboxEditorDocs.heading}</h1>
         <Section title="Interactive Demo">
           {CheckboxEditorDocs.introduction}
           <div style={{ display: 'grid', gap: '2rem', gridTemplateColumns: '300px 1fr' }}>
