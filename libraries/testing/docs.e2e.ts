@@ -72,6 +72,26 @@ describe('testing/docs', () => {
     })
   })
 
+  test('previews the same article from a Markdown link and the sidebar', async () => {
+    await app.visit('/server/authoring', { ...NETWORK }, async page => {
+      const link = page.locator('main a[href="/server/schema"]')
+      const panel = page.getByRole('group', { name: 'Preview' })
+      await page.waitForFunction(() => (
+        document.querySelectorAll('main pre.shiki').length > 0
+        && document.querySelectorAll('main pre:not(.shiki) > code').length === 0
+      ))
+      await link.hover()
+      await panel.waitFor()
+      const excerpt = await panel.textContent()
+      expect(excerpt).toContain('Schema Inspection & Planning')
+      await page.locator('nav a[href="/server/schema"]').hover()
+      await panel.waitFor()
+      expect(await panel.textContent()).toBe(excerpt)
+      await link.click()
+      await page.waitForURL('**/server/schema')
+    })
+  })
+
   test('contextual help inside an editor leaves its draft and dialog intact', async () => {
     await app.visit('/components/dialog', { ...NETWORK }, async page => {
       await page.getByRole('button', { name: 'Dialog.editor (dirty guard)' }).click()

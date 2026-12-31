@@ -11,19 +11,28 @@ describe('pluginMarkdown', () => {
     mkdirSync(docs)
 
     try {
-      writeFileSync(join(docs, 'index.mdx'), '# Home\n\n[Install](./installation.mdx)\n')
+      writeFileSync(join(docs, 'index.mdx'), [
+        '# Home',
+        '',
+        '[Install](./installation.mdx#setup "Setup") [Guide](/guide) [External](https://example.org) [Jump](#home)',
+      ].join('\n'))
       writeFileSync(join(docs, 'installation.mdx'), '# Installation\n')
 
       const result = await Bun.build({
         entrypoints: [join(docs, 'index.mdx')],
-        external: ['react/jsx-runtime'],
+        external: ['basis/react', 'react/jsx-runtime'],
         plugins: [pluginMarkdown({ docsRoot: docs })],
         target: 'bun',
       })
 
       expect(result.success).toBe(true)
       const code = await result.outputs[0].text()
-      expect(code).toContain('"/installation"')
+      expect(code).toContain('from "basis/react"')
+      expect(code).toContain('to: "/installation#setup"')
+      expect(code).toContain('title: "Setup"')
+      expect(code).toContain('to: "/guide"')
+      expect(code).toContain('href: "https://example.org"')
+      expect(code).toContain('href: "#home"')
       expect(code).not.toContain('./installation.mdx')
     } finally {
       rmSync(root, { force: true, recursive: true })
