@@ -92,7 +92,7 @@ export class Router extends Component<Props> {
     const basisIndex = Router.current ? Router.current.#historyIndex + 1 : (Router.#historyIndexFromState() ?? 0) + 1
     window.history.pushState({ [HISTORY_BASIS_INDEX]: basisIndex }, '', url)
     if (Router.current) Router.current.#historyIndex = basisIndex
-    Router.#handleNavigationScrolling(url)
+    if (!Router.current) Router.#handleNavigationScrolling(url)
     window.dispatchEvent(new NavigateEvent(url))
   }
 
@@ -109,11 +109,11 @@ export class Router extends Component<Props> {
       const targetId = hash.slice(1)
       const targetElement = document.getElementById(targetId)
       if (targetElement) {
-        targetElement.scrollIntoView({ behavior: 'smooth' })
+        targetElement.scrollIntoView()
+        return
       }
-    } else {
-      window.scrollTo({ top: 0 })
     }
+    window.scrollTo({ top: 0 })
   }
 
   static get serverSide() { return typeof window === 'undefined' }
@@ -199,7 +199,9 @@ export class Router extends Component<Props> {
     window.addEventListener('beforeunload', this.#handleBeforeUnload)
     this.forceUpdate(() => {
       if (!window.location.hash) return
-      requestAnimationFrame(() => Router.#handleNavigationScrolling(window.location.href))
+      requestAnimationFrame(() => {
+        if (!window.scrollY) Router.#handleNavigationScrolling(window.location.href)
+      })
     })
   }
 
@@ -216,10 +218,17 @@ export class Router extends Component<Props> {
   #handleNavigateEvent = (): void => {
     this.#lastAcceptedPathSearch = Router.windowURL
     this.#historyIndex = Router.#historyIndexFromState() ?? this.#historyIndex
-    this.forceUpdate()
-    if (typeof window !== 'undefined') {
-      Router.#handleNavigationScrolling(window.location.href)
-    }
+    this.forceUpdate(() => {
+      const { hash, href } = window.location
+      if (!hash) {
+        Router.#handleNavigationScrolling(href)
+        return
+      }
+      // Heading IDs added by the page's MutationObserver are available before paint.
+      requestAnimationFrame(() => {
+        if (window.location.href === href) Router.#handleNavigationScrolling(href)
+      })
+    })
   }
 
   #clearPopstateIgnoreFallbackTimeout(): void {
@@ -239,7 +248,6 @@ export class Router extends Component<Props> {
       this.#lastAcceptedPathSearch = Router.windowURL
       this.#pendingPopstateRenderPathSearch = null
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
       return
     }
 
@@ -249,7 +257,6 @@ export class Router extends Component<Props> {
     if (attempted === this.#lastAcceptedPathSearch) {
       this.#historyIndex = attemptedIndex ?? this.#historyIndex
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
       return
     }
 
@@ -284,7 +291,6 @@ export class Router extends Component<Props> {
       Router.#commitNavigation(attempted)
     } else {
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
     }
   }
 
@@ -308,7 +314,6 @@ export class Router extends Component<Props> {
       )
       this.#pendingPopstateRenderPathSearch = null
       this.forceUpdate()
-      Router.#handleNavigationScrolling(window.location.href)
       return
     }
 

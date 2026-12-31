@@ -29,7 +29,7 @@ async function waitForHighlightedCode(page: Page): Promise<void> {
   await page.waitForFunction(() => {
     const codes = Array.from(document.querySelectorAll('.code.component'))
     const fences = document.querySelectorAll('.documentation-shell main pre:not(.shiki) > code')
-    return codes.length > 0
+    return document.querySelector('.documentation-shell main pre.shiki') !== null
       && codes.every(code => code.querySelector('pre.shiki') !== null)
       && fences.length === 0
   }, undefined, { timeout: 30_000 })
@@ -69,7 +69,12 @@ describe('testing/docs', () => {
       expect(await panel.isVisible()).toBe(true)
       await section.click()
       await page.waitForURL('**/installation#host-capabilities')
-      await page.locator('#host-capabilities').waitFor()
+      await page.waitForFunction(() => {
+        const heading = document.getElementById('host-capabilities')
+        if (!heading) return false
+        const { top } = heading.getBoundingClientRect()
+        return top >= 0 && top < window.innerHeight
+      })
     })
   })
 
@@ -103,10 +108,7 @@ describe('testing/docs', () => {
     await app.visit('/server/authoring', { ...NETWORK }, async page => {
       const link = page.locator('main a[href="/server/schema"]')
       const panel = page.getByRole('group', { name: 'Preview' })
-      await page.waitForFunction(() => (
-        document.querySelectorAll('main pre.shiki').length > 0
-        && document.querySelectorAll('main pre:not(.shiki) > code').length === 0
-      ))
+      await waitForHighlightedCode(page)
       await link.hover()
       await panel.waitFor()
       const excerpt = await panel.textContent()
@@ -213,6 +215,29 @@ describe('testing/docs', () => {
         return link ? getComputedStyle(link).opacity !== '0' : false
       })
       expect(Number(await anchor.evaluate(element => getComputedStyle(element).opacity))).toBeGreaterThan(0)
+    })
+  })
+
+  test('resets document scroll on navigation and lets reload restore the reading position', async () => {
+    await app.visit('/server/authorization', { ...NETWORK }, async page => {
+      await waitForHighlightedCode(page)
+      await page.evaluate(async () => {
+        await document.fonts.ready
+        window.scrollTo(0, document.documentElement.scrollHeight)
+      })
+      const bottom = await page.evaluate(() => window.scrollY)
+      expect(bottom).toBeGreaterThan(0)
+      // eslint-disable-next-line @basis/no-direct-application-navigation -- Reload needs the same history entry.
+      await page.reload()
+      await waitForHighlightedCode(page)
+      await page.evaluate(async () => { await document.fonts.ready })
+      await page.waitForFunction(() => window.scrollY > 0)
+      expect(await page.evaluate(() => window.scrollY)).toBe(bottom)
+      const schema = page.locator('main a[href="/server/schema"]')
+      await schema.click()
+      await page.waitForURL('**/server/schema')
+      await page.locator('main h1').filter({ hasText: 'Schema Inspection & Planning' }).waitFor()
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
     })
   })
 
@@ -388,18 +413,7 @@ describe('testing/docs', () => {
       await matchScreenshot(page.locator('.icon-grid'), 'icon grid', {
         maxDiffPixelRatio: 0.01,
       })
-      await page.addStyleTag({
-        content: `
-          html, body, #root, .documentation-shell.component {
-            height: auto !important;
-            overflow: visible !important;
-          }
-          .documentation-shell.component > main, .documentation-shell.component > nav.links,
-          .documentation-shell.component > nav.links > .entries {
-            overflow: visible !important;
-          }
-        `,
-      })
+      await releaseShell(page)
       await waitForHighlightedCode(page)
       await matchScreenshot(page, 'full page', {
         maxDiffPixelRatio: 0.02,
@@ -573,20 +587,19 @@ describe('testing/docs', () => {
   })
 
   /**
-   * Release the fixed documentation shell so a full-page capture is the whole
-   * page rather than the viewport. Shared by the Mermaid captures.
-   * @param page - The page whose shell to release.
+   * Include the full sidebar with the document in full-page captures.
+   * @param page - The documentation page.
    */
   async function releaseShell(page: Page): Promise<void> {
     await page.addStyleTag({
       content: `
-        html, body, #root, .documentation-shell.component {
-          height: auto !important;
-          overflow: visible !important;
+        .documentation-shell.component > nav.links {
+          align-self: stretch;
+          height: auto;
+          overflow: visible;
+          position: static;
         }
-        .documentation-shell.component > main, .documentation-shell.component > nav.links {
-          overflow: visible !important;
-        }
+        .documentation-shell.component > nav.links > .entries { overflow: visible; }
       `,
     })
   }

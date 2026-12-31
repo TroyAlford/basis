@@ -162,6 +162,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
             // With query parameters
             await Router.navigate('/search?q=react&page=2')
           `)}
+          <p>New navigations scroll to the top of the document or to the requested heading after the destination renders. The browser handles scroll restoration on reload and history traversal.</p>
           <p>A route component may expose <code>dirty: boolean</code> for automatic unsaved-changes confirmation, or implement <code>onBeforeNavigate(url)</code> for custom navigation control. If both exist, <code>onBeforeNavigate</code> runs first and overrides the default dirty dialog when it returns a value (including <code>true</code> to allow leaving without prompting for discard).</p>
           <p>The Router runs the same guard logic for programmatic navigation, browser Back/Forward, and (where applicable) full document unload:</p>
           <ul>
