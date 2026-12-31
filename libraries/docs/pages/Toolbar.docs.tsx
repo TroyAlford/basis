@@ -4,12 +4,16 @@ import { DocumentationPage } from '../components/DocumentationPage'
 import { ToolbarExample } from '../components/ToolbarExample'
 
 export class ToolbarDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p><code>Toolbar</code> is a compositional container for arranging the existing Basis interaction primitives: <code>Button</code>, <code>Tooltip</code>, <code>OptionGroup</code> with <code>ToggleEditor</code> children, <code>DropdownMenu</code>, and <code>Toolbar.Divider</code>. Its overflow behavior comes from the reusable <code>Overflow</code> mixin, so the Toolbar adds semantics and grouping without introducing a second button or menu implementation.</p>
+  )
+
   content() {
     return (
       <>
         <h1>Toolbar</h1>
         <Section title="Overview">
-          <p><code>Toolbar</code> is a compositional container for arranging the existing Basis interaction primitives: <code>Button</code>, <code>Tooltip</code>, <code>OptionGroup</code> with <code>ToggleEditor</code> children, <code>DropdownMenu</code>, and <code>Toolbar.Divider</code>. Its overflow behavior comes from the reusable <code>Overflow</code> mixin, so the Toolbar adds semantics and grouping without introducing a second button or menu implementation.</p>
+          {ToolbarDocs.introduction}
           <p>By default, constructs that do not fit the available width move into a dynamic <code>…</code> flyout on the right side of the toolbar. The same constructs render inside the flyout, so buttons keep their icons and actions, toggle groups keep their selection, and dropdown menus keep working. Pass <code>wrap</code> (or <code>overflow="wrap"</code>) when a second line is preferred instead.</p>
         </Section>
         <Section title="Formatting Toolbar Example">

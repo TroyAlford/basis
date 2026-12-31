@@ -13,6 +13,10 @@ interface State {
  * persistent actions, stacking, and {@link Intent} chrome.
  */
 export class DialogDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p><code>Dialog</code> wraps the native <code>&lt;dialog&gt;</code> element. Static helpers <code>Dialog.open</code>, <code>Dialog.choice</code>, <code>Dialog.confirm</code>, and <code>Dialog.editor</code> register a row on the application <Router.Link to="/components/overlay-provider">OverlayProvider</Router.Link>, so they are safe to call from deep in the tree while the provider supplies the host.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -163,7 +167,7 @@ export class DialogDocs extends DocumentationPage<State> {
       <>
         <h1>Dialog</h1>
         <section>
-          <p><code>Dialog</code> wraps the native <code>&lt;dialog&gt;</code> element. Static helpers <code>Dialog.open</code>, <code>Dialog.choice</code>, <code>Dialog.confirm</code>, and <code>Dialog.editor</code> register a row on the application <Router.Link to="/components/overlay-provider">OverlayProvider</Router.Link>, so they are safe to call from deep in the tree while the provider supplies the host.</p>
+          {DialogDocs.introduction}
           <p>Dialogs and <Router.Link to="/components/notification">Notification</Router.Link> share one provider-owned lifecycle: a stable id, mutable options, exactly one terminal transition, callback dispatch, and cleanup. The renderers stay type-specific: dialogs use native modal stacking and focus; notifications use independent live regions.</p>
         </section>
         <section>

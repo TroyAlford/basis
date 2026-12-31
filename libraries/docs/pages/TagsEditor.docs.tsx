@@ -4,13 +4,17 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class TagsEditorDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p>The TagsEditor component allows users to add and remove tags from a list. It provides an input field for adding new tags and displays existing tags with remove functionality.</p>
+  )
+
   content() {
     return (
       <>
         <h1>TagsEditor</h1>
         <section>
           <h2>Overview</h2>
-          <p>The TagsEditor component allows users to add and remove tags from a list. It provides an input field for adding new tags and displays existing tags with remove functionality.</p>
+          {TagsEditorDocs.introduction}
         </section>
         <section>
           <h2>Basic Usage</h2>

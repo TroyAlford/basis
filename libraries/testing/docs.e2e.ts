@@ -72,6 +72,26 @@ describe('testing/docs', () => {
     })
   })
 
+  test('uses consistent sidebar links and previews the interactive page introduction', async () => {
+    await app.visit('/components/button', { ...NETWORK }, async page => {
+      const links = page.locator('nav.links .entries li > .preview > a')
+      await links.first().waitFor()
+      expect(await links.count()).toBe(await page.locator('nav.links .entries a').count())
+      const article = links.filter({ hasText: 'Installation' })
+      const component = page.locator('nav.links a[href="/components/button"]')
+      const panel = page.getByRole('group', { name: 'Preview' })
+      await component.hover()
+      await panel.waitFor()
+      expect(await panel.locator('.summary').textContent()).toBe(await page.locator('main p').first().textContent())
+      await article.hover()
+      await panel.getByText('Installation', { exact: true }).waitFor()
+      expect(await links.evaluateAll(nodes => nodes.every(node => {
+        const style = getComputedStyle(node)
+        return style.display === 'block' && parseFloat(style.paddingLeft) > 0
+      }))).toBe(true)
+    })
+  })
+
   test('previews the same article from a Markdown link and the sidebar', async () => {
     await app.visit('/server/authoring', { ...NETWORK }, async page => {
       const link = page.locator('main a[href="/server/schema"]')

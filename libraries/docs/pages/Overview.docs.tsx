@@ -3,12 +3,16 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class OverviewDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p>Basis is a cohesive UI component library built entirely with class-based React components. The architecture is designed for composable classes with clear responsibilities, so you get predictable structure, excellent TypeScript ergonomics, and first-class accessibility.</p>
+  )
+
   content() {
     return (
       <>
         <section>
           <h1>Basis React Components</h1>
-          <p>Basis is a cohesive UI component library built entirely with class-based React components. The architecture is designed for composable classes with clear responsibilities, so you get predictable structure, excellent TypeScript ergonomics, and first-class accessibility.</p>
+          {OverviewDocs.introduction}
           <p>All components inherit from the <Router.Link to="/components/component">Component</Router.Link> base class, providing a consistent interface, shared functionality, and a strong lifecycle.</p>
         </section>
         <section>

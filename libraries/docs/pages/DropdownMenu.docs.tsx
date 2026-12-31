@@ -11,6 +11,10 @@ interface State {
 }
 
 export class DropdownMenuDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p>DropdownMenu is a composite component that combines a trigger button with a popup menu. It provides a clean, accessible way to present additional options or actions without cluttering the main interface.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -24,7 +28,7 @@ export class DropdownMenuDocs extends DocumentationPage<State> {
       <>
         <h1>DropdownMenu</h1>
         <section>
-          <p>DropdownMenu is a composite component that combines a trigger button with a popup menu. It provides a clean, accessible way to present additional options or actions without cluttering the main interface.</p>
+          {DropdownMenuDocs.introduction}
         </section>
         <section>
           <h2>Key Features</h2>

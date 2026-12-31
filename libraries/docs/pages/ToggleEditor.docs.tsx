@@ -12,6 +12,10 @@ interface State {
 }
 
 export class ToggleEditorDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p>ToggleEditor is a simple boolean toggle component that extends the Editor base class to provide a clickable toggle with optional icons and text. It automatically handles keyboard navigation, accessibility, and provides a consistent API for boolean state management.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -30,7 +34,7 @@ export class ToggleEditorDocs extends DocumentationPage<State> {
       <>
         <h1>ToggleEditor</h1>
         <Section>
-          <p>ToggleEditor is a simple boolean toggle component that extends the Editor base class to provide a clickable toggle with optional icons and text. It automatically handles keyboard navigation, accessibility, and provides a consistent API for boolean state management.</p>
+          {ToggleEditorDocs.introduction}
           <p>Built on the Editor pattern, ToggleEditor supports both controlled and uncontrolled modes, making it perfect for settings panels, feature toggles, and any interface requiring simple on/off state with proper accessibility and keyboard navigation.</p>
         </Section>
         <Section title="Key Features">

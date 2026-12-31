@@ -11,6 +11,10 @@ interface State {
  * shared dismissal lifecycle, timeout behavior, and {@link Notification.Intent}.
  */
 export class NotificationDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p><code>Notification.create</code> registers a dismissible row on the <Router.Link to="/components/overlay-provider">OverlayProvider</Router.Link>. The returned handle exposes <code>id</code>, <code>update</code>, and an async <code>dismiss</code> so you can refresh copy or remove the note programmatically.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -86,7 +90,7 @@ export class NotificationDocs extends DocumentationPage<State> {
       <>
         <h1>Notification</h1>
         <section>
-          <p><code>Notification.create</code> registers a dismissible row on the <Router.Link to="/components/overlay-provider">OverlayProvider</Router.Link>. The returned handle exposes <code>id</code>, <code>update</code>, and an async <code>dismiss</code> so you can refresh copy or remove the note programmatically.</p>
+          {NotificationDocs.introduction}
           <p>Notifications and <Router.Link to="/components/dialog">Dialog</Router.Link> share one provider-owned registration, update, terminal-transition, callback, and cleanup lifecycle. Notifications remain nonmodal: they render independently of the dialog stack, preserve their creation order, and expose id, update, and async dismiss through their handle.</p>
           <p>Import <code>type {'{'} INotification {'}'}</code> or <code>type {'{'} NotificationHandle {'}'}</code> from the same module as <code>Notification</code> for typing partial payloads and handles; the package entrypoint exposes the component, while these supporting types live alongside it.</p>
         </section>

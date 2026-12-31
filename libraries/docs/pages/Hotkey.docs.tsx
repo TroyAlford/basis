@@ -2,13 +2,17 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class HotkeyDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p>By default, Hotkey listens on its immediate parent. Here, Mod+Shift+S saves when either button in the group has focus. Moving focus outside the group disables this binding.</p>
+  )
+
   content() {
     return (
       <>
         <h1>Hotkey</h1>
         <section>
           <h2>Local shortcuts</h2>
-          <p>By default, Hotkey listens on its immediate parent. Here, Mod+Shift+S saves when either button in the group has focus. Moving focus outside the group disables this binding.</p>
+          {HotkeyDocs.introduction}
           {Code.format(`
             import { Button, Hotkey, Toolbar } from 'basis/react'
 

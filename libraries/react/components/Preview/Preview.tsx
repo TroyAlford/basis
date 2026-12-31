@@ -55,7 +55,9 @@ class PreviewPanel extends Component<PanelProps> {
         {value ? (
           <>
             <strong>{value.title}</strong>
-            <div className="summary">{value.content}</div>
+            <PreviewContext.Provider value={undefined}>
+              <div className="summary">{value.content}</div>
+            </PreviewContext.Provider>
             {value.actions}
           </>
         ) : (

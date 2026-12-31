@@ -86,6 +86,10 @@ interface State {
 }
 
 export class ThemeDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p>Theme is a powerful component that manages design tokens and CSS variables for your application. It provides a centralized way to define colors, typography, spacing, shadows, and other design values that can be used consistently across all components.</p>
+  )
+
   previewThemeTargetRef = createRef<HTMLDivElement>()
 
   handleColorSchemeChange = (value: unknown): void => {
@@ -208,7 +212,7 @@ ${line('--basis-radius-md')}
         <Theme name="dark" {...DARK_THEME} />
         <h1>Theme</h1>
         <section>
-          <p>Theme is a powerful component that manages design tokens and CSS variables for your application. It provides a centralized way to define colors, typography, spacing, shadows, and other design values that can be used consistently across all components.</p>
+          {ThemeDocs.introduction}
         </section>
         <section>
           <h2>Color Scheme</h2>

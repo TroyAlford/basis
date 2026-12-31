@@ -42,7 +42,7 @@ style('basis:documentation', css`
         overflow-y: auto;
       }
       li {
-        > a {
+        > a, > .preview > a {
           color: var(--basis-color-foreground);
           display: block;
           padding: var(--basis-unit-sm) var(--basis-unit-md);

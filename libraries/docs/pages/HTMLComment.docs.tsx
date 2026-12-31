@@ -2,12 +2,16 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class HTMLCommentDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p>Use HTMLComment to mark a position in the DOM without adding a visible element.</p>
+  )
+
   content() {
     return (
       <>
         <h1>HTMLComment</h1>
         <section>
-          <p>Use HTMLComment to mark a position in the DOM without adding a visible element.</p>
+          {HTMLCommentDocs.introduction}
           {Code.format(`
             import { HTMLComment } from 'basis/react'
 

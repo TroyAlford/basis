@@ -4,12 +4,16 @@ import { DocumentationPage } from '../components/DocumentationPage'
 import { PopupBoundaryExample } from '../components/PopupBoundaryExample'
 
 export class MixinsDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p>The Component class includes a powerful mixin system that allows you to compose behavior without inheritance. Mixins can modify both content and root elements, providing flexible composition patterns.</p>
+  )
+
   content() {
     return (
       <>
         <h1>Mixins</h1>
         <Section title="Overview">
-          <p>The Component class includes a powerful mixin system that allows you to compose behavior without inheritance. Mixins can modify both content and root elements, providing flexible composition patterns.</p>
+          {MixinsDocs.introduction}
           <p>Mixins are automatically integrated once declared, providing default props, content processing, root modification, and lifecycle method integration.</p>
         </Section>
         <Section title="How to Use Mixins">

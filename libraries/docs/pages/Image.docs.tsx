@@ -11,6 +11,10 @@ interface State {
 }
 
 export class ImageDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p>The Image component provides a robust, accessible way to display images with built-in loading states, error handling, and intelligent caching. Built on the Component base class, it automatically manages image loading, provides fallbacks, and ensures proper accessibility attributes.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -95,7 +99,7 @@ export class ImageDocs extends DocumentationPage<State> {
           </div>
         </section>
         <section>
-          <p>The Image component provides a robust, accessible way to display images with built-in loading states, error handling, and intelligent caching. Built on the Component base class, it automatically manages image loading, provides fallbacks, and ensures proper accessibility attributes.</p>
+          {ImageDocs.introduction}
           <p>Image is particularly useful for applications that need reliable image display with loading indicators, error states, and consistent alignment and sizing options.</p>
         </section>
         <section>

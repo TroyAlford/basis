@@ -1,6 +1,7 @@
-import type { DocumentationEntry } from 'basis/react'
+import type { DocumentationEntry, PreviewResolver } from 'basis/react'
 import { ApplicationBase, Basis, Documentation, Theme } from 'basis/react'
 import type { ComponentType, ReactNode } from 'react'
+import { isValidElement } from 'react'
 import { navigation, pages } from '../routes.ts'
 import { anchorHeadings, HEADING_SELECTOR } from '../utilities/headingAnchors'
 import { highlight } from './Code.tsx'
@@ -19,6 +20,21 @@ export class Layout extends ApplicationBase {
     return Object.fromEntries(
       pages.map(route => [route.path, { component: route.component }]),
     )
+  }
+
+  /**
+   * Gallery pages share their opening paragraph with the live preview.
+   * @param to - Requested destination.
+   * @param signal - Cancellation for the current interaction.
+   * @returns A compiled article excerpt or an interactive page introduction.
+   */
+  protected override resolvePreview(to: string, signal: AbortSignal): ReturnType<PreviewResolver> {
+    const article = super.resolvePreview(to, signal)
+    if (article || signal.aborted) return article
+    const page = pages.find(entry => entry.path === to)
+    const component = page?.component
+    if (!component || !('introduction' in component) || !isValidElement(component.introduction)) return undefined
+    return { content: component.introduction, title: page.title }
   }
 
   /**

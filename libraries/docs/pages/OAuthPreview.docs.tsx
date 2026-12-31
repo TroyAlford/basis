@@ -23,6 +23,10 @@ interface State {
  * and an unsettled attempt can be cancelled explicitly.
  */
 export class OAuthPreviewDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p>This page exercises the real Basis OAuth popup against a controlled preview provider. The identity below always comes from the server session, never from the browser completion message.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: { forcePopup: false, identity: null, outcome: 'idle', pending: false } as State,
@@ -94,7 +98,7 @@ export class OAuthPreviewDocs extends DocumentationPage<State> {
     return (
       <article>
         <h1>OAuth browser preview</h1>
-        <p>This page exercises the real Basis OAuth popup against a controlled preview provider. The identity below always comes from the server session, never from the browser completion message.</p>
+        {OAuthPreviewDocs.introduction}
         <label>
           <input
             checked={forcePopup}

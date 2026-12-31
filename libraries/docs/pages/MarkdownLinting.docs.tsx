@@ -2,12 +2,16 @@ import { Code } from '../components/Code'
 import { DocumentationPage } from '../components/DocumentationPage'
 
 export class MarkdownLintingDocs extends DocumentationPage<Record<string, never>> {
+  static readonly introduction = (
+    <p>Basis lints Markdown and MDX with the shared <code>remark</code> / <code>unified</code> stack and the <code>remark-lint</code> rules (all MIT). The policy is Basis-owned, so consumers enable it through the shared surface instead of installing the parser, the rules, and the serialization settings themselves.</p>
+  )
+
   content() {
     return (
       <>
         <section>
           <h1>Markdown linting</h1>
-          <p>Basis lints Markdown and MDX with the shared <code>remark</code> / <code>unified</code> stack and the <code>remark-lint</code> rules (all MIT). The policy is Basis-owned, so consumers enable it through the shared surface instead of installing the parser, the rules, and the serialization settings themselves.</p>
+          {MarkdownLintingDocs.introduction}
         </section>
         <section>
           <h2>Enabling it</h2>

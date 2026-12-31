@@ -30,6 +30,10 @@ interface State {
 }
 
 export class IconsDocs extends DocumentationPage<State> {
+  static readonly introduction = (
+    <p>The icons library provides a comprehensive collection of SVG icons for use throughout the application. All icons are built on the <code>IconBase</code> component and support consistent styling, sizing, and theming. The table glyph is exported as <code>Table</code> from <code>@basis/react/icons</code> so it does not collide with the <code>Table</code> component.</p>
+  )
+
   static override defaultProps = {
     ...DocumentationPage.defaultProps,
     initialValue: {
@@ -251,7 +255,7 @@ export class IconsDocs extends DocumentationPage<State> {
     return (
       <div className="icons-docs">
         <h1>Icons</h1>
-        <p>The icons library provides a comprehensive collection of SVG icons for use throughout the application. All icons are built on the <code>IconBase</code> component and support consistent styling, sizing, and theming. The table glyph is exported as <code>Table</code> from <code>@basis/react/icons</code> so it does not collide with the <code>Table</code> component.</p>
+        {IconsDocs.introduction}
         <h2>Icon Grid</h2>
         <p>Browse all available icons in the interactive grid below. Use the controls to customize the display:</p>
         <div className="controls-grid">
