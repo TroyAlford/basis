@@ -123,6 +123,25 @@ describe('testing/docs', () => {
     })
   })
 
+  test('demonstrates both local and article help alongside a working field', async () => {
+    await app.visit('/components/help', { ...NETWORK }, async page => {
+      const input = page.getByPlaceholder('draft-slug')
+      await input.fill('example-draft')
+      await page.getByRole('button', { name: 'Choosing a slug' }).focus()
+      await page.getByText('String and naming', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'Draft status' }).focus()
+      await page.getByRole('group', { name: 'Preview' }).getByText('Save', { exact: true }).waitFor()
+      expect(await input.inputValue()).toBe('example-draft')
+      await page.keyboard.press('Escape')
+      await page.locator('main a[href="/components/link"]').click()
+      await page.waitForURL('**/components/link')
+      await page.locator('main h1').filter({ hasText: 'Link' }).waitFor()
+      await page.locator('main a[href="/installation#host-capabilities"]').hover()
+      await page.getByRole('group', { name: 'Preview' }).getByText('Host capabilities', { exact: true }).waitFor()
+    })
+  })
+
   test('contextual help inside an editor leaves its draft and dialog intact', async () => {
     await app.visit('/components/dialog', { ...NETWORK }, async page => {
       await page.getByRole('button', { name: 'Dialog.editor (dirty guard)' }).click()

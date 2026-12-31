@@ -30,6 +30,7 @@ export class TooltipDocs extends DocumentationPage<State> {
         <h1>Tooltip</h1>
         <section>
           {TooltipDocs.introduction}
+          <p>For an explanation with links or controls, use <Link to="/components/help">Help</Link> or a <Link to="/components/link">link preview</Link>.</p>
           <h2>Key Features</h2>
           <ul>
             <li><strong>Flexible Positioning</strong>: Position relative to specific anchors or parent elements</li>
