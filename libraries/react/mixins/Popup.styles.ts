@@ -13,6 +13,11 @@ style('basis:popup', css`
     margin: 0;
     position: absolute;
 
+    /* Top-layer popups must not extend the document's scrollable area. */
+    &:popover-open {
+      position: fixed;
+    }
+
     &[data-popup-arrow='true'] {
       overflow: visible;
 

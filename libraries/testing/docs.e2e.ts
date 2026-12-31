@@ -276,6 +276,33 @@ describe('testing/docs', () => {
     })
   })
 
+  test('a sidebar preview at the bottom edge leaves both scroll areas unchanged', async () => {
+    await app.visit('/components/link', { ...NETWORK }, async page => {
+      await waitForHighlightedCode(page)
+      const link = page.locator('nav.links a[href="/react"][aria-expanded]')
+      await link.waitFor()
+      const before = await link.evaluate(async element => {
+        await document.fonts.ready
+        window.scrollTo(0, document.documentElement.scrollHeight)
+        const entries = element.closest('.entries')
+        entries.scrollTop += element.getBoundingClientRect().bottom - window.innerHeight + 1
+        return [window.scrollY, document.documentElement.scrollHeight, entries.scrollTop]
+      })
+      await link.hover()
+      const panel = page.getByRole('group', { name: 'Preview' })
+      await panel.waitFor()
+      await page.waitForFunction(() => document.querySelector<HTMLElement>('.preview-panel')?.style.top)
+      const bounds = await panel.boundingBox()
+      expect(bounds.y).toBeGreaterThanOrEqual(0)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize().height)
+      expect(await link.evaluate(element => [
+        window.scrollY,
+        document.documentElement.scrollHeight,
+        element.closest('.entries').scrollTop,
+      ])).toEqual(before)
+    })
+  })
+
   test('resets document scroll on navigation and lets reload restore the reading position', async () => {
     await app.visit('/server/authorization', { ...NETWORK }, async page => {
       await waitForHighlightedCode(page)
