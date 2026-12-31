@@ -8,6 +8,7 @@ import { unified } from 'unified'
 import { remarkHeadingAnchors } from '../../docs/utilities/headingAnchors'
 import { splitFrontMatter } from '../../utilities'
 import { resolveDocsHref } from '../../utilities/functions/docsLink'
+import { markdownPreviews } from './markdownPreviews'
 
 /** The minimal Markdown/MDX node shape these transforms read and produce. */
 interface MarkdownNode {
@@ -136,8 +137,12 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
       build.onLoad({ filter: /\.mdx?$/ }, async args => {
         const body = splitFrontMatter(await Bun.file(args.path).text()).body
         const source = hasMermaidFence(body) ? MERMAID_IMPORT + body : body
+        const root = options.docsRoot ?? inferDocsRoot(args.path)
+        const articlePath = root ? resolveDocsHref(args.path, args.path, root, options.route ?? '/') : null
+        const previews = markdownPreviews(articlePath ?? '')
         const compiled = await compile(source, {
           outputFormat: 'program',
+          rehypePlugins: [previews.plugin],
           remarkPlugins: [
             remarkGfm,
             remarkDocsLinks(args.path, options.docsRoot, options.route ?? '/'),
@@ -145,7 +150,7 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
             remarkHeadingAnchors,
           ],
         })
-        return { contents: String(compiled), loader: 'js' }
+        return { contents: String(compiled) + previews.source(), loader: 'js' }
       })
     },
   }

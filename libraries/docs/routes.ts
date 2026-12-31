@@ -1,32 +1,33 @@
+import type { LinkPreview, PreviewResolver } from 'basis/react'
 import { buildDocumentationNavigation } from 'basis/react'
 import type { ComponentType } from 'react'
-import AiDoc from '../../docs/ai.mdx'
-import ArchitectureDoc from '../../docs/architecture.mdx'
-import BuildPluginsDoc from '../../docs/build-plugins.mdx'
-import CiDoc from '../../docs/ci.mdx'
-import CliDoc from '../../docs/cli.mdx'
-import ComplianceDoc from '../../docs/compliance.mdx'
-import ConfigurationDoc from '../../docs/configuration.mdx'
-import ContributingDoc from '../../docs/contributing.mdx'
-import EngineeringPrinciplesDoc from '../../docs/engineering-principles.mdx'
-import EslintDoc from '../../docs/eslint.mdx'
-import GuidesDoc from '../../docs/guides.mdx'
-import HomeDoc from '../../docs/index.mdx'
-import InstallationDoc from '../../docs/installation.mdx'
-import LoggingDoc from '../../docs/logging.mdx'
-import OAuthDoc from '../../docs/oauth.mdx'
-import ReferenceDoc from '../../docs/reference.mdx'
-import ReviewDoc from '../../docs/review.mdx'
-import AuthoringDoc from '../../docs/server/authoring.mdx'
-import AuthorizationDoc from '../../docs/server/authorization.mdx'
-import DatabaseDoc from '../../docs/server/database.mdx'
-import ServerDoc from '../../docs/server/index.mdx'
-import QueryLanguageDoc from '../../docs/server/query-language.mdx'
-import SchemaDoc from '../../docs/server/schema.mdx'
-import TestingDoc from '../../docs/testing.md'
-import TypeScriptDoc from '../../docs/typescript.mdx'
-import UtilitiesDoc from '../../docs/utilities.mdx'
-import WorkspacesDoc from '../../docs/workspaces.mdx'
+import * as AiDoc from '../../docs/ai.mdx'
+import * as ArchitectureDoc from '../../docs/architecture.mdx'
+import * as BuildPluginsDoc from '../../docs/build-plugins.mdx'
+import * as CiDoc from '../../docs/ci.mdx'
+import * as CliDoc from '../../docs/cli.mdx'
+import * as ComplianceDoc from '../../docs/compliance.mdx'
+import * as ConfigurationDoc from '../../docs/configuration.mdx'
+import * as ContributingDoc from '../../docs/contributing.mdx'
+import * as EngineeringPrinciplesDoc from '../../docs/engineering-principles.mdx'
+import * as EslintDoc from '../../docs/eslint.mdx'
+import * as GuidesDoc from '../../docs/guides.mdx'
+import * as HomeDoc from '../../docs/index.mdx'
+import * as InstallationDoc from '../../docs/installation.mdx'
+import * as LoggingDoc from '../../docs/logging.mdx'
+import * as OAuthDoc from '../../docs/oauth.mdx'
+import * as ReferenceDoc from '../../docs/reference.mdx'
+import * as ReviewDoc from '../../docs/review.mdx'
+import * as AuthoringDoc from '../../docs/server/authoring.mdx'
+import * as AuthorizationDoc from '../../docs/server/authorization.mdx'
+import * as DatabaseDoc from '../../docs/server/database.mdx'
+import * as ServerDoc from '../../docs/server/index.mdx'
+import * as QueryLanguageDoc from '../../docs/server/query-language.mdx'
+import * as SchemaDoc from '../../docs/server/schema.mdx'
+import * as TestingDoc from '../../docs/testing.md'
+import * as TypeScriptDoc from '../../docs/typescript.mdx'
+import * as UtilitiesDoc from '../../docs/utilities.mdx'
+import * as WorkspacesDoc from '../../docs/workspaces.mdx'
 import { AutoCompleteDocs } from './pages/AutoComplete.docs.tsx'
 import { AwaitDocs } from './pages/Await.docs.tsx'
 import { ButtonDocs } from './pages/Button.docs.tsx'
@@ -74,6 +75,8 @@ interface Page {
   parent?: string,
   /** The path for the route */
   path: string,
+  /** Static article and section previews from the Markdown loader. */
+  previews?: Record<string, LinkPreview>,
   /** Pages are navigable entries. */
   section?: false,
   /** The title to display in navigation */
@@ -106,12 +109,19 @@ function page(path: string, title: string, component: unknown): Page {
 /**
  * @param path - Stable route or heading key.
  * @param title - Navigation label.
- * @param component - Page constructor.
+ * @param component - Compiled Markdown module.
+ * @param component.default - Page constructor.
+ * @param component.previews - Article and section excerpts.
  * @param home - Whether to use this as the default page.
  * @returns A Markdown article discovered by the build.
  */
-function article(path: string, title: string, component: unknown, home = false): Page {
-  return { ...page(path, title, component), default: home, markdown: true }
+function article(
+  path: string,
+  title: string,
+  component: { default: unknown, previews: Record<string, LinkPreview> },
+  home = false,
+): Page {
+  return { ...page(path, title, component.default), default: home, markdown: true, previews: component.previews }
 }
 
 /**
@@ -221,3 +231,17 @@ export const navigation = buildDocumentationNavigation(routes.map(route => ({
   section: route.section,
   title: route.title.split('/').pop() ?? route.title,
 })))
+
+/**
+ * Resolve only published Markdown destinations, including their exact heading anchors.
+ * @param href - Local article URL with an optional fragment.
+ * @returns The matching excerpt, if any.
+ */
+export const resolvePreview: PreviewResolver = href => {
+  const url = new URL(href, window.location.href)
+  if (url.origin !== window.location.origin) return undefined
+  const route = pages.find(entry => entry.path === url.pathname)
+  const id = decodeURIComponent(url.hash.slice(1))
+  if (!route?.previews || !Object.hasOwn(route.previews, id)) return undefined
+  return route.previews[id]
+}

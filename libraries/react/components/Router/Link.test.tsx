@@ -17,6 +17,19 @@ describe('Link', () => {
     expect(node.textContent).toBe('Click me')
   })
 
+  test('preserves native navigation for modified clicks and new tabs even on an active link', async () => {
+    const { node, update } = await render(<Link active to="/current">Current</Link>)
+    for (const options of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { button: 1 }]) {
+      const event = new MouseEvent('click', { ...options, bubbles: true, cancelable: true })
+      node.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    await update(<Link active target="_blank" to="/current">Current</Link>)
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    node.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
   test('updates active state when location changes', async () => {
     const { node } = await render<Link>(
       <Link to="/current">Current</Link>,

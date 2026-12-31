@@ -1,7 +1,9 @@
-import type * as React from 'react'
+import * as React from 'react'
 import { NavigateEvent } from '../../events/NavigateEvent'
 import { ensureNavigateRequestListener, hasNavigateHandler, NavigateRequestEvent } from '../../events/NavigateRequestEvent'
 import { Component } from '../Component/Component'
+import type { PreviewResolver } from '../Preview/Preview'
+import { Preview, PreviewContext } from '../Preview/Preview'
 
 import './Link.styles.ts'
 
@@ -11,6 +13,12 @@ interface Props {
   active?: boolean,
   /** The content to render inside the link */
   children: React.ReactNode,
+  /** Use the nearest resolver or supply one for this link. */
+  preview?: boolean | PreviewResolver,
+  /** Native link relationship. */
+  rel?: string,
+  /** Native browsing context, such as _blank. */
+  target?: string,
   /** The URL to navigate to */
   to: string,
 }
@@ -18,6 +26,8 @@ interface Props {
 /** A component for client-side navigation between routes */
 export class Link extends Component<Props> {
   static displayName = 'Link'
+  static contextType = PreviewContext
+  declare context: React.ContextType<typeof PreviewContext>
 
   /** Whether the client has mounted and may derive navigation state. */
   #mounted = false
@@ -28,6 +38,8 @@ export class Link extends Component<Props> {
       'data-active': this.isActive,
       'href': this.props.to,
       'onClick': this.handleClick,
+      'rel': this.props.rel,
+      'target': this.props.target,
     }
   }
 
@@ -55,6 +67,9 @@ export class Link extends Component<Props> {
   }
 
   handleClick: React.MouseEventHandler<HTMLAnchorElement> = event => {
+    if (event.defaultPrevented || event.button !== 0) return
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    if (this.props.target && this.props.target !== '_self') return
     if (this.isActive) {
       event.preventDefault() // already the current route; do not add a history entry
       return
@@ -66,6 +81,22 @@ export class Link extends Component<Props> {
     event.preventDefault()
     ensureNavigateRequestListener()
     window.dispatchEvent(new NavigateRequestEvent(this.props.to))
+  }
+
+  render(): React.ReactNode {
+    const link = super.render()
+    const { preview, rel, target, to } = this.props
+    const resolver = preview === true ? this.context : preview
+    if (!resolver) return link
+    return (
+      <Preview
+        destination={<Link rel={rel} target={target} to={to}>Open link</Link>}
+        href={to}
+        preview={resolver}
+      >
+        {link}
+      </Preview>
+    )
   }
 
   content(): React.ReactNode {

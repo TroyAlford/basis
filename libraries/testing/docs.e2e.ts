@@ -46,6 +46,53 @@ describe('testing/docs', () => {
     })
   })
 
+  test('previews an article and section, keeps the link interactive and navigates normally', async () => {
+    await app.visit('/components/router', { ...NETWORK }, async page => {
+      const article = page.getByRole('link', { exact: true, name: 'Installation' }).last()
+      const section = page.getByRole('link', { exact: true, name: 'host capabilities' })
+      const panel = page.getByRole('group', { name: 'Preview' })
+      await waitForHighlightedCode(page)
+      await article.hover()
+      await panel.getByText('Installation', { exact: true }).waitFor()
+      await section.hover()
+      await panel.getByText('Host capabilities', { exact: true }).waitFor()
+      expect(await panel.textContent()).toContain('static metadata')
+      expect(await panel.locator('code').first().textContent()).toBe('PATH')
+      const bounds = await panel.boundingBox()
+      expect(bounds.x).toBeGreaterThanOrEqual(0)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize().width)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize().height)
+      await section.focus()
+      await matchScreenshot(panel, 'section preview')
+      await panel.getByRole('link', { name: 'Open link' }).hover()
+      expect(await panel.isVisible()).toBe(true)
+      await section.click()
+      await page.waitForURL('**/installation#host-capabilities')
+      await page.locator('#host-capabilities').waitFor()
+    })
+  })
+
+  test('contextual help inside an editor leaves its draft and dialog intact', async () => {
+    await app.visit('/components/dialog', { ...NETWORK }, async page => {
+      await page.getByRole('button', { name: 'Dialog.editor (dirty guard)' }).click()
+      const dialog = page.locator('dialog[open]')
+      const input = dialog.getByPlaceholder('slug')
+      await input.fill('draft-slug')
+      const help = dialog.getByRole('button', { name: 'Choosing a slug' })
+      await help.focus()
+      const article = dialog.getByRole('link', { name: 'Read more (new tab)' })
+      await dialog.getByText('String and naming', { exact: true }).waitFor()
+      await page.keyboard.press('Tab')
+      expect(await article.evaluate(el => el === document.activeElement)).toBe(true)
+      expect(await article.getAttribute('href')).toBe('/utilities#string-and-naming')
+      expect(await article.getAttribute('target')).toBe('_blank')
+      await page.keyboard.press('Escape')
+      await article.waitFor({ state: 'detached' })
+      expect(await help.evaluate(el => el === document.activeElement)).toBe(true)
+      expect(await input.inputValue()).toBe('draft-slug')
+    })
+  })
+
   test('captures the Button examples', async () => {
     await app.visit('/components/button', { ...NETWORK }, async page => {
       await page.waitForSelector('.button-examples')

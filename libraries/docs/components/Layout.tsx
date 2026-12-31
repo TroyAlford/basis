@@ -1,7 +1,7 @@
 import type { DocumentationEntry } from 'basis/react'
-import { ApplicationBase, Basis, Documentation, Theme } from 'basis/react'
+import { ApplicationBase, Basis, Documentation, PreviewContext, Theme } from 'basis/react'
 import type { ComponentType, ReactNode } from 'react'
-import { navigation, pages } from '../routes.ts'
+import { navigation, pages, resolvePreview } from '../routes.ts'
 import { anchorHeadings, HEADING_SELECTOR } from '../utilities/headingAnchors'
 import { highlight } from './Code.tsx'
 
@@ -107,6 +107,14 @@ export class Layout extends ApplicationBase {
     }
 
     code.innerHTML = shikiCode.innerHTML
+  }
+
+  /**
+   * Scope article previews to both the routed content and its dialogs.
+   * @returns The application and overlay host with their article resolver.
+   */
+  override content(): ReactNode {
+    return <PreviewContext.Provider value={resolvePreview}>{super.content()}</PreviewContext.Provider>
   }
 
   protected layout(content: ReactNode): ReactNode {

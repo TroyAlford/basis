@@ -30,6 +30,56 @@ describe('pluginMarkdown', () => {
     }
   })
 
+  test('exports static rich excerpts by the same heading IDs, skipping interactive MDX', async () => {
+    const root = tempDirectory('basis-markdown-previews-')
+    const file = join(root, 'guide.mdx')
+    try {
+      writeFileSync(file, [
+        '# Guide',
+        '',
+        'Introduction.',
+        '',
+        '## Saving',
+        '',
+        '<Interactive />',
+        '',
+        'Use **Save** and [check](#saving-2) the result.',
+        '',
+        '## Saving',
+        '',
+        'Other text.',
+        '',
+        '<aside data-preview>',
+        '',
+        '![Example](/example.png) and *more*.',
+        '',
+        '</aside>',
+      ].join('\n'))
+      const result = await Bun.build({
+        entrypoints: [file],
+        external: ['react', 'react/jsx-runtime'],
+        plugins: [pluginMarkdown({ docsRoot: root, route: '/docs' })],
+        target: 'bun',
+      })
+      expect(result.success).toBe(true)
+      const source = await result.outputs[0].text()
+      const { previews } = await import('data:text/javascript,' + encodeURIComponent(source))
+      expect(previews[''].title).toBe('Guide')
+      expect(previews[''].content.props.children.props.children).toContain('Introduction.')
+      const first = previews.saving.content.props.children.props.children
+      expect(first[1].type).toBe('strong')
+      expect(first[1].props.children).toBe('Save')
+      expect(first[3].props.href).toBe('/docs/guide#saving-2')
+      expect(first).not.toContain('Other text')
+      const chosen = previews['saving-2'].content.props.children.props.children
+      expect(chosen[0].props.alt).toBe('Example')
+      expect(chosen[2].props.children).toBe('more')
+      expect(chosen).not.toContain('Other text')
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
+  })
+
   test('renders Markdown headings with kebab-case anchor links', async () => {
     const root = tempDirectory('basis-markdown-headings-')
     const docs = join(root, 'docs')
