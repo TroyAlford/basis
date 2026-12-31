@@ -88,6 +88,23 @@ interface State {
   value?: LinkPreview | null,
 }
 
+/**
+ * Preserve native trigger callbacks when adding preview behavior.
+ * @param original - The consumer's event handler.
+ * @param interaction - The preview's handler for the same event.
+ * @returns Both handlers in dispatch order.
+ */
+function withInteraction<E extends React.SyntheticEvent>(
+  original: ((event: E) => void) | undefined,
+  interaction: (event: E) => void,
+): (event: E) => void {
+  if (!original) return interaction
+  return event => {
+    original(event)
+    interaction(event)
+  }
+}
+
 /** Shared interaction boundary. The popup is a sibling of the trigger, outside its activation target. */
 export class Preview extends Component<Props, HTMLElement, State> {
   static displayName = 'Preview'
@@ -237,6 +254,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
 
   private keyDown = (event: React.KeyboardEvent): void => {
     this.#pointer = false
+    if (event.defaultPrevented) return
     const help = this.props.help && event.currentTarget === this.rootNode
     if (help && (event.key === Keyboard.Enter || event.key === Keyboard.Space)) {
       event.preventDefault()
@@ -282,14 +300,19 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (!preview) return children
     const anchor = this.rootNode
     const expanded = this.isOpen
-    const attributes = {
-      ...this.interactions,
-      'aria-expanded': expanded,
-      ...(help ? { onClick: this.activate } : {}),
+    let trigger = children
+    if (React.isValidElement<React.HTMLAttributes<HTMLElement>>(children)) {
+      trigger = React.cloneElement(children, {
+        'aria-expanded': expanded,
+        'onBlur': withInteraction(children.props.onBlur, this.blur),
+        'onFocus': withInteraction(children.props.onFocus, this.focus),
+        'onKeyDown': withInteraction(children.props.onKeyDown, this.keyDown),
+        'onPointerDown': withInteraction(children.props.onPointerDown, this.pointerDown),
+        'onPointerEnter': withInteraction(children.props.onPointerEnter, this.enter),
+        'onPointerLeave': withInteraction(children.props.onPointerLeave, this.leave),
+        ...(help ? { onClick: this.activate } : {}),
+      })
     }
-    const trigger = React.isValidElement<React.HTMLAttributes<HTMLElement>>(children)
-      ? React.cloneElement(children, attributes)
-      : children
     return (
       <>
         {trigger}

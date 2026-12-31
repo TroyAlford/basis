@@ -80,6 +80,25 @@ describe('Link previews', () => {
     expect(node.querySelector('a[href="/other"]')?.parentElement).toBe(node)
   })
 
+  test('preview triggers preserve consumer callbacks and respect canceled keyboard activation', async () => {
+    const onFocus = mock(() => undefined)
+    const onBlur = mock(() => undefined)
+    const onKeyDown = mock((event: React.KeyboardEvent) => event.preventDefault())
+    const { root } = await render(
+      <Help label="Draft" onBlur={onBlur} onFocus={onFocus} onKeyDown={onKeyDown}>Save a draft</Help>,
+    )
+    const trigger = root.querySelector<HTMLElement>('[role="button"]')
+    await Simulate.pressKey(trigger, Keyboard.Enter)
+    expect(onKeyDown).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-popup]')).toBeNull()
+    trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await waitFor(() => root.querySelector('[data-popup]') !== null)
+    expect(onFocus).toHaveBeenCalledTimes(1)
+    trigger.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    await waitFor(() => !root.querySelector('[data-popup]'))
+    expect(onBlur).toHaveBeenCalledTimes(1)
+  })
+
   test('a standalone Router discovers a routed page without mounting its component', async () => {
     const { root: node } = await render(
       <Router url="/">
