@@ -112,7 +112,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
         </section>
         <section>
           <h3>Link previews and contextual help</h3>
-          <p>Hover or focus <Router.Link to="/installation">Installation</Router.Link> for an overview. Jump straight to <Router.Link to="/installation#host-capabilities">host capabilities</Router.Link> to see what the installer checks.</p>
+          <p>Pause over <Router.Link to="/installation">Installation</Router.Link> for an overview. Jump straight to <Router.Link to="/installation#host-capabilities">host capabilities</Router.Link> to see what the installer checks.</p>
           <p>See <Router.Link to="/components/link">Link</Router.Link> for preview resolution, keyboard behavior and placement. Use <Router.Link to="/components/help">Help</Router.Link> for contextual explanations that leave the current editor open.</p>
         </section>
         <section>
@@ -167,7 +167,7 @@ export class RouterDocs extends DocumentationPage<GuardState> {
             value={this.current.value}
             onChange={value => void this.handleField(value, 'value')}
           />
-          <p>Edit the field, then hover over or focus <Router.Link preview={this.previewDraft} to="/components/router#guard-demo">guard demo draft</Router.Link> to see the current value and reset it.</p>
+          <p>Edit the field, then pause over <Router.Link preview={this.previewDraft} to="/components/router#guard-demo">guard demo draft</Router.Link> to see the current value and reset it. With the link focused, press Alt+Down to open the preview.</p>
           <p>Dirty: {String(this.dirty)}</p>
           <p>
             <Button onActivate={() => void this.handleField('clean', 'value')}>Reset to clean</Button>

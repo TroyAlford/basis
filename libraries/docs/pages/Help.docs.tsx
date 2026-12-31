@@ -24,7 +24,7 @@ export class HelpDocs extends DocumentationPage {
             <p>Slug <Help to="/utilities#string-and-naming" /></p>
             <TextEditor placeholder="draft-slug" />
           `)}
-          <p>Hover, focus or activate the icon to open help. Tap it on touch devices. Tab into the explanation to reach its links. Escape returns focus to the button. Clicking outside dismisses the preview.</p>
+          <p>Pause over the icon, click or tap it, or press Enter or Space while it has focus. Tabbing past the icon leaves help closed. Tab into the explanation to reach its links. Escape returns focus to the button. Clicking outside dismisses the preview.</p>
           <p>Try the same control in <Link to="/components/dialog">Dialog</Link> by opening <strong>Dialog.editor (dirty guard)</strong>. The help link opens separately, leaving the dialog and its unsaved fields in place.</p>
         </section>
         <section>

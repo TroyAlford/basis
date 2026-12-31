@@ -5,7 +5,7 @@ import { DocumentationPage } from '../components/DocumentationPage'
 export class LinkDocs extends DocumentationPage {
   static override readonly heading = 'Link'
   static override readonly introduction = (
-    <p>Use <code>Link</code> to navigate to a destination. Hover or focus a link to preview a routed article or section before opening it.</p>
+    <p>Use <code>Link</code> to navigate to a destination. Pause over a link or press Alt+Down while it has focus to preview an article or section.</p>
   )
 
   content() {
@@ -21,7 +21,7 @@ export class LinkDocs extends DocumentationPage {
             <Link to="/installation">Installation</Link>
             <Link to="/installation#host-capabilities">Host capabilities</Link>
           `)}
-          <p>Click or press Enter to follow the link. Move into the preview or press Tab to reach its links and actions. Escape closes it and returns focus. On touch screens, tap the question mark beside the link to preview it.</p>
+          <p>Click, tap or press Enter to follow the link. Move the pointer into a preview to use its actions. With the keyboard, press Alt+Down first, then Tab to reach its links and actions. Escape closes it and returns focus. Use <Link to="/components/help">Help</Link> for touch previews.</p>
           <p>Modifier clicks and links with <code>target="_blank"</code> use native browser navigation. Without a router, the anchor still works. <code>Router.Link</code> is the same component.</p>
         </section>
         <section>

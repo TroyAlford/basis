@@ -107,28 +107,28 @@ function withInteraction<E extends React.SyntheticEvent>(
 export class Preview extends Component<Props, HTMLElement, State> {
   static displayName = 'Preview'
 
+  static readonly #active = new WeakMap<Document, Preview>()
+
   #activated = false
+  #document?: Document
+  #dwell?: ReturnType<typeof setTimeout>
   #controller?: AbortController
-  #pointer = false
   #hover = false
   #toggleClosed = false
-  #trigger: HTMLElement | null = null
 
   readonly #panel = React.createRef<HTMLDivElement>()
-  readonly #touch = React.createRef<HTMLButtonElement>()
 
   get defaultState(): State { return { value: null } }
 
   private get isOpen(): boolean { return this.state.value !== null }
 
   /**
-   * The trigger, optional touch control and panel remain siblings.
+   * The trigger and panel remain siblings.
    * @returns Shared pointer and keyboard handlers.
    */
   private get interactions() {
     return {
       onBlur: this.blur,
-      onFocus: this.focus,
       onKeyDown: this.keyDown,
       onPointerDown: this.pointerDown,
       onPointerEnter: this.enter,
@@ -145,8 +145,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
   }
 
   componentWillUnmount(): void {
-    this.#controller?.abort()
-    this.listen(false)
+    this.release()
     super.componentWillUnmount()
   }
 
@@ -157,7 +156,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
    */
   private contains(target: EventTarget | null | undefined): boolean {
     return target instanceof Node && Boolean(
-      this.rootNode?.contains(target) || this.#panel.current?.contains(target) || this.#touch.current?.contains(target),
+      this.rootNode?.contains(target) || this.#panel.current?.contains(target),
     )
   }
 
@@ -173,19 +172,15 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (!this.contains(event.target)) this.close()
   }
 
-  /**
-   * Subscribe only while open, on the trigger's own document.
-   * @param open - Whether the preview is listening for dismissal.
-   */
-  private listen(open: boolean): void {
+  /** Claim the document during dwell as well as while the panel is open. */
+  private claim(): void {
     const document = this.rootNode?.ownerDocument
-    if (open) {
-      document?.addEventListener('pointerdown', this.outside, true)
-      document?.addEventListener('keydown', this.escape, true)
-    } else {
-      document?.removeEventListener('pointerdown', this.outside, true)
-      document?.removeEventListener('keydown', this.escape, true)
-    }
+    if (!document || this.#document) return
+    Preview.#active.get(document)?.close()
+    Preview.#active.set(document, this)
+    this.#document = document
+    document.addEventListener('pointerdown', this.outside, true)
+    document.addEventListener('keydown', this.dismiss, true)
   }
 
   private unavailable = (): void => {
@@ -199,12 +194,14 @@ export class Preview extends Component<Props, HTMLElement, State> {
    * @param activated - Whether the user clicked or pressed an activation key.
    */
   private open = (activated = false): void => {
+    this.claim()
+    clearTimeout(this.#dwell)
+    this.#dwell = undefined
     if (activated) this.#activated = true
     if (this.#controller) return
     const { preview, to } = this.props
     const controller = new AbortController()
     this.#controller = controller
-    this.listen(true)
     try {
       const result = typeof preview === 'function' ? preview(to, controller.signal) : preview
       if (!result) {
@@ -226,48 +223,54 @@ export class Preview extends Component<Props, HTMLElement, State> {
     }
   }
 
-  private close = (): void => {
-    if (!this.#controller) return
-    this.#controller.abort()
+  private release(): void {
+    const document = this.#document
+    if (!document) return
+    document.removeEventListener('pointerdown', this.outside, true)
+    document.removeEventListener('keydown', this.dismiss, true)
+    Preview.#active.delete(document)
+    this.#document = undefined
+    clearTimeout(this.#dwell)
+    this.#dwell = undefined
+    this.#controller?.abort()
     this.#controller = undefined
     this.#activated = false
-    this.listen(false)
     this.#hover = false
-    this.#pointer = false
-    this.#trigger = null
-    void this.setState({ value: null })
+  }
+
+  private close = (): void => {
+    this.release()
+    if (this.isOpen) void this.setState({ value: null })
   }
 
   private enter = (event: React.PointerEvent): void => {
     if (event.pointerType === 'touch') return
     this.#hover = true
-    this.open()
+    if (this.#controller || this.#dwell !== undefined) return
+    this.claim()
+    this.#dwell = setTimeout(() => this.open(), 450)
   }
 
   private leave = (event: React.PointerEvent): void => {
     if (this.contains(event.relatedTarget)) return
     this.#hover = false
-    if (!this.contains(this.rootNode?.ownerDocument.activeElement)) this.close()
+    const focused = this.#document?.activeElement
+    if (this.#panel.current?.contains(focused) || (this.#activated && this.contains(focused))) return
+    this.close()
   }
 
   private pointerDown = (event: React.PointerEvent): void => {
-    this.#pointer = true
-    if (event.currentTarget === this.#touch.current || (this.props.help && event.currentTarget === this.rootNode)) {
-      this.#toggleClosed = this.isOpen && !this.#hover
-      this.#trigger = event.currentTarget as HTMLElement
-    }
-  }
-
-  private focus = (): void => {
-    if (!this.#pointer) this.open()
-    this.#pointer = false
+    if (event.currentTarget !== this.rootNode) return
+    if (this.props.help) this.#toggleClosed = this.isOpen && !this.#hover
+    else this.close()
   }
 
   private keyDown = (event: React.KeyboardEvent): void => {
-    this.#pointer = false
     if (event.defaultPrevented) return
-    const help = this.props.help && event.currentTarget === this.rootNode
-    if (help && (event.key === Keyboard.Enter || event.key === Keyboard.Space)) {
+    const activate = this.props.help
+      ? event.key === Keyboard.Enter || event.key === Keyboard.Space
+      : event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === Keyboard.ArrowDown
+    if (event.currentTarget === this.rootNode && activate) {
       event.preventDefault()
       event.stopPropagation()
       this.open(true)
@@ -278,32 +281,41 @@ export class Preview extends Component<Props, HTMLElement, State> {
     }
   }
 
-  private escape = (event: KeyboardEvent): void => {
-    if (event.key !== Keyboard.Escape || event.defaultPrevented || !this.isOpen) return
+  private dismiss = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented) return
+    const insidePanel = this.#panel.current?.contains(this.#document?.activeElement)
+    if (event.key === Keyboard.Tab && !this.#activated && !insidePanel) {
+      this.close()
+      return
+    }
+    if (event.key !== Keyboard.Escape) return
+    if (!this.isOpen) {
+      this.close()
+      return
+    }
     event.preventDefault()
     event.stopPropagation()
     const root = this.rootNode
-    const trigger = this.#trigger ?? root
-    if (trigger instanceof HTMLElement && this.contains(root?.ownerDocument.activeElement)) trigger.focus()
+    if (root instanceof HTMLElement && this.contains(root.ownerDocument.activeElement)) root.focus()
     this.close()
   }
 
   /**
-   * Activate Help or the explicit touch preview control.
+   * Activate Help or follow an ordinary link.
    * @param event - Trigger click, including native keyboard activation.
    */
   private activate = (event: React.MouseEvent<HTMLElement>): void => {
     const { children } = this.props
-    if (this.props.help && React.isValidElement<React.HTMLAttributes<HTMLElement>>(children)) {
+    if (!this.props.help) this.close()
+    if (React.isValidElement<React.HTMLAttributes<HTMLElement>>(children)) {
       children.props.onClick?.(event)
     }
-    if (event.defaultPrevented) return
-    if (this.props.help && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return
+    if (!this.props.help || event.defaultPrevented) return
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     if (this.#toggleClosed) this.close()
     else this.open(true)
     this.#toggleClosed = false
-    this.#pointer = false
   }
 
   render(): React.ReactNode {
@@ -315,31 +327,18 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (React.isValidElement<React.HTMLAttributes<HTMLElement>>(children)) {
       trigger = React.cloneElement(children, {
         'aria-expanded': expanded,
+        'aria-keyshortcuts': help ? undefined : 'Alt+ArrowDown',
         'onBlur': withInteraction(children.props.onBlur, this.blur),
-        'onFocus': withInteraction(children.props.onFocus, this.focus),
+        'onClick': this.activate,
         'onKeyDown': withInteraction(children.props.onKeyDown, this.keyDown),
         'onPointerDown': withInteraction(children.props.onPointerDown, this.pointerDown),
         'onPointerEnter': withInteraction(children.props.onPointerEnter, this.enter),
         'onPointerLeave': withInteraction(children.props.onPointerLeave, this.leave),
-        ...(help ? { onClick: this.activate } : {}),
       })
     }
     return (
       <>
         {trigger}
-        {!help && (
-          <button
-            ref={this.#touch}
-            {...this.interactions}
-            aria-expanded={expanded}
-            aria-label="Preview link"
-            className="touch-preview"
-            type="button"
-            onClick={this.activate}
-          >
-            ?
-          </button>
-        )}
         {this.isOpen && anchor instanceof HTMLElement && (
           <PreviewPanel
             constrainHeight

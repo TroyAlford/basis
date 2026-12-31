@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { describe, expect, jest, mock, test } from 'bun:test'
 import type { ReactNode } from 'react'
 import { renderToString } from 'react-dom/server'
 import { render } from '../../testing/render'
@@ -50,6 +50,19 @@ class Wiki extends ApplicationBase {
   }
 }
 
+/**
+ * Open a link preview without following the destination.
+ * @param target - The focused link.
+ */
+function previewKey(target: HTMLElement): void {
+  target.dispatchEvent(new KeyboardEvent('keydown', {
+    altKey: true,
+    bubbles: true,
+    cancelable: true,
+    key: Keyboard.ArrowDown,
+  }))
+}
+
 describe('Link previews', () => {
   test('automatic discovery starts with ordinary anchors and leaves unknown destinations plain', async () => {
     const routes = (
@@ -70,7 +83,7 @@ describe('Link previews', () => {
     expect(node.querySelectorAll('a[aria-expanded]')).toHaveLength(1)
     const anchor = node.querySelector<HTMLAnchorElement>('a[href="/guide"]')
     expect(anchor.parentElement).toBe(node)
-    anchor.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    previewKey(anchor)
     await waitFor(() => node.querySelector('[data-popup]') !== null)
     expect(node.querySelector<HTMLAnchorElement>('a[href="/guide"]')).toBe(anchor)
     anchor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
@@ -92,6 +105,8 @@ describe('Link previews', () => {
     expect(onKeyDown).toHaveBeenCalledTimes(1)
     expect(root.querySelector('[data-popup]')).toBeNull()
     trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(root.querySelector('[data-popup]')).toBeNull()
+    trigger.click()
     await waitFor(() => root.querySelector('[data-popup]') !== null)
     expect(onFocus).toHaveBeenCalledTimes(1)
     trigger.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
@@ -107,22 +122,22 @@ describe('Link previews', () => {
       </Router>,
     )
     const link = node.querySelector('a')
-    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    previewKey(link)
     await waitFor(() => node.textContent.includes('Introduction'))
     expect(node.querySelector('[data-popup] strong')?.textContent).toBe('Guide')
   })
 
   test('application overrides can delegate to the routed section and skip unknown anchors', async () => {
     const { node, update } = await render(<Wiki url="/" />)
-    const hero = node.querySelector('a[href="/wiki/hero"]')
+    const hero = node.querySelector<HTMLAnchorElement>('a[href="/wiki/hero"]')
     const missing = node.querySelector('a[href="/guide#missing"]')
     for (const href of ['/guide#missing', '/ordinary', 'https://example.org']) {
       const anchor = node.querySelector('a[href="' + href + '"]')
       expect(anchor.parentElement).toBe(node.querySelector('main'))
       expect(anchor.hasAttribute('aria-expanded')).toBe(false)
     }
-    expect(node.querySelectorAll('.touch-preview')).toHaveLength(1)
-    hero.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(node.querySelectorAll('button')).toHaveLength(0)
+    previewKey(hero)
     await waitFor(() => node.textContent.includes('Wiki entry'))
     hero.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     const help = node.querySelector<HTMLElement>('[aria-label="Help: Saving"]')
@@ -148,6 +163,20 @@ describe('Link previews', () => {
     )
     document.body.append(root)
     const [first, second] = node.querySelectorAll('a')
+    jest.useFakeTimers()
+    try {
+      first.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      jest.advanceTimersByTime(200)
+      first.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: second }))
+      second.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: first }))
+      jest.advanceTimersByTime(200)
+      second.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+      jest.advanceTimersByTime(450)
+      expect(resolve).not.toHaveBeenCalled()
+      expect(node.querySelector('[data-popup]')).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
     expect(resolve).not.toHaveBeenCalled()
     first.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
     await waitFor(() => node.textContent.includes('Loading preview'))
@@ -169,11 +198,11 @@ describe('Link previews', () => {
     const resolve: PreviewResolver = to => (to === '/old' ? pending.promise : Promise.reject(new Error('Offline')))
     const { root: node, update } = await render(<Link preview={resolve} to="/old">Old</Link>)
     const link = node.querySelector('a')
-    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    previewKey(link)
     await waitFor(() => node.textContent.includes('Loading preview'))
     await update(<Link preview={resolve} to="/new">New</Link>)
     await waitFor(() => !node.querySelector('[data-popup]'))
-    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    previewKey(link)
     await update()
     await waitFor(() => !node.querySelector('[data-popup]'))
     pending.resolve({ content: 'Stale', title: 'Old' })
@@ -198,7 +227,7 @@ describe('Link previews', () => {
       const trigger = root.querySelector<HTMLElement>('[role=button]')
       if (resolve === missing) await Simulate.pressKey(trigger, Keyboard.Enter)
       else {
-        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+        trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
         await waitFor(() => root.querySelector('[role=status]') !== null)
         trigger.click()
         pending.reject(new Error('Offline'))
@@ -226,23 +255,43 @@ describe('Link previews', () => {
     await waitFor(() => button.getAttribute('aria-expanded') === 'false')
   })
 
-  test('a touch preview leaves the link intact and dismisses on an outside press', async () => {
+  test('touch links keep the original prose and navigate without extra controls', async () => {
     const resolve = mock(() => ({ content: 'Details', title: 'Guide' }))
-    const { root } = await render(<Link preview={resolve} to="/guide">Guide</Link>)
+    const { node, update } = await render(
+      <p>Read <Link preview={resolve} to="/guide">Guide</Link> or <Link preview={resolve} to="/faq">FAQ</Link>.</p>,
+    )
+    const link = node.querySelector('a')
+    link.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
+    link.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    await update()
+    expect(node.textContent).toBe('Read Guide or FAQ.')
+    expect(node.children).toHaveLength(2)
+    expect(link.getAttribute('href')).toBe('/guide')
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  test('a deliberate preview replaces a focused preview and cancels its request', async () => {
+    const pending = Promise.withResolvers<LinkPreview>()
+    const resolve = mock<PreviewResolver>(() => pending.promise)
+    const { node, root } = await render(
+      <div>
+        <Link preview={resolve} to="/first">First</Link>
+        <Help label="Second">Details</Help>
+      </div>,
+    )
     document.body.append(root)
     try {
-      const link = root.querySelector('a')
-      const button = root.querySelector('button')
-      expect(link.getAttribute('href')).toBe('/guide')
-      expect(link.getAttribute('aria-expanded')).toBe('false')
-      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
-      button.click()
-      await waitFor(() => root.textContent.includes('Details'))
-      expect(link.getAttribute('aria-expanded')).toBe('true')
-      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
-      await waitFor(() => link.getAttribute('aria-expanded') === 'false')
-      expect(root.querySelector('[data-popup]')).toBeNull()
-      expect(resolve).toHaveBeenCalledTimes(1)
+      const first = node.querySelector('a')
+      first.focus()
+      previewKey(first)
+      await waitFor(() => node.textContent.includes('Loading preview'))
+      const help = node.querySelector('[role=button]')
+      help.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      await waitFor(() => node.textContent.includes('Details'))
+      expect(resolve.mock.calls[0][1].aborted).toBe(true)
+      expect(node.querySelectorAll('[data-popup]')).toHaveLength(1)
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      await waitFor(() => !node.querySelector('[data-popup]'))
     } finally {
       root.remove()
     }
@@ -260,6 +309,7 @@ describe('Link previews', () => {
     try {
       const trigger = root.querySelector<HTMLElement>('[role=button]')
       trigger.focus()
+      await Simulate.pressKey(trigger, Keyboard.Space)
       await waitFor(() => root.querySelector('button') !== null)
       const control = root.querySelector('button')
       control.focus()

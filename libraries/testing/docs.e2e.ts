@@ -1,6 +1,7 @@
 import { beforeAll, expect } from 'bun:test'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
+import { withPage } from './browser'
 import { matchScreenshot } from './matchScreenshot'
 import type { ServerHandle } from './server'
 import { withServer } from './server'
@@ -66,6 +67,45 @@ describe('testing/docs', () => {
     })
   })
 
+  test('ordinary Tab skips passive previews and Alt+Down opens an interactive preview', async () => {
+    await app.visit('/components/link', { ...NETWORK }, async page => {
+      const article = page.locator('main a[href="/installation"]').first()
+      const section = page.locator('main a[href="/installation#host-capabilities"]')
+      const panel = page.getByRole('group', { name: 'Preview' })
+      await article.hover()
+      await panel.waitFor()
+      await article.focus()
+      await page.keyboard.press('Tab')
+      expect(await section.evaluate(el => el === document.activeElement)).toBe(true)
+      await page.keyboard.press('Shift+Tab')
+      expect(await article.evaluate(el => el === document.activeElement)).toBe(true)
+      expect(await panel.count()).toBe(0)
+      await page.keyboard.press('Alt+ArrowDown')
+      await panel.waitFor()
+      await page.keyboard.press('Tab')
+      expect(await panel.evaluate(el => el.contains(document.activeElement))).toBe(true)
+      await page.keyboard.press('Escape')
+      expect(await article.evaluate(el => el === document.activeElement)).toBe(true)
+      await page.keyboard.press('Enter')
+      await page.waitForURL('**/installation')
+    })
+  })
+
+  test('coarse pointers keep linked prose intact and tap once to navigate', async () => {
+    await withPage(async page => {
+      // eslint-disable-next-line @basis/no-direct-application-navigation -- This fixture needs a touch-enabled context.
+      await page.goto(app.url + '/components/link')
+      expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(true)
+      const article = page.locator('main a[href="/installation"][aria-expanded]').first()
+      await article.waitFor()
+      const paragraph = article.locator('..')
+      expect(await paragraph.locator('a').count()).toBe(2)
+      expect(await paragraph.locator('button').count()).toBe(0)
+      await article.tap()
+      await page.waitForURL('**/installation')
+    }, { context: { hasTouch: true } })
+  })
+
   test('opens the guard demo from Link and resets the draft through its preview', async () => {
     await app.visit('/components/link', { ...NETWORK }, async page => {
       await page.getByRole('link', { name: 'Router guard demo' }).click()
@@ -97,7 +137,7 @@ describe('testing/docs', () => {
       expect(bounds.x).toBeGreaterThanOrEqual(0)
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize().width)
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize().height)
-      await section.focus()
+      await section.press('Alt+ArrowDown')
       await matchScreenshot(panel, 'section preview')
       await panel.getByRole('link', { name: 'Open link' }).hover()
       expect(await panel.isVisible()).toBe(true)
@@ -162,10 +202,17 @@ describe('testing/docs', () => {
     await app.visit('/components/help', { ...NETWORK }, async page => {
       const input = page.getByPlaceholder('draft-slug')
       await input.fill('example-draft')
-      await page.getByRole('button', { name: 'Help: String and naming' }).focus()
+      const help = page.getByRole('button', { name: 'Help: String and naming' })
+      await help.focus()
+      await page.keyboard.press('Tab')
+      expect(await input.evaluate(el => el === document.activeElement)).toBe(true)
+      await page.keyboard.press('Shift+Tab')
+      expect(await help.evaluate(el => el === document.activeElement)).toBe(true)
+      expect(await page.getByRole('group', { name: 'Preview' }).count()).toBe(0)
+      await page.keyboard.press('Enter')
       await page.getByText('String and naming', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
-      await page.getByRole('button', { name: 'Draft status' }).focus()
+      await page.getByRole('button', { name: 'Draft status' }).press('Space')
       await page.getByRole('group', { name: 'Preview' }).getByText('Save', { exact: true }).waitFor()
       expect(await input.inputValue()).toBe('example-draft')
       await page.keyboard.press('Escape')
@@ -185,10 +232,10 @@ describe('testing/docs', () => {
       await input.fill('draft-slug')
       const help = dialog.getByRole('button', { name: 'Help: String and naming' })
       const notes = dialog.getByRole('button', { name: 'Help: TextEditor' })
-      await notes.focus()
+      await notes.press('Enter')
       await dialog.getByText('TextEditor', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
-      await help.focus()
+      await help.press('Space')
       const article = dialog.getByRole('link', { name: 'Read more (new tab)' })
       await dialog.getByText('String and naming', { exact: true }).waitFor()
       await page.keyboard.press('Tab')

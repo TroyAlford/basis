@@ -1,18 +1,6 @@
 import { css, style } from '../../utilities/style'
 
 style('basis:preview', css`
-  .touch-preview {
-    display: none;
-  }
-
-  @media (any-pointer: coarse) {
-    .touch-preview {
-      display: inline-block;
-      min-height: 2rem;
-      min-width: 2rem;
-    }
-  }
-
   .preview-panel.component {
     background: var(--basis-color-surface-elevated);
     border: 1px solid var(--basis-color-border);
