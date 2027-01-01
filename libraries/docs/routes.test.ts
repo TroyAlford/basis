@@ -27,6 +27,7 @@ const EXISTING = [
   '/components/notification',
   '/components/option-group',
   '/components/overlay-provider',
+  '/components/responsive',
   '/components/router',
   '/components/table',
   '/components/tag',

@@ -54,6 +54,7 @@ import { OAuthPreviewDocs } from './pages/OAuthPreview.docs.tsx'
 import { OptionGroupDocs } from './pages/OptionGroup.docs.tsx'
 import { OverlayProviderDocs } from './pages/OverlayProvider.docs.tsx'
 import { OverviewDocs } from './pages/Overview.docs.tsx'
+import { ResponsiveDocs } from './pages/Responsive.docs.tsx'
 import { RouterDocs } from './pages/Router.docs.tsx'
 import { TableDocs } from './pages/Table.docs.tsx'
 import { TagDocs } from './pages/Tag.docs.tsx'
@@ -166,6 +167,7 @@ export const routes = [
     page('/icons', 'Icons', IconsDocs),
     page('/mixins', 'Mixins', MixinsDocs),
     page('/components/router', 'Router', RouterDocs),
+    page('/components/responsive', 'Responsive', ResponsiveDocs),
     page('/components/theme', 'Theme', ThemeDocs),
   ]),
   ...section('section:react-components', 'React Components', [

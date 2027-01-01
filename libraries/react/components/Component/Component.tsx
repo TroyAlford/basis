@@ -10,10 +10,13 @@ type Tag<P = object> =
   | keyof React.JSX.IntrinsicElements
   | ComponentType<P>
 
+/** Static content or a render function receiving the installed mixins' combined context. */
+export type Content<Context extends object> = React.ReactNode | ((context: Context) => React.ReactNode)
+
 /** Props for the Component class. */
-interface TProps<E extends Element = HTMLDivElement> {
+interface TProps<E extends Element = HTMLDivElement, Children = React.ReactNode> {
   /** The children of the component. */
-  children?: React.ReactNode,
+  children?: Children,
   /** Optional class name(s) to output on the component's root element. */
   className?:
   | string
@@ -38,7 +41,10 @@ type NativeAttributes<E extends Element> =
  * props. A native name the component reuses for its own semantics is overridden
  * by the component's declaration, so collisions stay local to that component.
  */
-type P<E extends Element, T> = TProps<E> & Omit<NativeAttributes<E>, keyof TProps<E> | keyof T> & T
+type P<E extends Element, T> =
+  TProps<E, 'children' extends keyof T ? T['children'] : React.ReactNode>
+  & Omit<NativeAttributes<E>, keyof TProps<E> | keyof T>
+  & T
 
 /**
  * The public props of a `Component` rooted at `E` with the component's own
@@ -187,7 +193,7 @@ export abstract class Component<
    * @param nextState The next state.
    * @returns Whether the component should update.
    */
-  shouldComponentUpdate(nextProps: Readonly<Props & TProps<Element>>, nextState: Readonly<State>): boolean {
+  shouldComponentUpdate(nextProps: Readonly<P<Element, Props>>, nextState: Readonly<State>): boolean {
     const generation = hmrGeneration()
     if (this.#hmrGeneration !== generation) {
       this.#hmrGeneration = generation
@@ -206,7 +212,7 @@ export abstract class Component<
    * @param prevProps The previous props.
    * @param prevState The previous state.
    */
-  componentDidUpdate(prevProps: Readonly<Props & TProps<Element>>, prevState: Readonly<State>): void {
+  componentDidUpdate(prevProps: Readonly<P<Element, Props>>, prevState: Readonly<State>): void {
     this.applyMixins('componentDidUpdate', prevProps, prevState)
   }
 
@@ -242,13 +248,21 @@ export abstract class Component<
     const Tag = this.tag as React.ElementType
     const { children, className, nodeRef } = this.props
 
+    const input = children as Content<Record<string, unknown>>
+    let content: React.ReactNode
+    if (typeof input === 'function') {
+      const context: Record<string, unknown> = {}
+      for (const mixin of this.mixins) Object.assign(context, mixin.contentContext?.(this))
+      content = input(context)
+    } else content = input
+
     const rendered = (
       <Tag
         ref={nodeRef ?? this.nodeRef}
         {...this.attributes}
         className={classNames(className, this.classNames)}
       >
-        {this.content(children)}
+        {this.content(content)}
       </Tag>
     )
 
