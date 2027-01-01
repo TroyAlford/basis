@@ -70,43 +70,6 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
             <UserTable data={this.users} />
           </div>
         </Section>
-        <Section title="Responsive data tables">
-          <p>Give Table plain data or ordinary JSX rows. Both forms normalize to the same keyed rows and column descriptors used by TypedTable. A data table measures its own container using Responsive: below the mobile breakpoint, each row becomes a card with labeled fields. At wider widths it uses the normal table. No viewport switch or second set of rows is needed.</p>
-          <TableResponsiveExample />
-          <p>Try sorting by Power, filtering with <code>faction = &apos;Explorers&apos;</code>, then switch the container from Desktop to Mobile. The toolbar stays above the scrolling rows; sorting, filtering, search and paging are shared in both layouts.</p>
-          {Code.format(`
-            import { Table } from 'basis/react'
-
-            const rows = [
-              { name: 'North Observatory', power: 300, active: true },
-              { name: 'Flooded Archive', power: 50, active: false },
-            ]
-
-            <Table
-              data={rows}
-              columns={[
-                { field: 'name', title: 'Location' },
-                { field: 'power', title: 'Power' },
-                { field: 'active', title: 'Active' },
-              ]}
-              pageSize={10}
-            />
-          `)}
-          <p>Omit <code>columns</code> to infer field names from the object keys. Supply declarations to change titles, order, width, or override a type. Inference uses all nonblank values; numeric and boolean values sort as their native types, ISO calendar dates as dates, and mixed values as text. An explicit column type takes precedence.</p>
-          <h4>Author with JSX</h4>
-          <p>Use native table tags directly inside Table, optionally grouped by <code>thead</code> and <code>tbody</code>. A first row made entirely of header cells supplies the labels. Without a header, columns are named Column 1, Column 2, and so on. Field names are derived from header titles; set <code>data-field</code> to override the queryable field name or <code>data-type</code> to override inference.</p>
-          {Code.format(`
-            <Table>
-              <tr><th>Location</th><th data-type="number">Power</th><th>Active</th></tr>
-              <tr><td>North Observatory</td><td>300</td><td>true</td></tr>
-              <tr><td><a href="/archive">Flooded Archive</a></td><td>50</td><td>false</td></tr>
-            </Table>
-          `)}
-          <p>JSX cell text supplies the comparison values; original inlines such as links remain in the cell. Blank values are distinct from zero or false. Leading-zero identifiers, inconsistent values and ranges stay text. Ragged rows and spanning cells are rejected rather than silently dropping content. Use an ordinary HTML table for merged-cell layout tables.</p>
-          <h4>Interaction and paging</h4>
-          <p>The first column (or the first declared row-header column) is the card title; other fields use column labels. Empty read-only fields are omitted on cards. Set <code>responsive</code> on an existing TypedTable to opt into the same presentation, or set it to false to keep the wide-table presentation. Override the mobile threshold using the ordinary <code>breakpoints</code> prop. For data tables the visible rows are a local page of the collection after search, filtering, and sorting. <code>pageSize</code> is optional and must be a positive integer; the full source row map remains unchanged. Selection applies to the displayed page, preserving selected keys outside it.</p>
-          <p>Plain <code>data</code> and JSX inputs are read-only. The original <code>value</code>/<code>initialValue</code> and typed column API remains the editable table contract. The filter box uses the canonical query source grammar, including scalar comparisons and logical composition. Unsupported server-only predicates are diagnosed. Server-backed fetching is not implemented yet; local paging computes the same item, matched and total counts as Basis collection results.</p>
-        </Section>
         <Section title="Basic Usage">
           <p>The simplest way to use the Table component is with the <code>TypedTable.of()</code> factory function, which provides type-safe column creation methods:</p>
           {Code.format(`
@@ -419,16 +382,58 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
             </Table>
           `)}
         </Section>
+        <Section title="Responsive data tables">
+          <p>Give Table plain data or ordinary JSX rows. Both forms normalize to the same keyed rows and column descriptors used by TypedTable. A data table measures its own container using Responsive: below the mobile breakpoint, each row becomes a card with labeled fields. At wider widths it uses the normal table. No viewport switch or second set of rows is needed.</p>
+          <TableResponsiveExample />
+          <p>Try sorting by Power, filtering with <code>faction = &apos;Explorers&apos;</code>, then switch the container from Desktop to Mobile. The toolbar stays above the scrolling rows; sorting, filtering, search and paging are shared in both layouts.</p>
+          {Code.format(`
+            import { Table } from 'basis/react'
+
+            const rows = [
+              { name: 'North Observatory', power: 300, active: true },
+              { name: 'Flooded Archive', power: 50, active: false },
+            ]
+
+            <Table
+              data={rows}
+              columns={[
+                { field: 'name', title: 'Location' },
+                { field: 'power', title: 'Power' },
+                { field: 'active', title: 'Active' },
+              ]}
+              pageSize={10}
+            />
+          `)}
+          <p>Omit <code>columns</code> to infer field names from the object keys. Supply declarations to change titles, order, width, or override a type. Inference uses all nonblank values; numeric and boolean values sort as their native types, ISO calendar dates as dates, and mixed values as text. An explicit column type takes precedence.</p>
+          <h4>Author with JSX</h4>
+          <p>Use native table tags directly inside Table, optionally grouped by <code>thead</code> and <code>tbody</code>. A first row made entirely of header cells supplies the labels. Without a header, columns are named Column 1, Column 2, and so on. Field names are derived from header titles; set <code>data-field</code> to override the queryable field name or <code>data-type</code> to override inference.</p>
+          {Code.format(`
+            <Table>
+              <tr><th>Location</th><th data-type="number">Power</th><th>Active</th></tr>
+              <tr><td>North Observatory</td><td>300</td><td>true</td></tr>
+              <tr><td><a href="/archive">Flooded Archive</a></td><td>50</td><td>false</td></tr>
+            </Table>
+          `)}
+          <p>JSX cell text supplies the comparison values; original inlines such as links remain in the cell. Blank values are distinct from zero or false. Leading-zero identifiers, inconsistent values and ranges stay text. Ragged rows and spanning cells are rejected rather than silently dropping content. Use an ordinary HTML table for merged-cell layout tables.</p>
+          <h4>Interaction and paging</h4>
+          <p>The first column (or the first declared row-header column) is the card title; other fields use column labels. Empty read-only fields are omitted on cards. Set <code>responsive</code> on an existing TypedTable to opt into the same presentation, or set it to false to keep the wide-table presentation. Override the mobile threshold using the ordinary <code>breakpoints</code> prop. For data tables the visible rows are a local page of the collection after search, filtering, and sorting. <code>pageSize</code> is optional and must be a positive integer; the full source row map remains unchanged. Selection applies to the displayed page, preserving selected keys outside it.</p>
+          <p>Plain <code>data</code> and JSX inputs are read-only. The original <code>value</code>/<code>initialValue</code> and typed column API remains the editable table contract. The filter box uses the canonical query source grammar, including scalar comparisons and logical composition. Unsupported server-only predicates are diagnosed. Server-backed fetching is not implemented yet; local paging computes the same item, matched and total counts as Basis collection results.</p>
+        </Section>
         <Section title="API Reference">
           <h4>Table Props</h4>
           <ul>
+            <li><code>breakpoints?: Partial&lt;ResponsiveBreakpoints&gt;</code> - Override the container breakpoint limits</li>
             <li><code>className?: string</code> - Additional CSS classes</li>
+            <li><code>columns?: readonly ColumnProps&lt;T, PathOf&lt;T&gt;&gt;[]</code> - Optional declarations for authored data</li>
+            <li><code>data?: Iterable&lt;T&gt; | Map&lt;TableKey, T&gt;</code> - Read-only data source, with inferred columns when omitted</li>
             <li><code>enableRowSelection?: boolean</code> - Adds the controlled selection column and header checkbox</li>
             <li><code>idField?: PathOf&lt;T&gt;</code> - Field to use as unique row key when normalizing iterable rows (default: <code>'id'</code>; <code>keyField</code> remains a compatible alias)</li>
             <li><code>onStateChange?: (state: TableState) =&gt; void</code> - Receives the next controlled table state; required when row selection is enabled</li>
             <li><code>initialValue?: Iterable&lt;T&gt; | Map&lt;TableKey, T&gt;</code> - Initial rows for uncontrolled mode; iterables are normalized to a keyed map internally</li>
             <li><code>onChange?: (rows: Map&lt;TableKey, T&gt;, field: string, editor: unknown) =&gt; void</code> - Receives the updated keyed row map after a cell edit</li>
+            <li><code>pageSize?: number</code> - Optional positive page size</li>
             <li><code>readOnly?: boolean</code> - Whether the table is read-only</li>
+            <li><code>responsive?: boolean</code> - Enable the container-local card layout and toolbar; defaults to true for data and JSX authoring</li>
             <li><code>selectedRows?: Iterable&lt;TableKey&gt;</code> - The controlled selected row keys; required when row selection is enabled</li>
             <li><code>value?: Iterable&lt;T&gt; | Map&lt;TableKey, T&gt;</code> - Controlled rows to display; iterables are normalized to a keyed map internally</li>
           </ul>
