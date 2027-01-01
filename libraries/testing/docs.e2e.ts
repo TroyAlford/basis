@@ -634,6 +634,7 @@ describe('testing/docs', () => {
       await narrow.locator('.table.component').waitFor()
       await waitForHighlightedCode(page)
       await page.waitForTimeout(100)
+      await matchScreenshot(narrow, 'diagnostic pinned header actions')
       await matchScreenshot(narrow, 'narrow pinned header actions', {
         maxDiffPixelRatio: 0.02,
       })
