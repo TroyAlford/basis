@@ -1,32 +1,59 @@
 import * as React from 'react'
 import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
+import type { RowFieldType } from '../../../utilities/query/RowPredicate'
+import { compileRowPredicate, rowScalar } from '../../../utilities/query/RowPredicate'
 import type { PathOf } from '../../../utilities/types/PathOf'
+import type { IResponsive } from '../../mixins/Responsive'
+import { Responsive } from '../../mixins/Responsive'
 import { Pin } from '../../types/Pin'
 import { SortDirection } from '../../types/SortDirection'
 import { TextAlign } from '../../types/TextAlign'
+import { Button } from '../Button/Button'
+import { DropdownMenu } from '../DropdownMenu/DropdownMenu'
 import { Editor } from '../Editor/Editor'
+import { TextEditor } from '../TextEditor/TextEditor'
+import { Toolbar } from '../Toolbar/Toolbar'
 import { Cell } from './Cell'
 import type { ColumnProps } from './Column'
 import { Column, ColumnType } from './Column'
 import { HeaderCell } from './HeaderCell'
 import type { SelectionContextValue, TableKey, TableState } from './Selection'
 import { SELECTION_COLUMN_WIDTH, SELECTION_FIELD, SelectionCell, SelectionContext, SelectionHeader } from './Selection'
+import type { AuthoredTable } from './TableData'
+import { authoredTable, cellText, dataColumns } from './TableData'
 
 import './Table.styles.ts'
 
 /** Row input accepted by {@link Table}: a keyed map or any iterable of rows. */
 export type TableRows<T> = Map<TableKey, T> | Iterable<T>
 
-interface Props<T> {
+interface Props<T> extends Pick<IResponsive, 'breakpoints'> {
   children?: React.ReactNode,
   className?: string,
+  /** Optional declarative columns for data rows; omitted columns are inferred. */
+  columns?: readonly ColumnProps<T, PathOf<T>>[],
+  /** Read-only data rows; equivalent to authored JSX rows after normalization. */
+  data?: TableRows<T>,
   enableRowSelection?: boolean,
   /** Field to use as the unique row key. Defaults to `id`. */
   idField?: PathOf<T>,
   /** Backwards-compatible alias for {@link idField}. */
   keyField?: PathOf<T>,
   onStateChange?: (state: TableState) => void,
+  /** Optional positive page size; when omitted the entire matching collection is shown. */
+  pageSize?: number,
+  /** Enable container-local cards and the sort/filter toolbar. Defaults on for authored tables. */
+  responsive?: boolean,
   selectedRows?: Iterable<TableKey>,
+}
+
+/** The local collection envelope uses the same counts as a Basis collection query. */
+interface TablePage<T> {
+  $matched: number,
+  $total: number,
+  diagnostic?: string,
+  items: [TableKey, T][],
+  offset: number,
 }
 
 interface ColumnState<T> {
@@ -36,7 +63,10 @@ interface ColumnState<T> {
   declaredSortDirection: SortDirection | null | undefined,
 }
 
-interface State<T> {
+interface State<T extends object> {
+  /** The parsed JSX input; reused across interaction state changes. */
+  authored?: AuthoredTable<T>,
+  authoredChildren?: React.ReactNode,
   /** Normalized input used for controlled reads and uncontrolled dirty checks. */
   baseline: Map<TableKey, T>,
   /** Effective descriptors in declaration order, keyed by field. */
@@ -45,10 +75,14 @@ interface State<T> {
   current: Map<TableKey, T>,
   /** Whether the last normalization required explicit row keys. */
   enableRowSelection?: boolean,
+  filterOpen: boolean,
   /** Source of the normalized rows, retained to avoid consuming an iterator twice. */
   input?: TableRows<T>,
   /** Effective row key field used during normalization. */
   keyField?: PathOf<T>,
+  offset: number,
+  predicate: string,
+  search: string,
 }
 
 /**
@@ -67,6 +101,7 @@ function columnEquals(one: object, two: object): boolean {
 export class Table<T extends object = { id: string }>
   extends Editor<TableRows<T>, HTMLTableElement, Props<T>, State<T>> {
   static displayName = 'Table'
+  static get mixins() { return super.mixins.add(Responsive) }
   static Cell = Cell
   static Column = Column
   static ColumnType = ColumnType
@@ -87,8 +122,34 @@ export class Table<T extends object = { id: string }>
       columns: new Map(),
       current,
       enableRowSelection: this.props.enableRowSelection,
+      filterOpen: false,
       input: base.current,
       keyField: this.props.idField ?? this.props.keyField,
+      offset: 0,
+      predicate: '',
+      search: '',
+    }
+  }
+
+  override get controlled(): boolean {
+    return super.controlled || this.props.data !== undefined || this.state.authored !== undefined
+  }
+
+  private get responsive(): boolean {
+    return this.props.responsive ?? (this.props.data !== undefined || this.state.authored !== undefined)
+  }
+
+  private get interactive(): boolean {
+    return this.responsive || this.props.pageSize !== undefined
+  }
+
+  override get attributes() {
+    const readOnly = this.props.readOnly || this.props.data !== undefined || this.state.authored !== undefined
+    return {
+      ...super.attributes,
+      'aria-readonly': readOnly ? 'true' : 'false',
+      'data-interactive': this.interactive ? 'true' : undefined,
+      'data-responsive': this.responsive ? 'true' : undefined,
     }
   }
 
@@ -163,13 +224,15 @@ export class Table<T extends object = { id: string }>
     const result = new Map<TableKey, T>()
     let index = 0
     for (const row of rows) {
-      result.set(Table.keyFor(props, row, index), row)
+      const key = Table.keyFor(props, row, index)
+      if (props.data !== undefined && result.has(key)) throw new Error('Table: data row keys must be unique')
+      result.set(key, row)
       index += 1
     }
     return result
   }
 
-  private get selectionContext(): SelectionContextValue | null {
+  private selectionContext(rowKeys: readonly TableKey[]): SelectionContextValue | null {
     if (!this.props.enableRowSelection) return null
 
     const { onStateChange, selectedRows } = this.props
@@ -182,7 +245,7 @@ export class Table<T extends object = { id: string }>
 
     return {
       onStateChange,
-      rowKeys: Array.from(this.current.keys()),
+      rowKeys,
       selectedRows: new Set(selectedRows),
     }
   }
@@ -210,7 +273,17 @@ export class Table<T extends object = { id: string }>
     props: Props<T> & Editor<TableRows<T>>['props'],
     state: State<T>,
   ): State<T> {
-    const input = props.value !== undefined ? props.value : props.initialValue
+    const authored = props.children === state.authoredChildren
+      ? state.authored
+      : authoredTable<T>(props.children)
+    const explicitRows = props.data !== undefined || props.value !== undefined || props.initialValue !== undefined
+    if (authored && (explicitRows || props.columns)) {
+      throw new Error('Table: choose JSX rows or data rows, not both')
+    }
+    if (props.data !== undefined && (props.value !== undefined || props.initialValue !== undefined)) {
+      throw new Error('Table: data cannot be combined with value or initialValue')
+    }
+    const input = authored?.rows ?? props.data ?? (props.value !== undefined ? props.value : props.initialValue)
     const keyField = props.idField ?? props.keyField
     const { enableRowSelection } = props
     const sameInput = input === state.input
@@ -220,12 +293,20 @@ export class Table<T extends object = { id: string }>
     const baseline = sameInput && samePolicy
       ? state.baseline
       : Table.toRows(props, sameInput && oneShot ? state.baseline.values() : input)
+    if (authored && baseline.size !== authored.rows.length) throw new Error('Table: authored row keys must be unique')
     const columns = new Map<PathOf<T>, ColumnState<T>>()
-    React.Children.forEach(props.children, child => {
+    const declarations: ColumnProps<T, PathOf<T>>[] = []
+    if (authored) declarations.push(...authored.columns)
+    else if (props.columns || (props.data !== undefined && !React.Children.count(props.children))) {
+      declarations.push(...dataColumns(baseline.values(), props.columns))
+    } else React.Children.forEach(props.children, child => {
       if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
       const defaults = (child.type as typeof Column).defaultProps
-      const declaration = { ...defaults, ...child.props }
+      declarations.push({ ...defaults, ...child.props })
+    })
+    for (const declaration of declarations) {
       const { field, sortDirection: declaredSortDirection } = declaration
+      if (columns.has(field)) throw new Error(`Table: duplicate column field "${String(field)}"`)
       const previous = state.columns.get(field)
       // An unchanged declaration leaves the table's active sort in place.
       const sameSort = previous && previous.declaredSortDirection === declaredSortDirection
@@ -236,8 +317,10 @@ export class Table<T extends object = { id: string }>
       columns.set(field, sameSort && columnEquals(column, previous.column)
         ? previous
         : { column, declaredSortDirection })
-    })
-    return { ...state, baseline, columns, enableRowSelection, input, keyField }
+    }
+    return {
+      ...state, authored, authoredChildren: props.children, baseline, columns, enableRowSelection, input, keyField,
+    }
   }
 
   /**
@@ -262,6 +345,11 @@ export class Table<T extends object = { id: string }>
     void this.handleChange(next)
   }
 
+  private scrollToStart = (): void => {
+    const body = this.rootNode?.querySelector<HTMLElement>(':scope > .table-scroll')
+    if (body) body.scrollTop = 0
+  }
+
   private handleColumnChange = (change: ColumnProps<T, PathOf<T>>) => {
     void this.setState(({ columns }) => {
       const next = new Map(columns)
@@ -271,8 +359,8 @@ export class Table<T extends object = { id: string }>
           next.set(field, { ...state, column: { ...state.column, sortDirection } })
         }
       }
-      return { columns: next }
-    })
+      return { columns: next, offset: 0 }
+    }, this.scrollToStart)
   }
 
   get columns(): ColumnProps<T, PathOf<T>>[] {
@@ -287,31 +375,195 @@ export class Table<T extends object = { id: string }>
     })
   }
 
+  private columnLabel(column: ColumnProps<T, PathOf<T>>): string {
+    return cellText(column.title).trim() || String(column.field)
+  }
+
+  private filterText(row: T, column: ColumnProps<T, PathOf<T>>): string {
+    const value = get(row, column.field)
+    if (column.type === ColumnType.Enum) {
+      const name = Object.entries(column.enum ?? {}).find(([, option]) => value === option)?.[0]
+      if (name !== undefined) return name
+    }
+    return value == null ? '' : String(value)
+  }
+
+  private matchesSearch(row: T, columns: ColumnProps<T, PathOf<T>>[]): boolean {
+    if (!this.interactive) return true
+    const query = this.state.search.trim().toLowerCase()
+    return !query || columns.some(column => this.filterText(row, column).toLowerCase().includes(query))
+  }
+
+  private fieldType(column: ColumnProps<T, PathOf<T>>): RowFieldType {
+    switch (column.type) {
+      case ColumnType.Number: return 'number'
+      case ColumnType.Boolean: return 'boolean'
+      case ColumnType.Date: return 'date'
+      case ColumnType.DateTime: return 'timestamp'
+      case ColumnType.Enum: return Object.values(column.enum ?? {}).every(value => typeof value === 'number')
+        ? 'number'
+        : 'text'
+      default: return 'text'
+    }
+  }
+
+  private toolbar(columns: ColumnProps<T, PathOf<T>>[], page: TablePage<T>): React.ReactNode {
+    const sorted = columns.find(column => column.sortDirection)
+    const sortable = columns.filter(column => column.sortable)
+    const pageSize = this.props.pageSize
+    const count = this.props.pageSize
+      ? `${page.$matched ? page.offset + 1 : 0}–${page.offset + page.items.length} of ${page.$matched}`
+      : String(page.$matched)
+    const total = page.$total !== page.$matched ? ` (of ${page.$total} total)` : ''
+    const rowCount = `${count}${total} rows`
+    return (
+      <div className="table-toolbar">
+        <Toolbar wrap aria-label="Table controls" className="table-controls">
+          {sortable.length > 0 && (
+            <Toolbar.Group>
+              <DropdownMenu trigger={`Sort: ${sorted ? this.columnLabel(sorted) : 'None'}`}>
+                {sortable.map(column => (
+                  <DropdownMenu.Item
+                    key={column.field}
+                    onActivate={() => this.handleColumnChange({ ...column, sortDirection: SortDirection.Asc })}
+                  >
+                    {this.columnLabel(column)}
+                  </DropdownMenu.Item>
+                ))}
+                {sorted && (
+                  <DropdownMenu.Item
+                    onActivate={() => this.handleColumnChange({ ...sorted, sortDirection: null })}
+                  >
+                    Clear sort
+                  </DropdownMenu.Item>
+                )}
+              </DropdownMenu>
+              <Button
+                aria-label="Reverse sort direction"
+                disabled={!sorted}
+                onActivate={() => sorted && this.handleColumnChange({
+                  ...sorted,
+                  sortDirection: sorted.sortDirection === SortDirection.Asc ? SortDirection.Desc : SortDirection.Asc,
+                })}
+              >
+                {sorted?.sortDirection === SortDirection.Desc ? '↓' : '↑'}
+              </Button>
+            </Toolbar.Group>
+          )}
+          <Button
+            aria-expanded={this.state.filterOpen}
+            onActivate={() => this.setState({ filterOpen: !this.state.filterOpen })}
+          >
+            {this.state.predicate ? 'Filter •' : 'Filter'}
+          </Button>
+          <TextEditor
+            className="table-search"
+            label="Search rows"
+            placeholder="Search rows…"
+            selectOnFocus={false}
+            value={this.state.search}
+            onChange={search => this.setState({ offset: 0, search }, this.scrollToStart)}
+          />
+          {this.props.enableRowSelection && this.responsive && (
+            <div className="card-selection"><SelectionHeader /></div>
+          )}
+        </Toolbar>
+        {this.state.filterOpen && (
+          <div className="table-filter">
+            <TextEditor
+              className="table-predicate"
+              invalid={!!page.diagnostic}
+              label="Filter predicate"
+              placeholder="field >= 10 AND active = true"
+              selectOnFocus={false}
+              value={this.state.predicate}
+              onChange={predicate => this.setState({ offset: 0, predicate }, this.scrollToStart)}
+            />
+            <Button onActivate={() => this.setState({ offset: 0, predicate: '', search: '' }, this.scrollToStart)}>Clear filters</Button>
+            <small className="table-fields">Fields: {columns.map(column => String(column.field)).join(', ')}</small>
+          </div>
+        )}
+        {page.diagnostic && <small role="alert">{page.diagnostic}</small>}
+        <div className="table-page">
+          <small aria-live="polite" className="table-count">{rowCount}</small>
+          {this.props.pageSize !== undefined && (
+            <>
+              <Button
+                aria-label="Previous page"
+                disabled={page.offset === 0}
+                onActivate={() => this.setState({ offset: Math.max(0, page.offset - pageSize) }, this.scrollToStart)}
+              >‹
+              </Button>
+              <Button
+                aria-label="Next page"
+                disabled={page.offset + page.items.length >= page.$matched}
+                onActivate={() => this.setState({ offset: page.offset + pageSize }, this.scrollToStart)}
+              >›
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  private sortKey(row: T, column: ColumnProps<T, PathOf<T>>): string | number | boolean | Date | undefined {
+    const value = get(row, column.field)
+    if (value === null || value === undefined || value === '') return undefined
+    if (column.type === ColumnType.Enum) return this.filterText(row, column)
+    if (!column.type || column.type === ColumnType.Custom) return value as string | number | boolean | Date
+    return rowScalar(value, this.fieldType(column)) ?? undefined
+  }
+
+  private page(columns: ColumnProps<T, PathOf<T>>[]): TablePage<T> {
+    const data = this.current
+    const sortedColumn = columns.find(col => col.sortDirection)
+    let diagnostic: string | undefined
+    let items = Array.from(data.entries()).filter(([, row]) => this.matchesSearch(row, columns))
+    if (this.interactive && this.state.predicate.trim()) {
+      try {
+        const fields = new Map(columns.map(column => [String(column.field), this.fieldType(column)]))
+        const matches = compileRowPredicate(this.state.predicate, fields)
+        items = items.filter(([, row]) => matches(row))
+      } catch (error) {
+        diagnostic = error instanceof Error ? error.message : String(error)
+        items = []
+      }
+    }
+    if (sortedColumn) {
+      const populated = items.filter(([, row]) => this.sortKey(row, sortedColumn) !== undefined)
+      const blank = items.filter(([, row]) => this.sortKey(row, sortedColumn) === undefined)
+      items = sortBy(populated, ([, row]) => this.sortKey(row, sortedColumn))
+      if (sortedColumn.sortDirection === SortDirection.Desc) items.reverse()
+      items.push(...blank)
+    }
+    const $matched = items.length
+    const $total = data.size
+    const limit = this.props.pageSize
+    if (limit === undefined) return { $matched, $total, diagnostic, items, offset: 0 }
+    if (!Number.isInteger(limit) || limit <= 0) throw new RangeError('Table: pageSize must be a positive integer')
+    const offset = Math.min(Math.floor(Math.max(0, $matched - 1) / limit) * limit, this.state.offset)
+    return { $matched, $total, diagnostic, items: items.slice(offset, offset + limit), offset }
+  }
+
   content(): React.ReactNode {
     const data = this.current
     const columns = this.columns
     const selectionEnabled = Boolean(this.props.enableRowSelection)
     const selectionColumn = this.selectionColumn
-    const context = this.selectionContext
+    const responsive = this.responsive
 
     if (!columns.length && !selectionEnabled) return null
-
-    // Look for any column with a sort direction and sort accordingly
-    const sortedColumn = columns.find(col => col.sortDirection)
-    let displayData = Array.from(data.entries())
-    if (sortedColumn) {
-      displayData = sortBy(displayData, ([, row]) => (
-        get<T>(row, sortedColumn.field) as string | number | boolean | Date
-      ))
-      if (sortedColumn.sortDirection === SortDirection.Desc) {
-        displayData = displayData.reverse()
-      }
-    }
+    const page = this.page(columns)
+    const context = this.selectionContext(page.items.map(([rowKey]) => rowKey))
+    const cardTitle = columns.find(column => column.header)?.field ?? columns[0]?.field
+    const authored = this.state.authored
+    const inlineFor = authored && new Map(Array.from(data.keys()).map((key, index) => [key, authored.inlines[index]]))
 
     const table = (
-      <table>
-        <thead>
-          <tr key="header">
+      <table role={responsive ? 'table' : undefined}>
+        <thead role={responsive ? 'rowgroup' : undefined}>
+          <tr key="header" role={responsive ? 'row' : undefined}>
             {selectionEnabled && (
               <HeaderCell<T, PathOf<T>>
                 key={SELECTION_FIELD}
@@ -330,30 +582,36 @@ export class Table<T extends object = { id: string }>
             ))}
           </tr>
         </thead>
-        <tbody>
-          {displayData.map(([rowKey, row]) => (
-            <tr key={rowKey} data-selected={context?.selectedRows.has(rowKey) ?? false}>
+        <tbody role={responsive ? 'rowgroup' : undefined}>
+          {page.items.map(([rowKey, row]) => (
+            <tr
+              key={rowKey}
+              data-selected={context?.selectedRows.has(rowKey) ?? false}
+              role={responsive ? 'row' : undefined}
+            >
               {selectionEnabled && (
-                <SelectionCell
-                  key={SELECTION_FIELD}
-                  pin={Pin.Left}
-                  rowKey={rowKey}
-                />
+                <SelectionCell key={SELECTION_FIELD} pin={Pin.Left} rowKey={rowKey} />
               )}
               {columns.map(props => {
                 const { field, type } = props
                 const value = get(row, field)
-
+                const inlines = inlineFor?.get(rowKey)
+                const displayValue = inlines && authored
+                  ? inlines[authored.columns.findIndex(column => column.field === field)]
+                  : undefined
                 return (
                   <Cell
                     key={field}
                     align={props.align}
+                    cardLabel={responsive ? this.columnLabel(props) : undefined}
+                    cardTitle={responsive && cardTitle === field}
                     column={props}
+                    displayValue={authored ? { content: displayValue } : undefined}
                     enum={props.enum}
                     field={field}
                     header={props.header}
                     pin={props.pin}
-                    readOnly={this.props.readOnly}
+                    readOnly={this.props.readOnly || this.props.data !== undefined || authored !== undefined}
                     row={row}
                     rowKey={rowKey}
                     type={type}
@@ -367,11 +625,12 @@ export class Table<T extends object = { id: string }>
         </tbody>
       </table>
     )
-
-    return context ? (
-      <SelectionContext.Provider value={context}>
-        {table}
-      </SelectionContext.Provider>
+    const result = this.interactive ? (
+      <>
+        {this.toolbar(columns, page)}
+        <div className="table-scroll">{table}</div>
+      </>
     ) : table
+    return context ? <SelectionContext.Provider value={context}>{result}</SelectionContext.Provider> : result
   }
 }

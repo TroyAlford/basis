@@ -1,3 +1,4 @@
+import { Breakpoint } from '../../mixins/Responsive'
 import { Pin } from '../../types/Pin'
 import { css, style } from '../../utilities/style'
 
@@ -9,7 +10,7 @@ style('basis:table', css`
     padding: 0;
     position: relative;
 
-    > table {
+    > table, > .table-scroll > table {
       border-collapse: separate;
       border-spacing: 0;
       width: 100%;
@@ -71,6 +72,203 @@ style('basis:table', css`
           }
         }
       }
+    }
+    &[data-interactive="true"] {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+
+      > .table-toolbar {
+        background-color: var(--basis-color-surface);
+        border-bottom: 1px solid var(--basis-table-border-color, var(--basis-color-border-subtle));
+        flex: 0 0 auto;
+        padding: .5em;
+        position: relative;
+        z-index: 3;
+
+        .table-filter {
+          align-items: center;
+          display: flex;
+          flex-wrap: wrap;
+          gap: .4em;
+          margin-top: .5em;
+          > .table-predicate {
+            flex: 1 1 15em;
+            min-width: 0;
+          }
+          > .table-fields {
+            color: var(--basis-color-foreground-muted);
+            flex-basis: 100%;
+            overflow-wrap: anywhere;
+          }
+        }
+
+        .table-controls > .track > .item:has(> .table-search) {
+          flex: 1 1 10em;
+          min-width: 0;
+        }
+
+        .table-search {
+          min-width: 0;
+          width: 100%;
+        }
+
+        .table-page {
+          align-items: center;
+          display: flex;
+          gap: .4em;
+          margin-top: .3em;
+        }
+
+        .table-count {
+          color: var(--basis-color-foreground-muted);
+          display: block;
+          margin-top: .3em;
+        }
+
+        .card-selection {
+          display: none;
+        }
+      }
+
+      > .table-scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        min-width: 0;
+        overflow: auto;
+
+        .table-cell {
+          min-width: var(--basis-table-column-width, auto);
+          width: var(--basis-table-column-width, 100%);
+          > .card-label {
+            display: none;
+          }
+
+          > .card-value {
+            display: contents;
+          }
+        }
+      }
+
+    }
+
+  }
+`)
+
+/** The card layout changes only presentation; the native row and cell instances stay mounted. */
+style('basis:table-cards', css`
+  .table.editor.component[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"] {
+    max-height: 70dvh;
+
+    > .table-toolbar {
+      .card-selection {
+        display: block;
+      }
+
+      .button.component {
+        min-height: 40px;
+        min-width: 32px;
+      }
+
+      .table-search, .table-predicate {
+        min-height: 40px;
+      }
+    }
+
+    > .table-scroll {
+      overflow-x: hidden;
+      > table {
+        display: block;
+        > thead {
+          display: none;
+        }
+        > tbody {
+          background: transparent;
+          display: grid;
+          gap: .6em;
+          min-width: 0;
+          padding: .6em;
+
+          > tr {
+            border: 1px solid var(--basis-table-border-color, var(--basis-color-border-subtle));
+            border-radius: .4em;
+            display: flex;
+            flex-direction: column;
+            height: auto;
+            min-width: 0;
+            padding: .4em;
+
+            &:hover > :is(td, th):after {
+              display: none;
+            }
+          }
+        }
+      }
+    }
+  }
+`)
+
+style('basis:table-card-fields', css`
+  .table.editor.component[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"]
+    > .table-scroll > table > tbody > tr > :is(td, th) {
+    align-items: baseline;
+    background: transparent;
+    border: none;
+    display: grid;
+    gap: .5em;
+    grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+    height: auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: .3em .4em;
+    position: static;
+    text-align: left;
+    white-space: normal;
+    width: auto;
+
+    & + :is(td, th) {
+      border-top: 1px solid var(--basis-color-border-subtle);
+    }
+
+    > .card-label {
+      color: var(--basis-color-foreground-muted);
+      display: block;
+      font-size: .9em;
+      min-width: 0;
+    }
+
+    > .card-value {
+      display: block;
+      min-width: 0;
+      > .editor {
+        min-width: 0;
+        text-align: left;
+        width: 100%;
+        > .value {
+          overflow-wrap: anywhere;
+          text-align: left;
+          white-space: normal;
+        }
+      }
+    }
+
+    &[data-card-title="true"] {
+      font-weight: bold;
+      grid-template-columns: minmax(0, 1fr);
+      order: -1;
+      > .card-label {
+        display: none;
+      }
+    }
+
+    &[data-empty="true"]:not([data-card-title="true"]) {
+      display: none;
+    }
+
+    &.table-selection-cell {
+      grid-template-columns: 1fr;
+      justify-items: end;
     }
   }
 `)

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import { Constraint } from './EntityDefinitions'
 import { Action, ADMIN_ROLE_ID, Graph, mutationDeleteLockFunctionName, PUBLIC_ROLE_ID, Security } from './Graph'
-import { Operator } from './Operator'
 
 const graph = new Graph({
   entities: [{

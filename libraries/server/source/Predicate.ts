@@ -1,6 +1,6 @@
+import { Operator } from '../../utilities/query/Operator'
 import type { ArrayFieldDefinition, EntityDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
 import { FieldType } from './FieldType'
-import { Operator } from './Operator'
 import { isPlainRecord, normalizeJSON, normalizeScalar } from './ScalarNormalization'
 
 /** A canonical comparison filter. */

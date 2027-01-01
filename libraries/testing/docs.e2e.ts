@@ -78,6 +78,61 @@ describe('testing/docs', () => {
     })
   })
 
+  test('sorts, filters and pages one Table while switching container layouts', async () => {
+    await app.visit('/components/table', { ...NETWORK }, async page => {
+      const demo = page.locator('[data-responsive-table-example]')
+      const table = demo.locator('.table.editor.component')
+      const rows = table.locator('tbody tr')
+      const scroll = table.locator('.table-scroll')
+      const toolbar = table.locator('.table-toolbar')
+      const viewport = page.viewportSize()
+      await page.evaluate(() => {
+        window.addEventListener('error', event => {
+          if (event.message.includes('ResizeObserver loop')) document.documentElement.dataset.resizeFeedback = 'true'
+        })
+      })
+      await demo.scrollIntoViewIfNeeded()
+      await page.waitForFunction(() => {
+        const example = document.querySelector('[data-responsive-table-example] .table')
+        const breakpoint = example?.getAttribute('data-breakpoint')
+        return breakpoint === 'narrow' || breakpoint === 'wide'
+      })
+      expect(await table.locator('thead').isVisible()).toBe(true)
+      await table.locator('th[data-field="power"]').click()
+      expect(await rows.first().textContent()).toContain('West Crossing')
+      await matchScreenshot(table, 'responsive data wide')
+      await demo.getByRole('button', { exact: true, name: 'Mobile' }).click()
+      await page.waitForFunction(() => (
+        document.querySelector('[data-responsive-table-example] .table')?.getAttribute('data-breakpoint') === 'mobile'
+      ))
+      expect(await table.locator('thead').isVisible()).toBe(false)
+      expect(await rows.first().textContent()).toContain('West Crossing')
+      expect(await rows.first().evaluate(element => getComputedStyle(element).display)).toBe('flex')
+      await matchScreenshot(table, 'responsive data cards')
+      const before = await toolbar.boundingBox()
+      await scroll.evaluate(element => { element.scrollTop = 100 })
+      expect(await scroll.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+      expect(await toolbar.boundingBox()).toEqual(before)
+      expect(await scroll.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+      await table.getByRole('button', { name: 'Sort: Power' }).click()
+      await page.getByRole('menuitem', { exact: true, name: 'Power' }).click()
+      await table.getByRole('button', { name: 'Reverse sort direction' }).click()
+      expect(await rows.first().textContent()).toContain('Hidden Vault')
+      expect(await scroll.evaluate(element => element.scrollTop)).toBe(0)
+      await table.getByRole('button', { exact: true, name: 'Filter' }).click()
+      await table.getByLabel('Filter predicate').fill("faction ~= 'Explorers'")
+      expect(await rows.count()).toBe(4)
+      await demo.getByRole('button', { exact: true, name: 'Desktop' }).click()
+      await page.waitForFunction(() => (
+        document.querySelector('[data-responsive-table-example] .table')?.getAttribute('data-breakpoint') !== 'mobile'
+      ))
+      expect(await table.locator('thead').isVisible()).toBe(true)
+      expect(await rows.count()).toBe(4)
+      expect(page.viewportSize()).toEqual(viewport)
+      expect(await page.locator('html').getAttribute('data-resize-feedback')).toBeNull()
+    })
+  })
+
   test('classifies and observes the border box rather than its interior', async () => {
     await app.visit('/components/responsive', { ...NETWORK }, async page => {
       const css = page.locator('.responsive-demo.css-only')

@@ -104,7 +104,7 @@ export {
   SNOWFLAKE_IDENTITY_PATTERN,
   UUID_IDENTITY_PATTERN,
 } from './source/EntityDefinitions'
-export { Operator } from './source/Operator'
+export { Operator } from '../utilities/query/Operator'
 export type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './source/Predicate'
 export type { ArrayScope, CollectionScope, CountScope, QueryScope } from './source/SQL'
 export type {

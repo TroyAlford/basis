@@ -11,14 +11,14 @@ style('basis:table-cell', css`
 
     ${Object.values(TextAlign).map(align => (css`
     &[data-align="${align}"] {
-      &, > .editor, > .editor > .value {
+      &, > .editor, > .editor > .value, > .card-value > .editor, > .card-value > .editor > .value {
         justify-content: ${align};
         text-align: ${align};
       }
     }
     `)).join('\n')}
 
-    > .text-editor, > .number-editor {
+    > .text-editor, > .number-editor, > .card-value > .text-editor, > .card-value > .number-editor {
       background-color: transparent;
       border: none;
       margin: 0;

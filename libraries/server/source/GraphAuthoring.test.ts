@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import { Constraint, FieldType } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
-import { Operator } from './Operator'
 import { Server } from './Server'
 
 /**

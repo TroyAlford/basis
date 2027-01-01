@@ -1,6 +1,6 @@
+import { Operator } from '../../utilities/query/Operator'
 import type { EntityDefinition, EntityDefinitions } from './EntityDefinitions'
 import { FieldType } from './EntityDefinitions'
-import { Operator } from './Operator'
 import type { ConcreteEligibility } from './PathResolution'
 import { resolvePredicatePath } from './PathResolution'
 import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'

@@ -1,4 +1,4 @@
-import { match } from '../../utilities'
+import { match } from '../functions/match'
 import { Operator as QueryOperator } from './Operator'
 
 /** The kind of one query-language token. */

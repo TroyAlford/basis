@@ -16,7 +16,9 @@ The components have distinct jobs:
 - `Predicate` validates structured filters and performs shared logical/operator expansion.
 - `compilePolymorphicQuery` owns field resolution, projection joins, collection path projections, and the one SQL statement that is executed through Bun SQL.
 
-No input form gets its own executor or database path. A query is either compiled completely or rejected before execution.
+No server input form gets its own executor or database path. A query is either compiled completely or rejected before execution.
+
+The lexer, parser, and operator vocabulary live in the shared utilities query module. The local Table evaluator uses that exact syntax over declared scalar fields and rejects server-only actor, relationship, and array predicates. It does not share the database authorization or execution boundary. New common operators should have both local-row and server-query execution tests; operators requiring server context must remain explicitly diagnosed locally. For future collection aggregates, preserve the distinction between matched rows and the current paged items.
 
 ## Field universe
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
+import { Operator } from '../../utilities/query/Operator'
 import { FieldType } from './FieldType'
-import { Operator } from './Operator'
 import { comparableFieldType, resolveCollectionMember, resolveCollectionPath, resolveFieldPath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
 import { postgresArrayType, postgresEmptyArray, postgresScalarType, quoteIdentifier, quoteLiteral } from './PostgresTypes'

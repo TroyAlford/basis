@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import { EntityDefinitions, FieldType } from './EntityDefinitions'
-import { Operator } from './Operator'
 import type { CollectionFilter, CollectionResolver, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
 import { Predicate } from './Predicate'
 

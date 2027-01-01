@@ -2,6 +2,7 @@ import { Operator } from 'basis/server'
 import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
+import { compileRowPredicate } from '../../utilities/query/RowPredicate'
 
 const { accounts, attachments, projects, tickets, users, workspaces } = fixtureRows
 
@@ -281,6 +282,25 @@ e2e('evaluates boolean, array, and opaque JSON predicates', async ({ database })
     },
   })
   expect(details).toEqual([{ id: tickets.cleanup, name: 'Cleanup' }])
+}, { actor: users.ada })
+
+e2e('matches the same scalar query predicate locally and in PostgreSQL', async ({ database }) => {
+  const all = await database.query<{ id: string, rank: number }>('Ticket', {
+    fields: ['id', 'rank'],
+    limit: null,
+    orderBy: 'rank',
+    where: { project: projects.portfolioArchive },
+  })
+  const source = '(rank >= 10 AND rank < 20) OR rank $in [1, 120]'
+  const local = all.filter(compileRowPredicate(source, new Map([['rank', 'number']])))
+  const remote = await database.query<{ id: string, rank: number }>('Ticket', {
+    fields: ['id', 'rank'],
+    limit: null,
+    orderBy: 'rank',
+    where: `project = '${projects.portfolioArchive}' AND (${source})`,
+  })
+  expect(local).toHaveLength(12)
+  expect(remote).toEqual(local)
 }, { actor: users.ada })
 
 e2e('orders and paginates the Portfolio Archive deterministically', async ({ database }) => {

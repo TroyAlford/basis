@@ -1,6 +1,6 @@
+import { Operator } from '../../utilities/query/Operator'
 import type { ArrayFieldDefinition, EntityDefinition, EntityDefinitions, EnumFieldDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
 import { FieldType } from './FieldType'
-import { Operator } from './Operator'
 import { comparableFieldType } from './PathResolution'
 import { postgresEmptyArray, postgresScalarType, quoteIdentifier } from './PostgresTypes'
 import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'

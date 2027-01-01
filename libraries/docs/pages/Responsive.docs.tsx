@@ -140,7 +140,7 @@ export class ResponsiveDocs extends DocumentationPage<State> {
               <Dashboard />
             </ResponsiveContainer>
           `)}
-          <p>The optional callback receives the initial border-box width and height (including padding and borders) and subsequent size or breakpoint changes, even within the same breakpoint. Each component uses the existing shared ResizeObserver; nested containers remain independent. Removing or replacing a root releases its observation and owned breakpoint attribute.</p>
+          <p>The optional callback receives the initial border-box width and height synchronously, then coalesces subsequent resize notifications on the next animation frame. It includes changes inside a breakpoint. Deferring observer-driven mutations prevents a layout change from feeding back into its own ResizeObserver delivery. Each component uses the existing shared ResizeObserver; nested containers remain independent. Removing or replacing a root releases its observation and owned breakpoint attribute.</p>
         </section>
       </>
     )

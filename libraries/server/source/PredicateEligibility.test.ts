@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import type { EntityDefinition, EntityDefinitions } from './EntityDefinitions'
 import { EntityDefinitions as Definitions } from './EntityDefinitions'
-import { Operator } from './Operator'
 import { resolvePredicatePath } from './PathResolution'
 import type { Filter } from './Predicate'
 import { Predicate } from './Predicate'

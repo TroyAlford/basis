@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import { toMatchSQL } from '../testing/toMatchSQL'
 import { Constraint, EntityDefinitions, FieldType, identityDefinition } from './EntityDefinitions'
-import { Operator } from './Operator'
 
 expect.extend({ toMatchSQL })
 

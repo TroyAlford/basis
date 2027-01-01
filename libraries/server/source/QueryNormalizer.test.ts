@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import { EntityDefinitions } from './EntityDefinitions'
-import { Operator } from './Operator'
 import { Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
 
