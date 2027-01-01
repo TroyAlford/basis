@@ -31,9 +31,9 @@ export interface ResponsiveContent {
 
 /** The measured container size delivered to the optional resize callback. */
 export interface ResponsiveSize extends ResponsiveContent {
-  /** Container client height in CSS pixels. */
+  /** Container border-box height in CSS pixels. */
   height: number,
-  /** Container client width in CSS pixels. */
+  /** Container border-box width in CSS pixels. */
   width: number,
 }
 
@@ -51,11 +51,11 @@ export interface IResponsive<Context extends ResponsiveContent = ResponsiveConte
 interface Host {
   forceUpdate(): void,
   props: IResponsive,
-  rootNode: Element | null,
+  rootNode: HTMLElement | SVGElement | null,
 }
 
 interface Binding {
-  element: Element,
+  element: HTMLElement | SVGElement,
   size?: ResponsiveSize,
   unsubscribe: () => void,
 }
@@ -64,7 +64,7 @@ const bindings = new WeakMap<Host, Binding>()
 
 /**
  * Classify a width using the component's current limits.
- * @param width - Container client width.
+ * @param width - Container border-box width.
  * @param overrides - Optional custom inclusive limits.
  * @returns The resolved breakpoint.
  */
@@ -87,7 +87,10 @@ function classify(width: number, overrides: Partial<ResponsiveBreakpoints> = {})
 function measure(host: Host, binding: Binding): void {
   if (bindings.get(host) !== binding) return
   const { element, size: previous } = binding
-  const { clientHeight: height, clientWidth: width } = element
+  // HTML layout dimensions include padding and borders, but not transforms.
+  const { height, width } = element instanceof HTMLElement
+    ? { height: element.offsetHeight, width: element.offsetWidth }
+    : element.getBoundingClientRect()
   const breakpoint = classify(width, host.props.breakpoints)
   const size = { breakpoint, height, width }
   binding.size = size

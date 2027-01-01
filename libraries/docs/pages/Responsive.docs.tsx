@@ -129,7 +129,7 @@ export class ResponsiveDocs extends DocumentationPage<State> {
         </section>
         <section>
           <h2>Breakpoints and measurement</h2>
-          <p>Defaults are inclusive upper width limits: Mobile is 575 CSS pixels and below, Narrow is above 575 through 816, and Wide is above 816. Override either limit with <code>breakpoints</code>.</p>
+          <p>Defaults are inclusive upper border-box width limits: Mobile is 575 CSS pixels and below, Narrow is above 575 through 816, and Wide is above 816. Override either limit with <code>breakpoints</code>.</p>
           {Code.format(`
             <ResponsiveContainer
               breakpoints={{ mobile: 480, narrow: 900 }}
@@ -140,7 +140,7 @@ export class ResponsiveDocs extends DocumentationPage<State> {
               <Dashboard />
             </ResponsiveContainer>
           `)}
-          <p>The optional callback receives the initial client width and height and subsequent size or breakpoint changes, even within the same breakpoint. Each component uses the existing shared ResizeObserver; nested containers remain independent. Removing or replacing a root releases its observation and owned breakpoint attribute.</p>
+          <p>The optional callback receives the initial border-box width and height (including padding and borders) and subsequent size or breakpoint changes, even within the same breakpoint. Each component uses the existing shared ResizeObserver; nested containers remain independent. Removing or replacing a root releases its observation and owned breakpoint attribute.</p>
         </section>
       </>
     )

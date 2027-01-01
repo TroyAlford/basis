@@ -1,4 +1,4 @@
-import { css, style } from 'basis/react'
+import { css, DEFAULT_BREAKPOINTS, style } from 'basis/react'
 
 import.meta.hot.accept()
 
@@ -124,7 +124,7 @@ style('basis:docs:icons', css`
         grid-template-columns: 1fr;
       }
 
-      @media (max-width: 768px) {
+      @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px) {
         &:not([data-breakpoint]) {
           grid-template-columns: 1fr;
         }

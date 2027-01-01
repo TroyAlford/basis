@@ -4,7 +4,7 @@ const callbacks = new Map<Element, Set<ResizeCallback>>()
 let observer: ResizeObserver | undefined
 
 /**
- * Subscribe to size changes for an element using one shared ResizeObserver.
+ * Subscribe to border-box size changes using one shared ResizeObserver.
  *
  * A single observer instance is created lazily and reused by every subscriber.
  * It disconnects when the last subscriber unsubscribes.
@@ -26,7 +26,7 @@ export function observeResize(element: Element, callback: ResizeCallback): () =>
         }
       })
     }
-    observer.observe(element)
+    observer.observe(element, { box: 'border-box' })
   }
   subscribers.add(callback)
 

@@ -36,8 +36,8 @@ class MockResizeObserver {
    */
   resize(element: Element, width: number, height = 100): void {
     Object.defineProperties(element, {
-      clientHeight: { configurable: true, value: height },
-      clientWidth: { configurable: true, value: width },
+      offsetHeight: { configurable: true, value: height },
+      offsetWidth: { configurable: true, value: width },
     })
     this.callback([{ target: element } as ResizeObserverEntry], this as unknown as ResizeObserver)
   }
@@ -64,8 +64,8 @@ describe('Responsive', () => {
     class Measured extends ResponsiveContainer {
       componentDidMount(): void {
         Object.defineProperties(this.rootNode, {
-          clientHeight: { configurable: true, value: 200 },
-          clientWidth: { configurable: true, value: 650 },
+          offsetHeight: { configurable: true, value: 200 },
+          offsetWidth: { configurable: true, value: 650 },
         })
         super.componentDidMount()
       }
@@ -95,7 +95,8 @@ describe('Responsive', () => {
 
     const { node, unmount } = await render(<Panel onResize={resized}><p>Stable content</p></Panel>)
     try {
-      const initial = { breakpoint: Breakpoint.Mobile, height: node.clientHeight, width: node.clientWidth }
+      const root = node as HTMLElement
+      const initial = { breakpoint: Breakpoint.Mobile, height: root.offsetHeight, width: root.offsetWidth }
       expect(resized.mock.calls).toEqual([[initial]])
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Mobile)
       const content = node.querySelector('p')

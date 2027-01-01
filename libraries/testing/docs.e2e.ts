@@ -78,6 +78,39 @@ describe('testing/docs', () => {
     })
   })
 
+  test('classifies and observes the border box rather than its interior', async () => {
+    await app.visit('/components/responsive', { ...NETWORK }, async page => {
+      const css = page.locator('.responsive-demo.css-only')
+      await css.evaluate(element => {
+        const { style } = element as HTMLElement
+        style.width = '340px'
+        style.padding = '10px'
+        style.borderWidth = '1px'
+      })
+      await page.waitForFunction(() => (
+        document.querySelector('.css-only')?.getAttribute('data-breakpoint') === 'mobile'
+      ))
+      expect(await css.evaluate(element => getComputedStyle(element).boxSizing)).toBe('border-box')
+      expect(await css.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(340)
+
+      /*
+       * The content box stays 318px wide while the border box crosses 360px.
+       * A content-box observer or a clientWidth measurement cannot classify this correctly.
+       */
+      await css.evaluate(element => {
+        const { style } = element as HTMLElement
+        style.width = '380px'
+        style.borderWidth = '21px'
+      })
+      await page.waitForFunction(() => (
+        document.querySelector('.css-only')?.getAttribute('data-breakpoint') === 'narrow'
+      ))
+      expect(await css.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(380)
+      expect(await css.evaluate(element => element.clientWidth)).toBe(338)
+      expect(await css.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(2)
+    })
+  })
+
   test('keeps documentation navigation and article content within a mobile viewport', async () => {
     await app.visit('/components/responsive', { viewport: { height: 650, width: 390 } }, async page => {
       const shell = page.locator('.documentation-shell')

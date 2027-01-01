@@ -4,7 +4,7 @@ import { observeResize } from './resizeObserver'
 interface ObserverInstance {
   callback: ResizeObserverCallback,
   disconnected: boolean,
-  observed: Set<Element>,
+  observed: Map<Element, ResizeObserverOptions>,
 }
 
 const instances: ObserverInstance[] = []
@@ -17,7 +17,7 @@ class MockResizeObserver {
     this.instance = {
       callback,
       disconnected: false,
-      observed: new Set<Element>(),
+      observed: new Map<Element, ResizeObserverOptions>(),
     }
     instances.push(this.instance)
   }
@@ -27,8 +27,8 @@ class MockResizeObserver {
     this.instance.observed.clear()
   }
 
-  observe(target: Element): void {
-    this.instance.observed.add(target)
+  observe(target: Element, options: ResizeObserverOptions): void {
+    this.instance.observed.set(target, options)
   }
 
   unobserve(target: Element): void {
@@ -67,8 +67,10 @@ describe('observeResize', () => {
 
     expect(instances).toHaveLength(1)
     const observer = instances[0]
-    expect(observer.observed.has(first)).toBe(true)
-    expect(observer.observed.has(second)).toBe(true)
+    expect(observer.observed).toEqual(new Map([
+      [first, { box: 'border-box' }],
+      [second, { box: 'border-box' }],
+    ]))
 
     resize(observer, first)
     expect(firstCallback).toHaveBeenCalledTimes(1)

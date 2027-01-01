@@ -14,9 +14,9 @@ type Tag<P = object> =
 export type Content<Context extends object> = React.ReactNode | ((context: Context) => React.ReactNode)
 
 /** Props for the Component class. */
-interface TProps<E extends Element = HTMLDivElement> {
+interface TProps<E extends Element = HTMLDivElement, Children = React.ReactNode> {
   /** The children of the component. */
-  children?: React.ReactNode,
+  children?: Children,
   /** Optional class name(s) to output on the component's root element. */
   className?:
   | string
@@ -42,8 +42,7 @@ type NativeAttributes<E extends Element> =
  * by the component's declaration, so collisions stay local to that component.
  */
 type P<E extends Element, T> =
-  Omit<TProps<E>, 'children'>
-  & { children?: 'children' extends keyof T ? T['children'] : React.ReactNode }
+  TProps<E, 'children' extends keyof T ? T['children'] : React.ReactNode>
   & Omit<NativeAttributes<E>, keyof TProps<E> | keyof T>
   & T
 
