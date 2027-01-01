@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { PathOf } from '../../../utilities'
 import { get, kebabCase } from '../../../utilities'
+import { isISOCalendarDate } from '../../../utilities/functions/isISOCalendarDate'
 import type { ColumnProps } from './Column'
 import { Column, columnDefaults, ColumnType } from './Column'
 
@@ -51,17 +52,6 @@ export function cellText(value: React.ReactNode): string {
 }
 
 /**
- * Identify a strict date-only value, not a timestamp or game-world date.
- * @param value - Candidate value.
- * @returns Whether the value is an ISO calendar date.
- */
-function dateOnly(value: unknown): boolean {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
-  const date = new Date(value)
-  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value)
-}
-
-/**
  * Recognize strict decimal syntax; leading-zero identifiers and units stay text.
  * @param value - Candidate value.
  * @returns Whether the value is an unambiguous finite number.
@@ -86,7 +76,7 @@ function infer(values: unknown[], authored = false): ColumnType {
   if (present.every(value => (authored ? /^(?:true|false)$/i.test(String(value)) : typeof value === 'boolean'))) {
     return ColumnType.Boolean
   }
-  if (present.every(dateOnly)) return ColumnType.Date
+  if (present.every(isISOCalendarDate)) return ColumnType.Date
   return ColumnType.Text
 }
 

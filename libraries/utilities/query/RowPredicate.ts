@@ -1,4 +1,5 @@
 import { get } from '../functions/get'
+import { isISOCalendarDate } from '../functions/isISOCalendarDate'
 import { Operator } from './Operator'
 import type { QueryComparison, QueryExpression, QueryLiteral } from './QueryParser'
 import { QueryParser } from './QueryParser'
@@ -32,6 +33,9 @@ export function rowScalar(value: unknown, type: RowFieldType): Scalar {
     }
     case 'date':
     case 'timestamp': {
+      // Reject invalid ISO dates rather than rolling them into the following month.
+      const day = typeof value === 'string' && value.match(/^\d{4}-\d{2}-\d{2}(?=$|[T\s])/)?.[0]
+      if (day && !isISOCalendarDate(day)) return null
       const time = new Date(value as string).getTime()
       return Number.isFinite(time) ? time : null
     }

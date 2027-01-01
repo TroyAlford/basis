@@ -30,6 +30,21 @@ describe('local query predicates', () => {
     expect(rows.filter(compileRowPredicate('power = null', fields))).toEqual([rows[2]])
   })
 
+  test('does not roll invalid calendar dates into the following month', () => {
+    const schema = new Map([['day', 'date'], ['instant', 'timestamp']] as const)
+    const fixture = [
+      { day: '2024-02-29', instant: '2024-02-29T12:00:00Z' },
+      { day: '2024-03-01', instant: '2024-03-01T12:00:00Z' },
+    ]
+    expect(fixture.filter(compileRowPredicate("day = '2024-02-29'", schema))).toEqual([fixture[0]])
+    expect(fixture.filter(compileRowPredicate("instant = '2024-02-29T12:00:00Z'", schema))).toEqual([fixture[0]])
+    expect(() => compileRowPredicate("day = '2024-02-30'", schema)).toThrow('Invalid date operand')
+    expect(() => compileRowPredicate("day = '2023-02-29'", schema)).toThrow('Invalid date operand')
+    expect(() => compileRowPredicate("instant = '2024-02-30T12:00:00Z'", schema)).toThrow('Invalid timestamp operand')
+    expect(fixture.filter(compileRowPredicate("day $in ['2024-02-29', '2024-03-01']", schema))).toEqual(fixture)
+    expect(() => compileRowPredicate("day $between ['2024-02-30', '2024-03-01']", schema)).toThrow()
+  })
+
   test('diagnoses invalid syntax, unknown fields and server-only constructs', () => {
     for (const source of ['power >=', 'unknown = 1', '$me != null', 'name $contains (power = 1)', "power = '300'"]) {
       expect(() => compileRowPredicate(source, fields)).toThrow()
