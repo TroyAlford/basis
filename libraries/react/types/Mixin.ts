@@ -24,6 +24,10 @@ export interface Mixin<Props = unknown> {
     element: T,
     component: { props: Props },
   ): T,
+  /** Contribute fields to the single render-prop context before resolving functional children. */
+  contentContext?<E extends HTMLElement | SVGElement, S>(
+    component: Component<Props, E, S>,
+  ): Record<string, unknown>,
   /** Default props for the mixin. */
   defaultProps: Partial<Props>,
   /** Optional state merged into the component's default state. */

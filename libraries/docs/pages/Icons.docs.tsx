@@ -1,5 +1,5 @@
 import type { IconProps } from 'basis/react'
-import { css, EnumEditor, NumberEditor, style, TextEditor, ToggleEditor } from 'basis/react'
+import { css, EnumEditor, NumberEditor, ResponsiveContainer, style, TextEditor, ToggleEditor } from 'basis/react'
 import * as Icons from 'basis/react/icons'
 import type { ComponentType, CSSProperties, ReactNode } from 'react'
 import { IconBase } from '../../react/icons/IconBase/IconBase'
@@ -159,7 +159,7 @@ export class IconsDocs extends DocumentationPage<State> {
     const { moonColor, moonDay, moonFilled, moonPeriod, moonSecondary, moonTilt } = this.current
 
     return (
-      <div className="moon-phase-section">
+      <ResponsiveContainer className="moon-phase-section">
         <div className="moon-controls">
           <h3>Moon Phase Controls</h3>
           <div className="moon-controls-grid">
@@ -231,7 +231,7 @@ export class IconsDocs extends DocumentationPage<State> {
           </div>
           <span className="moon-phase-name">Moon Phase</span>
         </div>
-      </div>
+      </ResponsiveContainer>
     )
   }
 

@@ -120,8 +120,14 @@ style('basis:docs:icons', css`
       margin-bottom: 24px;
       padding: 24px;
 
-      @media (max-width: 768px) {
+      &[data-breakpoint='mobile'] {
         grid-template-columns: 1fr;
+      }
+
+      @media (max-width: 768px) {
+        &:not([data-breakpoint]) {
+          grid-template-columns: 1fr;
+        }
       }
     }
 

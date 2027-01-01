@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Responsive } from '../../mixins/Responsive'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { Component } from '../Component/Component'
 import { Link } from '../Router/Link'
@@ -84,6 +85,7 @@ interface Props {
  */
 export class Documentation extends Component<Props> {
   static displayName = 'DocumentationShell'
+  static get mixins() { return super.mixins.add(Responsive) }
   static defaultProps = {
     ...Component.defaultProps,
     navigation: [] as DocumentationEntry[],

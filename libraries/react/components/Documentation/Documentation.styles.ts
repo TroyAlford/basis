@@ -1,4 +1,21 @@
+import { DEFAULT_BREAKPOINTS } from '../../mixins/Responsive'
 import { css, style } from '../../utilities/style'
+
+/** Shared by observed containers and the pre-hydration/static page fallback. */
+const mobileLayout = css`
+  grid-template-areas: 'nav' 'main';
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+
+  > nav.links {
+    border-bottom: 1px solid var(--basis-color-border-subtle);
+    border-right: 0;
+    height: auto;
+    max-height: 35dvh;
+    position: relative;
+    width: 100%;
+  }
+`
 
 style('basis:documentation', css`
   html:has(.documentation-shell.component), body:has(.documentation-shell.component) {
@@ -12,8 +29,8 @@ style('basis:documentation', css`
     font-family: 'Ubuntu', sans-serif;
     font-size: var(--basis-font-size-md);
     grid-template-areas: 'nav main';
-    grid-template-columns: 200px 1fr;
-    min-height: 100vh;
+    grid-template-columns: 200px minmax(0, 1fr);
+    min-height: 100dvh;
     > nav.links {
       align-self: start;
       background: var(--basis-color-surface-muted);
@@ -22,7 +39,7 @@ style('basis:documentation', css`
       display: flex;
       flex-direction: column;
       grid-area: nav;
-      height: 100vh;
+      height: 100dvh;
       overflow: hidden;
       position: sticky;
       top: 0;
@@ -92,6 +109,16 @@ style('basis:documentation', css`
         min-width: 0;
       }
     }
+    &[data-breakpoint='mobile'] {
+      ${mobileLayout}
+    }
+
+    @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px) {
+      &:not([data-breakpoint]) {
+        ${mobileLayout}
+      }
+    }
+
     .content {
       > section {
         margin-top: 1.5em;

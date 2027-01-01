@@ -47,6 +47,56 @@ describe('testing/docs', () => {
     })
   })
 
+  test('changes actual container layouts independently of the browser viewport', async () => {
+    await app.visit('/components/responsive', { ...NETWORK }, async page => {
+      const css = page.locator('.responsive-demo.css-only')
+      const rendered = page.locator('.responsive-demo.render-prop')
+      const slider = page.getByRole('slider', { name: 'Container width' })
+      const viewport = page.viewportSize()
+      await page.waitForFunction(() => document.querySelector('.css-only')?.getAttribute('data-breakpoint') === 'wide')
+      expect(await rendered.textContent()).toContain('Wide: full dashboard')
+      expect(await css.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(3)
+
+      await slider.press('Home')
+      await page.waitForFunction(() => document.querySelector('.render-prop')?.textContent?.includes('Mobile:'))
+      expect(await css.getAttribute('data-breakpoint')).toBe('mobile')
+      expect(await css.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(1)
+
+      // Changing only one element proves container-local rather than viewport-wide behavior.
+      await css.evaluate(element => { (element as HTMLElement).style.width = '460px' })
+      await page.waitForFunction(() => (
+        document.querySelector('.css-only')?.getAttribute('data-breakpoint') === 'narrow'
+      ))
+      expect(await css.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(2)
+      expect(await rendered.getAttribute('data-breakpoint')).toBe('mobile')
+      expect(page.viewportSize()).toEqual(viewport)
+
+      await slider.press('End')
+      await page.waitForFunction(() => document.querySelector('.render-prop')?.textContent?.includes('Wide:'))
+      expect(await css.getAttribute('data-breakpoint')).toBe('wide')
+      expect(await css.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(3)
+    })
+  })
+
+  test('keeps documentation navigation and article content within a mobile viewport', async () => {
+    await app.visit('/components/responsive', { viewport: { height: 650, width: 390 } }, async page => {
+      const shell = page.locator('.documentation-shell')
+      await page.waitForFunction(() => (
+        document.querySelector('.documentation-shell')?.getAttribute('data-breakpoint') === 'mobile'
+      ))
+      const nav = await shell.locator('nav.links').boundingBox()
+      const main = await shell.locator('main').boundingBox()
+      expect(nav.x).toBe(0)
+      expect(nav.width).toBeLessThanOrEqual(390)
+      expect(main.x).toBe(0)
+      expect(main.y).toBeGreaterThanOrEqual(nav.y + nav.height)
+      expect(main.width).toBeLessThanOrEqual(390)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      await shell.getByRole('link', { exact: true, name: 'Responsive' }).scrollIntoViewIfNeeded()
+      expect(await shell.getByRole('link', { exact: true, name: 'Responsive' }).isVisible()).toBe(true)
+    })
+  })
+
   test('uses the registered article URL for fragments and leaves resources to the browser', async () => {
     await app.visit('/preview-fixture', { ...NETWORK }, async page => {
       const link = page.getByRole('link', { name: 'Read guide' })
