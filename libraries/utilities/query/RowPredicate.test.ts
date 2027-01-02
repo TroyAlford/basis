@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test'
+import { FieldType } from './FieldType'
 import { compileRowPredicate } from './RowPredicate'
 
 const fields = new Map([
-  ['name', 'text'],
-  ['power', 'number'],
-  ['active', 'boolean'],
-  ['date', 'date'],
+  ['name', FieldType.String],
+  ['power', FieldType.Number],
+  ['active', FieldType.Boolean],
+  ['date', FieldType.Date],
 ] as const)
 
 const rows = [
@@ -31,16 +32,16 @@ describe('local query predicates', () => {
   })
 
   test('does not roll invalid calendar dates into the following month', () => {
-    const schema = new Map([['day', 'date'], ['instant', 'timestamp']] as const)
+    const schema = new Map([['day', FieldType.Date], ['instant', FieldType.Timestamp]] as const)
     const fixture = [
       { day: '2024-02-29', instant: '2024-02-29T12:00:00Z' },
       { day: '2024-03-01', instant: '2024-03-01T12:00:00Z' },
     ]
     expect(fixture.filter(compileRowPredicate("day = '2024-02-29'", schema))).toEqual([fixture[0]])
     expect(fixture.filter(compileRowPredicate("instant = '2024-02-29T12:00:00Z'", schema))).toEqual([fixture[0]])
-    expect(() => compileRowPredicate("day = '2024-02-30'", schema)).toThrow('Invalid date operand')
-    expect(() => compileRowPredicate("day = '2023-02-29'", schema)).toThrow('Invalid date operand')
-    expect(() => compileRowPredicate("instant = '2024-02-30T12:00:00Z'", schema)).toThrow('Invalid timestamp operand')
+    expect(() => compileRowPredicate("day = '2024-02-30'", schema)).toThrow('not a valid date value')
+    expect(() => compileRowPredicate("day = '2023-02-29'", schema)).toThrow('not a valid date value')
+    expect(() => compileRowPredicate("instant = '2024-02-30T12:00:00Z'", schema)).toThrow('not a valid timestamp value')
     expect(fixture.filter(compileRowPredicate("day $in ['2024-02-29', '2024-03-01']", schema))).toEqual(fixture)
     expect(() => compileRowPredicate("day $between ['2024-02-30', '2024-03-01']", schema)).toThrow()
   })
@@ -58,7 +59,7 @@ describe('local query predicates', () => {
       { id: 'd', label: 'underXscore', score: 10 },
       { id: 'e', label: '', score: 10 },
     ]
-    const schema = new Map([['label', 'text'], ['score', 'number']] as const)
+    const schema = new Map([['label', FieldType.String], ['score', FieldType.Number]] as const)
     const match = (source: string) => fixture.filter(compileRowPredicate(source, schema)).map(row => row.id)
     expect(match('score <= 0')).toEqual(['b', 'c'])
     expect(match('NOT(score > 0)')).toEqual(['a', 'b', 'c'])
@@ -68,4 +69,37 @@ describe('local query predicates', () => {
     expect(match('label $empty')).toEqual(['e'])
   })
 
+})
+
+test('uses the common operand contract and deterministic instant comparisons', () => {
+  const schema = new Map([
+    ['day', FieldType.Date],
+    ['instant', FieldType.Timestamp],
+    ['status', FieldType.Enum],
+    ['name', FieldType.String],
+    ['other', FieldType.String],
+  ] as const)
+  const fixture = {
+    day: new Date('2024-02-29T00:00:00Z'),
+    instant: new Date('2024-02-29T12:00:00Z'),
+    name: 'Ready',
+    other: 'Ready',
+    status: 'Ready',
+  }
+  for (const source of [
+    "day = '2024-02-29'",
+    "instant = '2024-02-29T07:00:00-05:00'",
+    'name = other',
+    'status = name',
+    "name $between [null, 'Z']",
+  ]) expect(compileRowPredicate(source, schema)(fixture)).toBe(true)
+  for (const source of [
+    "instant = '2024-02-29T12:00:00'",
+    "day = '2024-02-29T00:00:00Z'",
+    "name = '$me'",
+    "name $in ['$me']",
+    "status ~= 'Ready'",
+    'name ~= other',
+    'name = instant',
+  ]) expect(() => compileRowPredicate(source, schema)).toThrow()
 })

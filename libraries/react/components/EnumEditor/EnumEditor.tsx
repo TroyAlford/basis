@@ -28,6 +28,17 @@ interface EnumOption<T extends EnumType> {
 }
 
 /**
+ * Resolve enum names and values exactly as displayed by the enum editor.
+ * @param enumeration - The enum object, including any numeric reverse mapping.
+ * @returns The sorted display options.
+ */
+export function enumOptions<T extends EnumType>(enumeration: T): EnumOption<T>[] {
+  return sortBy(Object.entries(enumeration)
+    .filter(([name]) => /^[a-z]/i.test(name))
+    .map(([name, value]) => ({ name: titleCase(name), value: value as T[keyof T] })), option => option.value)
+}
+
+/**
  * Enum input editor component that extends the Editor base class.
  * Displays enum values in a dropdown with toggleable options.
  */
@@ -54,10 +65,7 @@ export class EnumEditor<T extends EnumType> extends Editor<T[keyof T], HTMLDivEl
    */
   get options(): EnumOption<T>[] {
     if (!this.#options) {
-      const array = Object.entries(this.props.enum)
-        .filter(([name]) => name.match(/^[a-z]/i))
-        .map(([name, value]) => ({ name: titleCase(name), value: value as T[keyof T] }))
-      this.#options = sortBy(array, v => v.value)
+      this.#options = enumOptions(this.props.enum)
     }
 
     return this.#options

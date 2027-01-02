@@ -3,6 +3,7 @@ import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
 import { compileRowPredicate } from '../../utilities/query/RowPredicate'
+import { FieldType } from './FieldType'
 
 const { accounts, attachments, projects, tickets, users, workspaces } = fixtureRows
 
@@ -292,7 +293,7 @@ e2e('matches the same scalar query predicate locally and in PostgreSQL', async (
     where: { project: projects.portfolioArchive },
   })
   const source = '(rank >= 10 AND rank < 20) OR rank $in [1, 120]'
-  const local = all.filter(compileRowPredicate(source, new Map([['rank', 'number']])))
+  const local = all.filter(compileRowPredicate(source, new Map([['rank', FieldType.Number]])))
   const remote = await database.query<{ id: string, rank: number }>('Ticket', {
     fields: ['id', 'rank'],
     limit: null,
@@ -301,6 +302,46 @@ e2e('matches the same scalar query predicate locally and in PostgreSQL', async (
   })
   expect(local).toHaveLength(12)
   expect(remote).toEqual(local)
+}, { actor: users.ada })
+
+e2e('matches nullable, text, enum, date and instant predicates in both backends', async ({ database }) => {
+  interface Row {
+    dueOn: Date | null,
+    estimate: number | null,
+    id: string,
+    name: string,
+    publishedAt: Date | null,
+    rank: number,
+    severity: string,
+  }
+  const fields = ['id', 'name', 'rank', 'estimate', 'severity', 'dueOn', 'publishedAt'] as const
+  const schema = new Map([
+    ['name', FieldType.String],
+    ['rank', FieldType.Number],
+    ['estimate', FieldType.Number],
+    ['severity', FieldType.Enum],
+    ['dueOn', FieldType.Date],
+    ['publishedAt', FieldType.Timestamp],
+  ] as const)
+  const where = `project = '${projects.atlasDelivery}'`
+  const all = await database.query<Row>('Ticket', { fields: [...fields], limit: null, orderBy: 'id', where })
+  expect(all.length).toBeGreaterThan(0)
+  for (const source of [
+    'estimate = null',
+    'NOT(estimate >= 5)',
+    'rank $between [10, null]',
+    'rank >= estimate',
+    "name ~= 'IN'",
+    "severity $in ['Low', 'Medium']",
+    "dueOn = '2030-01-01'",
+    "publishedAt >= '2019-12-31T19:00:00-05:00'",
+  ]) {
+    const local = all.filter(compileRowPredicate(source, schema))
+    const remote = await database.query<Row>('Ticket', {
+      fields: [...fields], limit: null, orderBy: 'id', where: `${where} AND (${source})`,
+    })
+    expect(remote).toEqual(local)
+  }
 }, { actor: users.ada })
 
 e2e('orders and paginates the Portfolio Archive deterministically', async ({ database }) => {

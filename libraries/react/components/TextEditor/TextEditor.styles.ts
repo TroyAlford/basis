@@ -30,6 +30,7 @@ style('basis:text-editor', css`
       font-size: inherit;
       line-height: inherit;
       margin: 0;
+      min-width: 0;
       outline: none;
       padding: var(--basis-text-editor-padding, var(--basis-unit-xs));
       resize: none;

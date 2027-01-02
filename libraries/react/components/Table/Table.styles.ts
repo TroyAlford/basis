@@ -1,4 +1,4 @@
-import { Breakpoint, DEFAULT_BREAKPOINTS } from '../../mixins/Responsive'
+import { Breakpoint } from '../../mixins/Responsive'
 import { Pin } from '../../types/Pin'
 import { css, style } from '../../utilities/style'
 
@@ -90,15 +90,7 @@ style('basis:table', css`
         .table-controls {
           --basis-toolbar-gap: .4em;
 
-          > .track > .item {
-            &:has(> .table-search) {
-              flex: 1 1 10em;
-              min-width: 0;
-            }
-            &:has(> .table-page) {
-              margin-left: auto;
-            }
-          }
+          --basis-toolbar-grow-basis: 10em;
 
           .button.component {
             min-height: 2em;
@@ -123,9 +115,6 @@ style('basis:table', css`
           min-width: 0;
           width: 100%;
 
-          > .value {
-            min-width: 0;
-          }
         }
 
         .table-page {
@@ -168,68 +157,61 @@ style('basis:table', css`
 
     }
 
-  }
-`)
+    /* Cards change presentation without remounting row or cell instances. */
+    &[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"] {
+      max-height: 70dvh;
 
-/** The card layout changes only presentation; the native row and cell instances stay mounted. */
-style('basis:table-cards', css`
-  .table.editor.component[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"] {
-    max-height: 70dvh;
-
-    > .table-toolbar {
-      .card-selection {
-        display: block;
-      }
-
-      .table-controls > .track > .item:has(> .table-search) {
-        flex-basis: 4em;
-      }
-
-      .button.component {
-        min-height: 40px;
-        min-width: 40px;
-      }
-
-      .table-search {
-        min-height: 40px;
-      }
-    }
-
-    > .table-scroll {
-      overflow-x: hidden;
-      > table {
-        display: block;
-        > thead {
-          display: none;
+      > .table-toolbar {
+        .card-selection {
+          display: block;
         }
-        > tbody {
-          background: transparent;
-          display: grid;
-          gap: .6em;
-          min-width: 0;
-          padding: .6em;
 
-          > tr {
-            border: 1px solid var(--basis-table-border-color, var(--basis-color-border-subtle));
-            border-radius: .4em;
-            display: flex;
-            flex-direction: column;
-            height: auto;
+        .table-controls {
+          --basis-toolbar-grow-basis: 4em;
+        }
+
+        .button.component {
+          min-height: 40px;
+          min-width: 40px;
+        }
+
+        .table-search {
+          min-height: 40px;
+        }
+      }
+
+      > .table-scroll {
+        overflow-x: hidden;
+        > table {
+          display: block;
+          > thead {
+            display: none;
+          }
+          > tbody {
+            background: transparent;
+            display: grid;
+            gap: .6em;
             min-width: 0;
-            padding: .4em;
-
-            &:hover > :is(td, th):after {
-              display: none;
+            padding: .6em;
+            > tr {
+              border: 1px solid var(--basis-table-border-color, var(--basis-color-border-subtle));
+              border-radius: .4em;
+              display: flex;
+              flex-direction: column;
+              height: auto;
+              min-width: 0;
+              padding: .4em;
+              &:hover > :is(td, th):after {
+                display: none;
+              }
             }
           }
         }
       }
     }
   }
-`)
 
-style('basis:table-card-fields', css`
-  .table.editor.component[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"]
+  :is(.table.editor.component[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"])
     > .table-scroll > table > tbody > tr > :is(td, th) {
     align-items: baseline;
     background: transparent;
@@ -245,18 +227,15 @@ style('basis:table-card-fields', css`
     text-align: left;
     white-space: normal;
     width: auto;
-
     & + :is(td, th) {
       border-top: 1px solid var(--basis-color-border-subtle);
     }
-
     > .card-label {
       color: var(--basis-color-foreground-muted);
       display: block;
       font-size: .9em;
       min-width: 0;
     }
-
     > .card-value {
       display: block;
       min-width: 0;
@@ -271,7 +250,6 @@ style('basis:table-card-fields', css`
         }
       }
     }
-
     &[data-card-title="true"] {
       font-weight: bold;
       grid-template-columns: minmax(0, 1fr);
@@ -280,74 +258,12 @@ style('basis:table-card-fields', css`
         display: none;
       }
     }
-
     &[data-empty="true"]:not([data-card-title="true"]) {
       display: none;
     }
-
     &.table-selection-cell {
       grid-template-columns: 1fr;
       justify-items: end;
-    }
-  }
-`)
-
-style('basis:table-settings', css`
-  .table-settings.editor.component {
-    display: grid;
-    gap: var(--basis-unit-md);
-    max-width: 100%;
-    width: 26em;
-
-    > .settings-section {
-      align-items: stretch;
-      display: flex;
-      flex-direction: column;
-      gap: var(--basis-unit-sm);
-      min-width: 0;
-
-      > .button.component {
-        align-self: flex-start;
-        padding-inline: var(--basis-unit-sm);
-      }
-    }
-
-    .table-fields {
-      color: var(--basis-color-foreground-muted);
-      overflow-wrap: anywhere;
-    }
-
-    .table-sort {
-      > .trigger {
-        gap: .4em;
-        justify-content: flex-start;
-        min-height: 2em;
-        padding-inline: var(--basis-unit-sm);
-        width: 100%;
-
-        > .sort-caret {
-          --basis-icon-size: .8em;
-          margin-left: auto;
-        }
-      }
-
-      > .popup-menu {
-        max-height: min(60dvh, 24em);
-        overflow-y: auto;
-      }
-
-      .menu-item.component[aria-checked="true"] {
-        background-color: var(--basis-color-selection);
-      }
-    }
-  }
-
-  @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px) {
-    .table-settings.editor.component {
-      width: 100%;
-      .button.component, .table-sort .menu-item.component, .option-group-item {
-        min-height: 44px;
-      }
     }
   }
 `)

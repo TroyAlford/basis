@@ -1,6 +1,5 @@
 import * as React from 'react'
 import type { RowFieldType } from '../../../utilities/query/RowPredicate'
-import { compileRowPredicate } from '../../../utilities/query/RowPredicate'
 import { Sort } from '../../icons/Sort'
 import { TriangleDown } from '../../icons/TriangleDown'
 import { Orientation } from '../../types/Orientation'
@@ -11,6 +10,8 @@ import { DropdownMenu } from '../DropdownMenu/DropdownMenu'
 import { Editor } from '../Editor/Editor'
 import { OptionGroup } from '../OptionGroup/OptionGroup'
 import { TextEditor } from '../TextEditor/TextEditor'
+
+import './TableSettings.styles.ts'
 
 /** Table-local query settings, independent of its row storage or layout. */
 export interface TableConfiguration {
@@ -25,31 +26,22 @@ export interface TableConfigurationColumn {
   label: string,
   sortBy: SortBy,
   sortable: boolean,
-  type: RowFieldType,
+  type?: RowFieldType,
 }
 
 /** Live editor for the table's query settings; the managed Dialog owns its chrome. */
 export class TableSettings extends Editor<TableConfiguration, HTMLDivElement, {
   columns: readonly TableConfigurationColumn[],
+  diagnostic?: string,
 }> {
   static displayName = 'TableSettings'
-
-  private get diagnostic(): string | undefined {
-    try {
-      const fields = new Map(this.props.columns.map(column => [column.field, column.type]))
-      compileRowPredicate(this.current.predicate, fields)
-      return undefined
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error)
-    }
-  }
 
   content(): React.ReactNode {
     const columns = this.props.columns.filter(column => column.sortable)
     const selected = columns.find(column => column.field === this.current.sortField)
     const { predicate, sortDirection } = this.current
     const iconType = selected?.sortBy ?? SortBy.None
-    const diagnostic = this.diagnostic
+    const { diagnostic } = this.props
     return (
       <>
         {columns.length > 0 && (
@@ -57,6 +49,7 @@ export class TableSettings extends Editor<TableConfiguration, HTMLDivElement, {
             <strong>Sort by</strong>
             <DropdownMenu
               className="table-sort"
+              data-custom-layout=""
               trigger={(
                 <>
                   <Sort direction={sortDirection} sortBy={iconType} title="Sort field:" />
@@ -109,7 +102,7 @@ export class TableSettings extends Editor<TableConfiguration, HTMLDivElement, {
             onChange={this.handleField}
           />
           {diagnostic && <small role="alert">{diagnostic}</small>}
-          <small className="table-fields">Fields: {this.props.columns.map(column => column.field).join(', ')}</small>
+          <small className="table-fields">Fields: {this.props.columns.filter(column => column.type).map(column => column.field).join(', ') || 'None'}</small>
           <Button disabled={!predicate} onActivate={() => this.handleField('', 'predicate')}>Clear filter</Button>
         </div>
       </>

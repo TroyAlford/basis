@@ -34,6 +34,13 @@ style('basis:toolbar', css`
         align-items: center;
         display: inline-flex;
         flex: 0 0 auto;
+        &:has(> [data-toolbar-grow]) {
+          flex: 1 1 var(--basis-toolbar-grow-basis, 10em);
+          min-width: 0;
+        }
+        &:has(> [data-toolbar-end]) {
+          margin-left: auto;
+        }
         > .group {
           align-items: center;
           display: inline-flex;

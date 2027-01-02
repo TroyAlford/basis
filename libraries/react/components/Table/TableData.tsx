@@ -2,13 +2,18 @@ import * as React from 'react'
 import type { PathOf } from '../../../utilities'
 import { get, kebabCase } from '../../../utilities'
 import { isISOCalendarDate } from '../../../utilities/functions/isISOCalendarDate'
+import { FieldType } from '../../../utilities/query/FieldType'
+import { QueryLexer, TokenType } from '../../../utilities/query/QueryLexer'
+import type { RowFieldType } from '../../../utilities/query/RowPredicate'
+import { rowScalar } from '../../../utilities/query/RowPredicate'
+import { enumOptions } from '../EnumEditor/EnumEditor'
 import type { ColumnProps } from './Column'
 import { Column, columnDefaults, ColumnType } from './Column'
 
 /** Parsed data and declarations. Inlines retain their authored rendering. */
 export interface AuthoredTable<T extends object> {
   columns: ColumnProps<T, PathOf<T>>[],
-  inlines: React.ReactNode[][],
+  inlines: Map<T, Map<PathOf<T>, React.ReactNode>>,
   rows: T[],
 }
 
@@ -107,13 +112,63 @@ export function dataColumns<T extends object>(
   columns?: readonly ColumnProps<T, PathOf<T>>[],
 ): ColumnProps<T, PathOf<T>>[] {
   const values = Array.from(rows)
-  const fields = new Set(values.flatMap(row => Object.keys(row))) as Set<PathOf<T>>
   const declarations: readonly ColumnProps<T, PathOf<T>>[] = columns ??
-    Array.from(fields, field => ({ field, title: String(field) }))
+    Array.from(new Set(values.flatMap(row => Object.keys(row))) as Set<PathOf<T>>, field => ({
+      field, title: String(field),
+    }))
   return declarations.map(column => {
     const type = column.type ?? infer(values.map(row => get(row, column.field)))
     return resolveColumn<T>(column, type)
   })
+}
+
+/**
+ * Whether a field can be expressed as a safe query-language field path.
+ * @param field - The declared field path.
+ * @returns Whether the lexer accepts the entire path.
+ */
+function queryablePath(field: string): boolean {
+  const { diagnostics, tokens } = QueryLexer.tokenize(field)
+  return !diagnostics.length && tokens.length === 2 && tokens[0].type === TokenType.Field
+    && tokens[0].raw === field
+    && !field.split('.').some(part => ['__proto__', 'constructor', 'prototype'].includes(part))
+}
+
+/**
+ * Resolve the queryable scalar fields from declared columns and normalized data.
+ * @param columns - Effective column declarations.
+ * @param rows - Normalized source rows.
+ * @returns Only fields with a scalar representation and valid query path.
+ */
+export function queryFields<T extends object>(
+  columns: Iterable<ColumnProps<T, PathOf<T>>>,
+  rows: Iterable<T>,
+): Map<string, RowFieldType> {
+  const fields = new Map<string, RowFieldType>()
+  const data = Array.from(rows)
+  for (const column of columns) {
+    const field = String(column.field)
+    if (!queryablePath(field)) continue
+    let type: RowFieldType | undefined
+    switch (column.type) {
+      case ColumnType.Boolean: type = FieldType.Boolean; break
+      case ColumnType.Date: type = FieldType.Date; break
+      case ColumnType.DateTime: type = FieldType.Timestamp; break
+      case ColumnType.Number: type = FieldType.Number; break
+      case ColumnType.Text: type = FieldType.String; break
+      case ColumnType.Enum: {
+        const options = enumOptions(column.enum ?? {})
+        if (options.length && options.every(option => typeof option.value === 'number')) type = FieldType.Number
+        else if (options.length && options.every(option => typeof option.value === 'string')) type = FieldType.Enum
+        break
+      }
+    }
+    if (type && data.every(row => {
+      const value = get(row, column.field)
+      return value == null || rowScalar(value, type) !== null
+    })) fields.set(field, type)
+  }
+  return fields
 }
 
 /**
@@ -230,5 +285,11 @@ export function authoredTable<T extends object>(children: React.ReactNode): Auth
       default: return [field, value]
     }
   })) as T)
-  return { columns, inlines, rows: data }
+  return {
+    columns,
+    inlines: new Map(data.map((row, index) => [
+      row, new Map(columns.map(({ field }, col) => [field, inlines[index][col]])),
+    ])),
+    rows: data,
+  }
 }

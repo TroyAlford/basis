@@ -1,7 +1,8 @@
 import { Operator } from '../../utilities/query/Operator'
 import type { QueryComparison, QueryExpression, QueryLiteral } from '../../utilities/query/QueryParser'
 import { QueryParser } from '../../utilities/query/QueryParser'
-import type { EntityDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
+import { assertValues, scalarLiteral, ScalarPredicate } from '../../utilities/query/ScalarPredicate'
+import type { EntityDefinition, QueryFieldDefinition } from './EntityDefinitions'
 import { FieldType } from './FieldType'
 import type { ArrayResolver, CollectionResolver, Filter } from './Predicate'
 import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayItemField, arrayMemberEntity, arrayMemberField, arrayMemberResolver, ComparisonOperators, isFieldOperand, Predicate } from './Predicate'
@@ -117,41 +118,17 @@ function comparison(
 
   if (node.operator === Operator.Comparison.Empty) return Predicate.empty(entity, field)
 
-  if (node.operator === Operator.Comparison.In) {
+  if (node.operator === Operator.Comparison.In && node.values[0]?.kind === 'field') {
     if (!ComparisonOperators.supports(field, node.operator)) {
       throw new Error(`Query operator "${node.operator}" is not valid for field "${node.field}"`)
     }
     assertValues(node, 1)
-    const list = node.values[0]
-    if (list?.kind === 'field') {
-      return Predicate.invertMembership(node.field, field, list.value as string, resolve)
-    }
-    if (list?.kind !== 'array') {
-      throw new Error(`Query operator "${node.operator}" requires an array list for "${node.field}"`)
-    }
-    const value = Predicate.operand(
-      field,
-      node.operator,
-      list.value.map(element => inElement(field, element)),
-    )
-    return { field: field.name, operator: node.operator, value }
+    return Predicate.invertMembership(node.field, field, node.values[0].value as string, resolve)
   }
 
-  if (node.operator === Operator.Comparison.Between) {
-    if (field.type !== FieldType.String
-      && field.type !== FieldType.Number
-      && field.type !== FieldType.Date
-      && field.type !== FieldType.Timestamp
-      && field.type !== FieldType.ID) {
-      throw new Error(`Query ${node.operator} is not valid for field "${node.field}"`)
-    }
-    assertValues(node, 2)
-    const [lower, upper] = node.values as readonly [QueryLiteral, QueryLiteral]
-    return Predicate.between(
-      field.name,
-      literal(field, lower),
-      literal(field, upper),
-    )
+  if (node.operator === Operator.Comparison.Between || node.operator === Operator.Comparison.In
+    || (field.type !== FieldType.Array && field.type !== FieldType.JSON)) {
+    return ScalarPredicate.comparison(field, node)
   }
 
   assertValues(node, 1)
@@ -164,17 +141,6 @@ function comparison(
   const value = Predicate.operand(field, node.operator, raw)
   if (node.operator === Operator.Comparison.NotEqual) return Predicate.notEqual(field.name, value)
   return { field: field.name, operator: node.operator, value }
-}
-
-/**
- * Require one comparison's source argument count.
- * @param node - Comparison syntax expression.
- * @param count - Required argument count.
- */
-function assertValues(node: QueryComparison, count: number): void {
-  if (node.values.length !== count) {
-    throw new Error(`Query operator "${node.operator}" requires ${count} value(s)`)
-  }
 }
 
 /**
@@ -199,69 +165,7 @@ function literal(field: QueryFieldDefinition, node: QueryLiteral): unknown {
   }
   if (field.type === FieldType.Array) return scalarLiteral(arrayItemField(field), node)
   if (field.type === FieldType.JSON) return jsonLiteral(node)
-  if (field.type === FieldType.Enum) {
-    if (node.kind !== 'string') {
-      throw new Error(`Query operand for "${field.name}" is not a valid enum value`)
-    }
-    return node.value
-  }
   return scalarLiteral(field, node)
-}
-
-/**
- * Convert one source element of a scalar membership list.
- * @param field - Target scalar field.
- * @param node - Element syntax literal.
- * @returns The typed scalar value, or null so the canonical operand validator rejects it.
- */
-function inElement(field: QueryFieldDefinition, node: QueryLiteral): unknown {
-  if (node.kind === 'null') return null
-  if (node.kind === 'array' || node.kind === 'object' || node.kind === 'field') {
-    throw new Error(`Query operand for "${field.name}" must be a scalar literal`)
-  }
-  if (field.type === FieldType.Enum) {
-    if (node.kind !== 'string') {
-      throw new Error(`Query operand for "${field.name}" is not a valid enum value`)
-    }
-    return node.value
-  }
-  return scalarLiteral(field as ScalarFieldDefinition, node)
-}
-
-/**
- * Convert one scalar syntax literal using its target field.
- * @param field - Target scalar field.
- * @param node - Scalar syntax literal.
- * @returns The typed scalar value.
- */
-function scalarLiteral(field: ScalarFieldDefinition, node: QueryLiteral): unknown {
-  if (node.kind === 'array' || node.kind === 'object' || node.kind === 'field') {
-    throw new Error(`Query operand for "${field.name}" must be a scalar literal`)
-  }
-  if (node.kind === 'null') return null
-
-  if (field.type === FieldType.ID) {
-    if (node.kind === 'number') return node.raw
-    if (node.kind === 'string') return node.value
-  }
-
-  if (field.type === FieldType.Number && node.kind === 'number') {
-    const value = Number(node.raw)
-    if (Number.isFinite(value)) return value
-  }
-
-  if (field.type === FieldType.Boolean && node.kind === 'boolean') return node.value
-
-  if (
-    (field.type === FieldType.Date
-      || field.type === FieldType.String
-      || field.type === FieldType.Timestamp)
-    && node.kind === 'string'
-  ) {
-    return node.value
-  }
-
-  throw new Error(`Query operand for "${field.name}" is not a valid ${field.type.toLowerCase()} value`)
 }
 
 /**

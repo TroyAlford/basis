@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Operator } from '../../utilities/query/Operator'
+import type { IdentityFormat, ScalarArrayElementDefinition, ScalarFieldType } from '../../utilities/query/ScalarField'
+import { SNOWFLAKE_IDENTITY_PATTERN, SNOWFLAKE_MAX_TEXT, SNOWFLAKE_MIN_TEXT, UUID_IDENTITY_PATTERN } from '../../utilities/query/ScalarField'
 import { FieldType } from './FieldType'
 import { comparableFieldType, resolveCollectionMember, resolveCollectionPath, resolveFieldPath } from './PathResolution'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
@@ -11,6 +13,9 @@ import type { PhysicalCheck, PhysicalConstraint, PhysicalSchema, PhysicalTable }
 import type { OrderBy } from './SQL'
 
 export { FieldType } from './FieldType'
+export type { IdentityFormat, ScalarArrayElementDefinition, ScalarFieldType } from '../../utilities/query/ScalarField'
+export { isCanonicalSnowflake, isCanonicalUUID } from '../../utilities/query/ScalarField'
+export { SNOWFLAKE_IDENTITY_PATTERN, UUID_IDENTITY_PATTERN } from '../../utilities/query/ScalarField'
 
 /** Enable PostgreSQL trigram search for universal names. */
 const IDENTITY_EXTENSION_DDL = 'create extension if not exists pg_trgm with schema public'
@@ -21,26 +26,6 @@ export enum Constraint {
   Structural = 'Structural',
   /** A positive valid-state predicate over Graph-native transaction state. */
   Validation = 'Validation',
-}
-
-/** Field types that represent scalar values. */
-export type ScalarFieldType =
-  | FieldType.Boolean
-  | FieldType.Date
-  | FieldType.ID
-  | FieldType.Number
-  | FieldType.String
-  | FieldType.Timestamp
-
-/** Supported canonical identity formats. */
-export type IdentityFormat = 'Snowflake' | 'UUID'
-
-/** One scalar element in a native array field. */
-export interface ScalarArrayElementDefinition {
-  /** Optional identity format for ID elements. */
-  readonly format?: IdentityFormat,
-  /** Scalar element type. */
-  readonly type: ScalarFieldType,
 }
 
 /** One scalar field definition. */
@@ -556,14 +541,6 @@ interface LifecycleTrigger {
   readonly type: number,
 }
 
-/** Canonical UUID identity pattern. */
-export const UUID_IDENTITY_PATTERN = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-/** Canonical signed 64-bit decimal identity pattern. */
-export const SNOWFLAKE_IDENTITY_PATTERN = '^(0|-?[1-9][0-9]*)$'
-/** Canonical signed 64-bit decimal bounds. */
-const SNOWFLAKE_MIN_TEXT = '-9223372036854775808'
-const SNOWFLAKE_MAX_TEXT = '9223372036854775807'
-
 /** Root-owned field names that ordinary entities cannot redeclare. */
 const ROOT_FIELD_NAMES = new Set<string>([
   'createdAt',
@@ -598,26 +575,6 @@ const SCALAR_FIELD_TYPES = new Set<string>([
   FieldType.String,
   FieldType.Timestamp,
 ])
-
-/**
- * Whether a value is a canonical lowercase UUID identity.
- * @param value - Candidate identity text.
- * @returns `true` for a canonical UUID.
- */
-export function isCanonicalUUID(value: string): boolean {
-  return new RegExp(UUID_IDENTITY_PATTERN).test(value)
-}
-
-/**
- * Whether a value is a canonical signed 64-bit decimal identity.
- * @param value - Candidate identity text.
- * @returns `true` for a canonical Snowflake-format value.
- */
-export function isCanonicalSnowflake(value: string): boolean {
-  if (value.length > 20 || !new RegExp(SNOWFLAKE_IDENTITY_PATTERN).test(value)) return false
-  const numeric = BigInt(value)
-  return numeric >= BigInt(SNOWFLAKE_MIN_TEXT) && numeric <= BigInt(SNOWFLAKE_MAX_TEXT)
-}
 
 /**
  * Resolve the effective identity format for every entity.

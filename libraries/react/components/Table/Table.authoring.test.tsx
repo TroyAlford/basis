@@ -5,7 +5,7 @@ import { Simulate } from '../../testing/Simulate'
 import { OverlayProvider } from '../OverlayProvider/OverlayProvider'
 import { ColumnType } from './Column'
 import { Table } from './Table'
-import { authoredTable } from './TableData'
+import { authoredTable, dataColumns } from './TableData'
 
 interface Row {
   active: boolean,
@@ -268,4 +268,82 @@ describe('Table authoring', () => {
     provider.unmount()
   })
 
+})
+
+test('synchronizes live settings with changed columns and dismisses on unmount', async () => {
+  const provider = await render(<OverlayProvider />)
+  const rendered = await render<Table<Row>>(<Table<Row> data={DATA} />)
+  rendered.node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')?.click()
+  await new Promise(resolve => setImmediate(resolve))
+  const dialog = provider.node.querySelector('dialog')
+  const input = dialog?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Filter predicate"]')
+  await Simulate.change(input, 'score >= 10')
+  await rendered.update(<Table<Row> columns={[{ field: 'name' }]} data={DATA} />)
+  expect(provider.node.querySelector('dialog')).toBe(dialog)
+  expect(input?.value).toBe('score >= 10')
+  expect(dialog?.querySelector('.table-fields')).toHaveTextContent('Fields: name')
+  expect(dialog?.querySelector('[role="alert"]')).toHaveTextContent('Unknown local field: score')
+  rendered.unmount()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(provider.node.querySelector('dialog')).toBeNull()
+  provider.unmount()
+})
+
+test('resets paging when data or page size changes rather than resurrecting a stale offset', async () => {
+  const rows = Array.from({ length: 8 }, (_, index) => ({ name: `Row ${index}` }))
+  const rendered = await render<Table<{ name: string }>>(<Table data={rows} pageSize={2} />)
+  rendered.node.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(rendered.node.querySelector('tbody tr')).toHaveTextContent('Row 2')
+  await rendered.update(<Table data={rows.slice(0, 2)} pageSize={2} />)
+  await rendered.update(<Table data={rows} pageSize={2} />)
+  expect(rendered.node.querySelector('tbody tr')).toHaveTextContent('Row 0')
+  rendered.node.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click()
+  await new Promise(resolve => setImmediate(resolve))
+  await rendered.update(<Table data={rows} pageSize={3} />)
+  expect(rendered.node.querySelector('tbody tr')).toHaveTextContent('Row 0')
+  expect(rendered.node.querySelector('.table-count')).toHaveTextContent('1–3 of 8')
+  rendered.unmount()
+})
+
+test('queries numeric enums using real enum values and searches their displayed names', async () => {
+  enum Status { InProgress, Done }
+  const data = [
+    { 'detail': { value: 1 }, 'status': Status.InProgress, 'unit price': 12 },
+    { 'detail': { value: 2 }, 'status': Status.Done, 'unit price': 9 },
+  ]
+  const columns = [
+    { enum: Status, field: 'status', type: ColumnType.Enum },
+    { field: 'unit price', type: ColumnType.Number },
+    { field: 'detail', type: ColumnType.Text },
+  ] as const
+  const provider = await render(<OverlayProvider />)
+  const rendered = await render<Table<(typeof data)[number]>>(<Table columns={columns} data={data} />)
+  const search = rendered.node.querySelector<HTMLInputElement>('input[aria-label="Search rows"]')
+  await Simulate.change(search, 'In Progress')
+  expect(rendered.node.querySelectorAll('tbody tr')).toHaveLength(1)
+  await Simulate.change(search, '')
+  rendered.node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')?.click()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(provider.node.querySelector('.table-fields')).toHaveTextContent('Fields: status')
+  const filter = provider.node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Filter predicate"]')
+  await Simulate.change(filter, 'status = 1')
+  expect(rendered.node.querySelectorAll('tbody tr')).toHaveLength(1)
+  expect(rendered.node.querySelector('tbody tr')).toHaveTextContent('Done')
+  rendered.unmount()
+  provider.unmount()
+})
+
+test('does not enumerate explicit row keys or rederive descriptors on interaction state changes', async () => {
+  const row = new Proxy({ name: 'Alpha', score: 2 }, {
+    ownKeys: () => { throw new Error('Unexpected key discovery') },
+  })
+  const columns = [{ field: 'name', type: ColumnType.Text }] as const
+  expect(dataColumns([row], columns).map(column => column.field)).toEqual(['name'])
+  const rendered = await render<Table<Row>>(<Table<Row> data={DATA} />)
+  const { instance } = rendered
+  const next = Table.getDerivedStateFromProps(instance.props, { ...instance.state, search: 'Zulu' })
+  expect(next.columns).toBe(instance.state.columns)
+  expect(next.fields).toBe(instance.state.fields)
+  rendered.unmount()
 })

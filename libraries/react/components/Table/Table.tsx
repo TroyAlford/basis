@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
 import type { RowFieldType } from '../../../utilities/query/RowPredicate'
-import { compileRowPredicate, rowScalar } from '../../../utilities/query/RowPredicate'
+import { compileRowPredicate } from '../../../utilities/query/RowPredicate'
 import type { PathOf } from '../../../utilities/types/PathOf'
 import { Gear } from '../../icons/Gear'
 import { Search } from '../../icons/Search'
@@ -15,6 +15,8 @@ import { SortDirection } from '../../types/SortDirection'
 import { TextAlign } from '../../types/TextAlign'
 import { Button } from '../Button/Button'
 import { Editor } from '../Editor/Editor'
+import { enumOptions } from '../EnumEditor/EnumEditor'
+import type { DialogHandle } from '../OverlayProvider/Dialog'
 import { Dialog } from '../OverlayProvider/Dialog'
 import { TextEditor } from '../TextEditor/TextEditor'
 import { Toolbar } from '../Toolbar/Toolbar'
@@ -25,7 +27,7 @@ import { HeaderCell } from './HeaderCell'
 import type { SelectionContextValue, TableKey, TableState } from './Selection'
 import { SELECTION_COLUMN_WIDTH, SELECTION_FIELD, SelectionCell, SelectionContext, SelectionHeader } from './Selection'
 import type { AuthoredTable } from './TableData'
-import { authoredTable, cellText, dataColumns } from './TableData'
+import { authoredTable, cellText, dataColumns, queryFields } from './TableData'
 import type { TableConfiguration } from './TableSettings'
 import { TableSettings } from './TableSettings'
 
@@ -80,13 +82,18 @@ interface State<T extends object> {
   columns: Map<PathOf<T>, ColumnState<T>>,
   /** Working rows for an uncontrolled table. */
   current: Map<TableKey, T>,
+  /** The last column declaration array; inference is not repeated for UI state changes. */
+  declaredColumns?: Props<T>['columns'],
   /** Whether the last normalization required explicit row keys. */
   enableRowSelection?: boolean,
+  /** The query schema derived from the same column and row source. */
+  fields: ReadonlyMap<string, RowFieldType>,
   /** Source of the normalized rows, retained to avoid consuming an iterator twice. */
   input?: TableRows<T>,
   /** Effective row key field used during normalization. */
   keyField?: PathOf<T> | null,
   offset: number,
+  pageSize?: number,
   predicate: string,
   search: string,
 }
@@ -122,6 +129,7 @@ export class Table<T extends object = { id: string }>
       columns: new Map(),
       current,
       enableRowSelection: this.props.enableRowSelection,
+      fields: new Map(),
       input: base.current,
       keyField: this.props.idField ?? this.props.keyField,
       offset: 0,
@@ -129,6 +137,8 @@ export class Table<T extends object = { id: string }>
       search: '',
     }
   }
+
+  private settings?: DialogHandle<boolean>
 
   override get controlled(): boolean {
     return super.controlled || this.props.data !== undefined || this.state.authored !== undefined
@@ -305,32 +315,51 @@ export class Table<T extends object = { id: string }>
       ? state.baseline
       : Table.toRows(props, sameInput && oneShot ? state.baseline.values() : input, keyField)
     if (authored && baseline.size !== authored.rows.length) throw new Error('Table: authored row keys must be unique')
-    const columns = new Map<PathOf<T>, ColumnState<T>>()
-    const declarations: ColumnProps<T, PathOf<T>>[] = []
-    if (authored) declarations.push(...authored.columns)
-    else if (props.columns || (props.data !== undefined && !React.Children.count(props.children))) {
-      declarations.push(...dataColumns(baseline.values(), props.columns))
-    } else React.Children.forEach(props.children, child => {
-      if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
-      const defaults = (child.type as typeof Column).defaultProps
-      declarations.push({ ...defaults, ...child.props })
-    })
-    for (const declaration of declarations) {
-      const { field, sortDirection: declaredSortDirection } = declaration
-      if (columns.has(field)) throw new Error(`Table: duplicate column field "${String(field)}"`)
-      const previous = state.columns.get(field)
-      // An unchanged declaration leaves the table's active sort in place.
-      const sameSort = previous && previous.declaredSortDirection === declaredSortDirection
-      const sortDirection = sameSort
-        ? previous.column.sortDirection
-        : declaredSortDirection
-      const column = { ...declaration, sortDirection }
-      columns.set(field, sameSort && columnEquals(column, previous.column)
-        ? previous
-        : { column, declaredSortDirection })
+    let { columns, fields } = state
+    const sourceChanged = baseline !== state.baseline
+    const declarationsChanged = props.children !== state.authoredChildren || props.columns !== state.declaredColumns
+    if (declarationsChanged || (sourceChanged && props.data !== undefined)) {
+      columns = new Map<PathOf<T>, ColumnState<T>>()
+      const declarations: ColumnProps<T, PathOf<T>>[] = []
+      if (authored) declarations.push(...authored.columns)
+      else if (props.columns || (props.data !== undefined && !React.Children.count(props.children))) {
+        declarations.push(...dataColumns(baseline.values(), props.columns))
+      } else React.Children.forEach(props.children, child => {
+        if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
+        const defaults = (child.type as typeof Column).defaultProps
+        declarations.push({ ...defaults, ...child.props })
+      })
+      for (const declaration of declarations) {
+        const { field, sortDirection: declaredSortDirection } = declaration
+        if (columns.has(field)) throw new Error(`Table: duplicate column field "${String(field)}"`)
+        const previous = state.columns.get(field)
+        // An unchanged declaration leaves the table's active sort in place.
+        const sameSort = previous && previous.declaredSortDirection === declaredSortDirection
+        const sortDirection = sameSort
+          ? previous.column.sortDirection
+          : declaredSortDirection
+        const column = { ...declaration, sortDirection }
+        columns.set(field, sameSort && columnEquals(column, previous.column)
+          ? previous
+          : { column, declaredSortDirection })
+      }
+    }
+    if (sourceChanged || declarationsChanged) {
+      fields = queryFields(Array.from(columns.values(), entry => entry.column), baseline.values())
     }
     return {
-      ...state, authored, authoredChildren: props.children, baseline, columns, enableRowSelection, input, keyField,
+      ...state,
+      authored,
+      authoredChildren: props.children,
+      baseline,
+      columns,
+      declaredColumns: props.columns,
+      enableRowSelection,
+      fields,
+      input,
+      keyField,
+      offset: sourceChanged || declarationsChanged || state.pageSize !== props.pageSize ? 0 : state.offset,
+      pageSize: props.pageSize,
     }
   }
 
@@ -371,10 +400,11 @@ export class Table<T extends object = { id: string }>
 
   private applyConfiguration = (configuration: TableConfiguration): void => {
     void this.setState(({ columns }) => {
-      const next = new Map(columns)
+      let next = columns
       for (const [field, state] of columns) {
         const sortDirection = String(field) === configuration.sortField ? configuration.sortDirection : null
         if (state.column.sortDirection !== sortDirection) {
+          if (next === columns) next = new Map(columns)
           next.set(field, { ...state, column: { ...state.column, sortDirection } })
         }
       }
@@ -382,34 +412,58 @@ export class Table<T extends object = { id: string }>
     }, this.scrollToStart)
   }
 
-  private openSettings = (): void => {
+  private settingsContent(): React.ReactNode {
     const columns = this.columns
     const sorted = columns.find(column => column.sortDirection)
-    void Dialog.open({
+    return (
+      <TableSettings
+        diagnostic={this.predicateResult.diagnostic}
+        columns={columns.map(column => ({
+          field: String(column.field),
+          label: this.columnLabel(column),
+          sortBy: column.sortBy ?? columnDefaults(column.type ?? ColumnType.Text).sortBy,
+          sortable: Boolean(column.sortable),
+          type: this.state.fields.get(String(column.field)),
+        }))}
+        value={{
+          predicate: this.state.predicate,
+          sortDirection: sorted?.sortDirection ?? SortDirection.Asc,
+          sortField: sorted ? String(sorted.field) : null,
+        }}
+        onChange={this.applyConfiguration}
+      />
+    )
+  }
+
+  private openSettings = (): void => {
+    if (this.settings) return
+    const handle = Dialog.open({
       buttons: [{ intent: Intent.Primary, label: 'Done', value: true }],
-      content: (
-        <TableSettings
-          columns={columns.map(column => ({
-            field: String(column.field),
-            label: this.columnLabel(column),
-            sortBy: column.sortBy ?? columnDefaults(column.type ?? ColumnType.Text).sortBy,
-            sortable: Boolean(column.sortable),
-            type: this.fieldType(column),
-          }))}
-          initialValue={{
-            predicate: this.state.predicate,
-            sortDirection: sorted?.sortDirection ?? SortDirection.Asc,
-            sortField: sorted ? String(sorted.field) : null,
-          }}
-          onChange={this.applyConfiguration}
-        />
-      ),
+      content: this.settingsContent(),
       title: 'Table settings',
+    })
+    this.settings = handle
+    void handle.finally(() => {
+      if (this.settings === handle) this.settings = undefined
     })
   }
 
+  override componentDidUpdate(previous: Readonly<typeof this.props>, state: Readonly<typeof this.state>): void {
+    super.componentDidUpdate(previous, state)
+    if (this.settings && (state.columns !== this.state.columns || state.fields !== this.state.fields
+      || state.predicate !== this.state.predicate)) {
+      this.settings.update({ content: this.settingsContent() })
+    }
+  }
+
+  override componentWillUnmount(): void {
+    void this.settings?.dismiss()
+    this.settings = undefined
+    super.componentWillUnmount()
+  }
+
   get columns(): ColumnProps<T, PathOf<T>>[] {
-    const columns = Array.from(this.state.columns.values(), state => state.column)
+    const columns = Array.from(this.state.columns.values(), entry => entry.column)
     // Sort columns by pin priority: Left → Unpinned → Right
     return sortBy(columns, column => {
       switch (column.pin) {
@@ -427,7 +481,7 @@ export class Table<T extends object = { id: string }>
   private filterText(row: T, column: ColumnProps<T, PathOf<T>>): string {
     const value = get(row, column.field)
     if (column.type === ColumnType.Enum) {
-      const name = Object.entries(column.enum ?? {}).find(([, option]) => value === option)?.[0]
+      const name = enumOptions(column.enum ?? {}).find(option => value === option.value)?.name
       if (name !== undefined) return name
     }
     return value == null ? '' : String(value)
@@ -437,19 +491,6 @@ export class Table<T extends object = { id: string }>
     if (!this.interactive) return true
     const query = this.state.search.trim().toLowerCase()
     return !query || columns.some(column => this.filterText(row, column).toLowerCase().includes(query))
-  }
-
-  private fieldType(column: ColumnProps<T, PathOf<T>>): RowFieldType {
-    switch (column.type) {
-      case ColumnType.Number: return 'number'
-      case ColumnType.Boolean: return 'boolean'
-      case ColumnType.Date: return 'date'
-      case ColumnType.DateTime: return 'timestamp'
-      case ColumnType.Enum: return Object.values(column.enum ?? {}).every(value => typeof value === 'number')
-        ? 'number'
-        : 'text'
-      default: return 'text'
-    }
   }
 
   private toolbar(columns: ColumnProps<T, PathOf<T>>[], page: TablePage<T>): React.ReactNode {
@@ -464,6 +505,7 @@ export class Table<T extends object = { id: string }>
         <Toolbar wrap aria-label="Table controls" className="table-controls">
           <TextEditor
             className="table-search"
+            data-toolbar-grow=""
             label="Search rows"
             placeholder="Search…"
             prefix={<Search aria-hidden="true" />}
@@ -483,7 +525,7 @@ export class Table<T extends object = { id: string }>
           {this.props.enableRowSelection && this.responsive && (
             <div className="card-selection"><SelectionHeader /></div>
           )}
-          <Toolbar.Group className="table-page">
+          <Toolbar.Group className="table-page" data-toolbar-end="">
             <small aria-live="polite" className="table-count">{rowCount}</small>
             {pageSize !== undefined && (
               <>
@@ -515,24 +557,45 @@ export class Table<T extends object = { id: string }>
     if (value === null || value === undefined || value === '') return undefined
     if (column.type === ColumnType.Enum) return this.filterText(row, column)
     if (!column.type || column.type === ColumnType.Custom) return value as string | number | boolean | Date
-    return rowScalar(value, this.fieldType(column)) ?? undefined
+    switch (column.type) {
+      case ColumnType.Number: return Number.isFinite(Number(value)) ? Number(value) : undefined
+      case ColumnType.Boolean: return value === true || value === 'true'
+      case ColumnType.Date:
+      case ColumnType.DateTime: {
+        const time = new Date(value as string).getTime()
+        return Number.isFinite(time) ? time : undefined
+      }
+      default: return String(value)
+    }
+  }
+
+  private compiled?: {
+    diagnostic?: string,
+    fields: ReadonlyMap<string, RowFieldType>,
+    matches?: (row: object) => boolean,
+    source: string,
+  }
+
+  private get predicateResult() {
+    const { fields, predicate: source } = this.state
+    if (this.compiled?.fields === fields && this.compiled.source === source) return this.compiled
+    try {
+      this.compiled = { fields, matches: compileRowPredicate(source, fields), source }
+    } catch (error) {
+      this.compiled = { diagnostic: error instanceof Error ? error.message : String(error), fields, source }
+    }
+    return this.compiled
   }
 
   private page(columns: ColumnProps<T, PathOf<T>>[]): TablePage<T> {
     const data = this.current
     const sortedColumn = columns.find(col => col.sortDirection)
-    let diagnostic: string | undefined
-    let items = Array.from(data.entries()).filter(([, row]) => this.matchesSearch(row, columns))
-    if (this.interactive && this.state.predicate.trim()) {
-      try {
-        const fields = new Map(columns.map(column => [String(column.field), this.fieldType(column)]))
-        const matches = compileRowPredicate(this.state.predicate, fields)
-        items = items.filter(([, row]) => matches(row))
-      } catch (error) {
-        diagnostic = error instanceof Error ? error.message : String(error)
-        items = []
-      }
-    }
+    const { diagnostic, matches } = this.interactive
+      ? this.predicateResult
+      : { diagnostic: undefined, matches: undefined }
+    let items = diagnostic ? [] : Array.from(data.entries()).filter(([, row]) => (
+      this.matchesSearch(row, columns) && (!matches || matches(row))
+    ))
     if (sortedColumn) {
       const populated = items.filter(([, row]) => this.sortKey(row, sortedColumn) !== undefined)
       const blank = items.filter(([, row]) => this.sortKey(row, sortedColumn) === undefined)
@@ -550,7 +613,6 @@ export class Table<T extends object = { id: string }>
   }
 
   content(): React.ReactNode {
-    const data = this.current
     const columns = this.columns
     const selectionEnabled = Boolean(this.props.enableRowSelection)
     const selectionColumn = this.selectionColumn
@@ -561,7 +623,6 @@ export class Table<T extends object = { id: string }>
     const context = this.selectionContext(page.items.map(([rowKey]) => rowKey))
     const cardTitle = columns.find(column => column.header)?.field ?? columns[0]?.field
     const authored = this.state.authored
-    const inlineFor = authored && new Map(Array.from(data.keys()).map((key, index) => [key, authored.inlines[index]]))
 
     const table = (
       <table role={responsive ? 'table' : undefined}>
@@ -598,10 +659,7 @@ export class Table<T extends object = { id: string }>
               {columns.map(props => {
                 const { field, type } = props
                 const value = get(row, field)
-                const inlines = inlineFor?.get(rowKey)
-                const displayValue = inlines && authored
-                  ? inlines[authored.columns.findIndex(column => column.field === field)]
-                  : undefined
+                const displayValue = authored?.inlines.get(row)?.get(field)
                 return (
                   <Cell
                     key={field}
