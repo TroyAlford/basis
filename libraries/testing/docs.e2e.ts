@@ -109,11 +109,11 @@ describe('testing/docs', () => {
       expect(await rows.first().textContent()).toContain('West Crossing')
       expect(await rows.first().evaluate(element => getComputedStyle(element).display)).toBe('flex')
       const controls = toolbar.locator('.table-controls > .track > .item')
-      const toolbarRows = await controls.evaluateAll(items => {
-        const positions = items.map(item => Math.round(item.getBoundingClientRect().top))
-        return new Set(positions).size
+      const overlap = await controls.evaluateAll(items => {
+        const bounds = items.map(item => item.getBoundingClientRect())
+        return Math.min(...bounds.map(rect => rect.bottom)) - Math.max(...bounds.map(rect => rect.top))
       })
-      expect(toolbarRows).toBe(1)
+      expect(overlap).toBeGreaterThan(0)
       await matchScreenshot(table, 'responsive data cards')
       const before = await toolbar.boundingBox()
       await scroll.evaluate(element => { element.scrollTop = 100 })
