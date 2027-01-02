@@ -30,7 +30,10 @@ function bindings(file: string): Map<string, Binding> {
   for (const node of ast.program.body) {
     if (node.type === 'ExportAllDeclaration' && node.exportKind !== 'type') {
       const child = Bun.resolveSync(node.source.value, path.dirname(file))
-      for (const [name, binding] of bindings(child)) result.set(name, binding)
+      // Explicit exports win over star exports, even when an icon shares a component name.
+      for (const [name, binding] of bindings(child)) {
+        if (!result.has(name)) result.set(name, binding)
+      }
     }
     if (node.type !== 'ExportNamedDeclaration' || node.exportKind === 'type') continue
     if (node.declaration?.type === 'ClassDeclaration' && node.declaration.id) {
