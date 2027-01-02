@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, open, readFile, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -115,7 +114,7 @@ class ManagedDirectory implements Directory {
         throw error
       }
     }
-    const temporary = `${file}.${randomUUID()}`
+    const temporary = `${file}.${globalThis.crypto.randomUUID()}`
     await writeFile(temporary, `${JSON.stringify(content, null, 2)}\n`, {
       mode: options.mode ?? 0o600,
     })

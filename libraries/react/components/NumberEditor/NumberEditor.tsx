@@ -1,5 +1,7 @@
 import * as React from 'react'
-import { clamp, formatNumber, isNil } from '../../../utilities'
+import { clamp } from '../../../utilities/functions/clamp'
+import { formatNumber } from '../../../utilities/functions/formatNumber'
+import { isNil } from '../../../utilities/functions/isNil'
 import type { IAccessible } from '../../mixins/Accessible'
 import { Accessible } from '../../mixins/Accessible'
 import type { IFocusable } from '../../mixins/Focusable'

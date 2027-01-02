@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { deepEquals, noop } from '../../../utilities'
+import { deepEquals } from '../../../utilities/functions/deepEquals'
+import { noop } from '../../../utilities/functions/noop'
 import type { ApplicationRuntime } from '../../runtime/ApplicationRuntime'
 import { readBasisRuntime } from '../../runtime/readBasisRuntime'
 import type { ServerEvent } from '../../runtime/ServerEvent'

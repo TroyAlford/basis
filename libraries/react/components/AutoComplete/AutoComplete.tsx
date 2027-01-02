@@ -1,5 +1,7 @@
 import * as React from 'react'
-import { isNil, match, noop } from '../../../utilities'
+import { isNil } from '../../../utilities/functions/isNil'
+import { match } from '../../../utilities/functions/match'
+import { noop } from '../../../utilities/functions/noop'
 import type { IAccessible } from '../../mixins/Accessible'
 import type { IFocusable } from '../../mixins/Focusable'
 import type { IPlaceholder } from '../../mixins/Placeholder'

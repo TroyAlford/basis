@@ -16,7 +16,10 @@ import { pluginVendor } from './source/pluginVendor'
 export const pluginServe: BunPlugin = {
   name: 'basis-serve',
   setup(build) {
-    for (const plugin of [pluginSASS(), pluginMarkdown(), pluginRefresh(), pluginHMR(), pluginVendor()]) {
+    const plugins = [
+      pluginSASS(), pluginMarkdown(), pluginRefresh(), pluginHMR(), pluginVendor(),
+    ]
+    for (const plugin of plugins) {
       plugin.setup(build)
     }
   },

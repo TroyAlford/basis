@@ -6,7 +6,10 @@ import { cp, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { RawSourceMap } from 'source-map-js'
 import { SourceMapConsumer } from 'source-map-js'
-import { pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { pluginBrowserImports, pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { pluginServe } from '../../bun-plugins/serve'
+import { setServingMode } from '../../bun-plugins/source/servingMode'
+import { setVendorSpecifiers } from '../../bun-plugins/source/vendorRuntime'
 import { withServer } from '../../testing/server'
 import type { VendorAsset, VendorBuild } from './Vendor'
 import { buildVendor, buildVendorBundle, discoverVendorSpecifiers } from './Vendor'
@@ -186,6 +189,42 @@ describe('vendor assets', () => {
         else (globalThis as Record<string, unknown>).Consumer = previousConsumer
       }
     } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
+  test('keeps named browser imports narrow through discovery and production HMR', async () => {
+    const root = tempDirectory('basis-browser-imports-')
+    const entrypoint = join(root, 'client.ts')
+    try {
+      await writeFile(entrypoint, [
+        "import { Button as Action, type Content } from 'basis/react'",
+        'globalThis.Action = <typeof Action>Action',
+      ].join('\n'))
+      const specifiers = await discoverVendorSpecifiers({
+        entrypoint,
+        plugins: [pluginSASS(), pluginMarkdown(), pluginBrowserImports()],
+      })
+      expect(specifiers).toEqual(['react', 'react/jsx-runtime'])
+      setServingMode('production')
+      setVendorSpecifiers(Promise.resolve(new Set(specifiers)))
+      const build = await Bun.build({
+        entrypoints: [entrypoint],
+        minify: true,
+        plugins: [pluginServe],
+        sourcemap: 'external',
+        target: 'browser',
+      })
+      const source = await build.outputs[0]?.text()
+      expect(source).toContain('basis:button')
+      expect(source).toContain('basis:global')
+      expect(source).toContain('Button.tsx:Button')
+      expect(source).not.toContain('basis:carousel')
+      const map = await build.outputs[1]?.json() as RawSourceMap
+      expect(map.sources.filter(file => file.startsWith('node:'))).toEqual([])
+    } finally {
+      setVendorSpecifiers(null)
+      setServingMode(null)
       await rm(root, { force: true, recursive: true })
     }
   })

@@ -1,7 +1,7 @@
 import type { BuildArtifact, BunPlugin } from 'bun'
 import type { FSWatcher } from 'chokidar'
 import * as path from 'node:path'
-import { pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { pluginBrowserImports, pluginMarkdown, pluginSASS } from '../../bun-plugins'
 import type { ILogger } from '../../utilities'
 import { Logger } from '../../utilities'
 
@@ -188,7 +188,7 @@ export class Builder {
     if (!this.#entrypoints.length) return []
 
     const development = this.#development
-    const plugins: BunPlugin[] = [pluginSASS(), pluginMarkdown()]
+    const plugins: BunPlugin[] = [pluginSASS(), pluginMarkdown(), pluginBrowserImports()]
 
     const config: BrowserBuildConfig = {
       define: {

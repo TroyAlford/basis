@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { match } from '../../../utilities'
+import { match } from '../../../utilities/functions/match'
 import { Keyboard } from '../../types/Keyboard'
 import { Orientation } from '../../types/Orientation'
 import { nextIndex } from '../../utilities/nextIndex'

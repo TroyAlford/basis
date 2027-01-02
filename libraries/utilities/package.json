@@ -5,6 +5,11 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "chalk": "^6.0.0"
+    "chalk": "^6.0.0",
+    "@noble/hashes": "^2.5.1"
+  },
+  "browser": {
+    "./functions/checksumRuntime.ts": "./functions/checksumRuntime.browser.ts",
+    "./functions/loggerRuntime.ts": "./functions/loggerRuntime.browser.ts"
   }
 }

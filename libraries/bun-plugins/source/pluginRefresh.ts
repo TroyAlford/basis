@@ -2,6 +2,7 @@ import { parse } from '@babel/parser'
 import traverse from '@babel/traverse'
 import type { BunPlugin, Loader } from 'bun'
 import * as path from 'node:path'
+import { browserImports } from './pluginBrowserImports'
 import { servingMode } from './servingMode'
 
 /**
@@ -35,12 +36,13 @@ const LOADER_BY_EXTENSION: Record<string, Loader> = {
  * module-scope bindings, so a registration statement at module scope could not
  * reference them.
  * @param source - The module source.
+ * @param filePath - Module path used to determine JSX support.
  * @returns The class names.
  */
-export function classNames(source: string): string[] {
+export function classNames(source: string, filePath = 'module.tsx'): string[] {
   const names: string[] = []
   const ast = parse(source, {
-    plugins: ['jsx', 'typescript'],
+    plugins: filePath.endsWith('.ts') ? ['typescript'] : ['jsx', 'typescript'],
     sourceType: 'module',
   })
 
@@ -71,7 +73,7 @@ export function transformModule(
   filePath: string,
   cwd: string,
 ): { contents: string, loader: Loader } | null {
-  const names = classNames(source)
+  const names = classNames(source, filePath)
   const isStyle = STYLE_MODULE.test(filePath)
   if (names.length === 0 && !isStyle) return null
 
@@ -123,8 +125,12 @@ export const pluginRefresh = (): BunPlugin => ({
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (args.path.includes('node_modules') || /\.d\.[jt]s$/.test(args.path)) return undefined
 
-      const source = await Bun.file(args.path).text()
-      return transformModule(source, args.path, process.cwd()) ?? undefined
+      const original = await Bun.file(args.path).text()
+      const source = browserImports(original, args.path)
+      const transformed = transformModule(source, args.path, process.cwd())
+      if (transformed) return transformed
+      if (source === original) return undefined
+      return { contents: source, loader: LOADER_BY_EXTENSION[path.extname(args.path).slice(1)] ?? 'js' }
     })
   },
 })

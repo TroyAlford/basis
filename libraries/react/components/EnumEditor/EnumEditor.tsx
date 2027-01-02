@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { sortBy, titleCase } from '../../../utilities'
+import { sortBy } from '../../../utilities/functions/sortBy'
+import { titleCase } from '../../../utilities/functions/titleCase'
 import type { IAccessible } from '../../mixins/Accessible'
 import { Accessible } from '../../mixins/Accessible'
 import type { IFocusable } from '../../mixins/Focusable'

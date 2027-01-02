@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { noop } from '../../utilities'
+import { noop } from '../../utilities/functions/noop'
 import type { Mixin } from '../types/Mixin'
 
 /** Interface for elements that can receive focus. */

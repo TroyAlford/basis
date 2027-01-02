@@ -1,5 +1,6 @@
 import type { PluginBuilder } from 'bun'
 import { describe, expect, test } from 'bun:test'
+import { browserImports } from './pluginBrowserImports'
 import { classNames, pluginRefresh, transformModule } from './pluginRefresh'
 import { setServingMode } from './servingMode'
 
@@ -55,6 +56,19 @@ describe('transformModule', () => {
 
   test('leaves a class-free, non-style module untouched', () => {
     expect(transformModule('export const x = 1', '/app/util.ts', '/app')).toBeNull()
+  })
+})
+
+describe('browser imports', () => {
+  test('keeps explicit components distinct from icons with the same names', () => {
+    const source = browserImports([
+      "import { Menu, Table, Tag } from 'basis/react'",
+      "import { Menu as MenuIcon } from 'basis/react/icons'",
+    ].join('\n'), 'client.tsx')
+    expect(source).toContain('/components/Menu/Menu')
+    expect(source).toContain('/components/Table/Table')
+    expect(source).toContain('/components/Tag/Tag')
+    expect(source).toContain('/icons/Menu.tsx')
   })
 })
 

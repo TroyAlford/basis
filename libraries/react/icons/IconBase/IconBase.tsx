@@ -1,6 +1,6 @@
 import type { MouseEventHandler } from 'react'
 import React from 'react'
-import { noop } from '../../../utilities'
+import { noop } from '../../../utilities/functions/noop'
 import { Component } from '../../components/Component/Component'
 import { Path } from '../parts/Path'
 import { Rect } from '../parts/Rect'

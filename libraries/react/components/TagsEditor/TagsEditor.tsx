@@ -1,5 +1,7 @@
 import * as React from 'react'
-import { deburr, deepEquals, match } from '../../../utilities'
+import { deburr } from '../../../utilities/functions/deburr'
+import { deepEquals } from '../../../utilities/functions/deepEquals'
+import { match } from '../../../utilities/functions/match'
 import { Keyboard } from '../../types/Keyboard'
 import { css, style } from '../../utilities/style'
 import { Editor } from '../Editor/Editor'
