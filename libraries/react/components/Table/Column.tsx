@@ -18,6 +18,21 @@ export enum ColumnType {
   Text = 'text',
 }
 
+/**
+ * Defaults shared by typed column factories and inferred data columns.
+ * @param type - Column value type.
+ * @returns Default alignment and sorting presentation.
+ */
+export function columnDefaults(type: ColumnType): { align: TextAlign, sortBy: SortBy } {
+  switch (type) {
+    case ColumnType.Number: return { align: TextAlign.Right, sortBy: SortBy.Value }
+    case ColumnType.Boolean:
+    case ColumnType.Date:
+    case ColumnType.DateTime: return { align: TextAlign.Center, sortBy: SortBy.Value }
+    default: return { align: TextAlign.Left, sortBy: SortBy.Name }
+  }
+}
+
 export interface CellProps<T, R = unknown, F extends PathOf<R> = PathOf<R>> {
   column: ColumnProps<R, F>,
   field: F,
@@ -60,7 +75,7 @@ export class Column<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
     }
   }
 
-  private static builtin<Type extends ColumnType>(type: Type, align: TextAlign, sortBy: SortBy) {
+  private static builtin<Type extends ColumnType>(type: Type) {
     return <
       Row extends object,
       Field extends PathOf<Row>,
@@ -70,21 +85,20 @@ export class Column<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
       : ComponentColumnDeclaration<Row, Field, C>) => (
       <Column<Row, Field>
         {...Column.defaultProps}
-        align={align}
-        sortBy={sortBy}
+        {...columnDefaults(type)}
         {...declaration}
         type={type}
       />
     )
   }
 
-  static Boolean = Column.builtin(ColumnType.Boolean, TextAlign.Center, SortBy.Value)
-  static Date = Column.builtin(ColumnType.Date, TextAlign.Center, SortBy.Value)
-  static DateTime = Column.builtin(ColumnType.DateTime, TextAlign.Center, SortBy.Value)
-  static Enum = Column.builtin(ColumnType.Enum, TextAlign.Left, SortBy.Name)
-  static Number = Column.builtin(ColumnType.Number, TextAlign.Right, SortBy.Value)
-  static Text = Column.builtin(ColumnType.Text, TextAlign.Left, SortBy.Name)
-  static Custom = Column.builtin(ColumnType.Custom, TextAlign.Left, SortBy.Name)
+  static Boolean = Column.builtin(ColumnType.Boolean)
+  static Date = Column.builtin(ColumnType.Date)
+  static DateTime = Column.builtin(ColumnType.DateTime)
+  static Enum = Column.builtin(ColumnType.Enum)
+  static Number = Column.builtin(ColumnType.Number)
+  static Text = Column.builtin(ColumnType.Text)
+  static Custom = Column.builtin(ColumnType.Custom)
 
   /**
    * Create a reusable custom column factory with its cell component and defaults

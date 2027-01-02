@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { Constraint, FieldType } from './EntityDefinitions'
+import { FieldType } from '../../utilities/query/FieldType'
+import { Operator } from '../../utilities/query/Operator'
+import { Constraint } from './EntityDefinitions'
 import { Action, Graph, Security } from './Graph'
-import { Operator } from './Operator'
 import { Server } from './Server'
 
 /**

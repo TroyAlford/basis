@@ -26,6 +26,10 @@ Ordering and structure use established plugins rather than home-grown rules: [`s
 
 ## Basis rules
 
+### `basis/indentation`
+
+Reports and autofixes two-space indentation in `*.styles.ts` CSS templates: block contents, closing braces, selector-list entries, and continued combinators. Inline rules remain inline. CSS values, comments, and TypeScript interpolation expressions retain their content. The rule uses the parsed CSS structure and runs alongside the ownership and ordering rules, so formatting is enforced by ordinary lint and compliance, not only by an editor formatter.
+
 ### `basis/no-state-classes`
 
 Forbids representing component state and variants with ad-hoc state classes. The rule owns exactly one deterministic claim: this class name is transient state and should not be a class. It cannot know an element's real accessibility semantics from CSS, so it never recommends an ARIA attribute or role.

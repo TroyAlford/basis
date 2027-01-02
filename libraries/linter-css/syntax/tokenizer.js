@@ -222,6 +222,14 @@ export function tokenizer(input, options = {}) {
 						}
 					}
 
+					// Quotes inside a TypeScript expression do not end a CSS string.
+					const interpolation = interpolations.find((item) => item.start < next && next <= item.end);
+					if (interpolation) {
+						next = interpolation.end;
+						escaped = true;
+						continue;
+					}
+
 					escapePos = next;
 
 					while (css.charCodeAt(escapePos - 1) === BACKSLASH) {
@@ -292,15 +300,12 @@ export function tokenizer(input, options = {}) {
 
 			default: {
 				// STYLED PATCH {
-				if (code === DOLLAR_SIGN) {
-					let interpolation = interpolations.find((item) => item.start === pos);
-
-					if (interpolation) {
-						next = interpolation.end;
-						currentToken = ['word', css.slice(pos, next + 1), pos, next];
-						buffer.push(currentToken);
-						pos = next;
-					}
+				const expression = code === DOLLAR_SIGN && interpolations.find((item) => item.start === pos);
+				if (expression) {
+					next = expression.end;
+					currentToken = ['word', css.slice(pos, next + 1), pos, next];
+					buffer.push(currentToken);
+					pos = next;
 					// } STYLED PATCH
 				} else if (code === SLASH && css.charCodeAt(pos + 1) === ASTERISK) {
 					next = css.indexOf('*/', pos + 2) + 1;

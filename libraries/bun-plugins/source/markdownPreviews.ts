@@ -20,14 +20,14 @@ function markup(node: Node): string {
   if (node.type === 'text') return JSON.stringify(node.value)
   if (node.type !== 'element' || !node.tagName || !tags.has(node.tagName)) return ''
   const { alt, href, src, title } = node.properties ?? {}
-  const props = node.tagName === 'a'
-    ? { href, title }
-    : node.tagName === 'img' ? { alt, src, title } : {}
   const children = (node.children ?? []).map(markup).filter(Boolean)
   if (!children.length && !['br', 'img'].includes(node.tagName)) return ''
-  const attributes = node.tagName === 'a' && typeof href === 'string' && href.startsWith('#')
-    ? '{href:destination+' + JSON.stringify(href) + ',title:' + JSON.stringify(title) + '}'
-    : JSON.stringify(props)
+  const attributes = node.tagName === 'a'
+    ? '{href:__previewURL(destination,' + JSON.stringify(href) + '),title:' + JSON.stringify(title) + '}'
+    : node.tagName === 'img'
+      ? '{alt:' + JSON.stringify(alt) + ',src:__previewURL(destination,' + JSON.stringify(src) +
+        '),title:' + JSON.stringify(title) + '}'
+      : '{}'
   return '__preview(' + JSON.stringify(node.tagName) + ',' + attributes +
     (children.length ? ',' + children.join(',') : '') + ')'
 }
@@ -85,7 +85,13 @@ export function markdownPreviews() {
         blocks.length ? '[' + JSON.stringify(id) + ']:{title:' + JSON.stringify(title) +
           ',content:destination=>__preview("div",null,' + blocks.join(',') + ')}' : ''
       )).filter(Boolean)
-      return '\nimport {createElement as __preview} from "react"\nMDXContent.previews = {' + entries.join(',') + '}\n'
+      return '\nimport {createElement as __preview} from "react"\n' +
+        // Resolve relative references against the previewed route, not the page displaying it.
+        'const __previewURL=(destination,ref)=>{' +
+        'if(typeof ref!=="string"||/^(?:[a-z][a-z0-9+.-]*:|\\/)/i.test(ref))return ref;' +
+        'try{const url=new URL(ref,new URL(destination,"https://basis.invalid"));' +
+        'return url.pathname+url.search+url.hash}catch{return ref}}\n' +
+        'MDXContent.previews = {' + entries.join(',') + '}\n'
     },
   }
 }

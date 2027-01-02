@@ -170,6 +170,7 @@ export class DialogDocs extends DocumentationPage<State> {
         <section>
           {DialogDocs.introduction}
           <p>Dialogs and <Router.Link to="/components/notification">Notification</Router.Link> share one provider-owned lifecycle: a stable id, mutable options, exactly one terminal transition, callback dispatch, and cleanup. The renderers stay type-specific: dialogs use native modal stacking and focus; notifications use independent live regions.</p>
+          <p>On phone-sized viewports, the same native dialog fills the visual viewport, including when the software keyboard reduces the visible screen. Its header and footer stay in place while the body scrolls. Safe-area insets protect the actions, and an active input is scrolled back into view when the visible viewport changes. Desktop dialogs retain their ordinary centered layout.</p>
         </section>
         <section>
           <h2>Managed handles</h2>
@@ -210,7 +211,7 @@ export class DialogDocs extends DocumentationPage<State> {
           <p>Pass an options object for the historical behavior, or raw JSX/content for a handle-only overlay.</p>
           <ul>
             <li><strong>Options object</strong> — when <code>buttons</code> is omitted (or empty) it renders <strong>Cancel</strong> and <strong>OK</strong>. Cancel and Escape abandon; OK resolves <code>true</code>. Custom buttons can use <code>{'{'} label, value {'}'}</code>, <code>{'{'} label, resolve {'}'}</code>, JSX <code>data-value</code>, or a persistent <code>{'{'} label, action {'}'}</code>.</li>
-            <li><strong>JSX/content shorthand</strong> — <code>Dialog.open(&lt;span&gt;Loading&lt;/span&gt;)</code> renders the content alone; close it through its handle or through native dismissal. This is the natural target for a loading-to-loaded update.</li>
+            <li><strong>JSX/content shorthand</strong> — <code>Dialog.open(&lt;span&gt;Loading&lt;/span&gt;)</code> renders the content without resolving buttons; close it through its handle or native dismissal. On a full-screen mobile dialog, the shell supplies a Close action in place of the backdrop; it still honors the dismissal guard. This is the natural target for a loading-to-loaded update.</li>
           </ul>
           <p>An object button whose static <code>value</code> is <code>false</code> represents Cancel/dismissal. An explicitly programmed <code>resolve: () =&gt; false</code> is a real negative resolution, so lifecycle events distinguish it even though the public result is <code>false</code> in both cases.</p>
           {Code.format(`

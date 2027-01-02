@@ -17,7 +17,7 @@ The plugin section is required for applications that use `basis/server`'s source
 
 ## Article previews
 
-Register a Markdown or MDX page using its default import. The compiler attaches excerpts to the page component. The Router uses the article introduction for the page URL and the first two supported blocks for a heading link. Links, images, emphasis, lists and inline code retain their formatting. Interactive components and expressions are skipped.
+Register a Markdown or MDX page using its default import. The compiler attaches excerpts to the page component. The Router uses the article introduction for the page URL and the first two supported blocks for a heading link. Links, images, emphasis, lists and inline code retain their formatting. Relative links and image URLs resolve against the destination article, even when its preview opens on another route. Interactive components and expressions are skipped.
 
 To choose a longer excerpt, wrap visible Markdown in `<aside data-preview>` with a blank line before and after the Markdown. This replaces the automatic excerpt for that section. The same prose appears in the article and its preview.
 

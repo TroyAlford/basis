@@ -137,12 +137,12 @@ describe('managed dialog handles', () => {
     unmount()
   })
 
-  test('JSX content shorthand has no implicit footer and resolves through its handle', async () => {
+  test('JSX content shorthand has no implicit resolving footer and resolves through its handle', async () => {
     const { node, unmount } = await render(<OverlayProvider />)
     const dialog = Dialog.open<string>(<span>Loading</span>)
 
     const rendered = await waitFor(() => node.querySelector<HTMLDialogElement>('dialog'))
-    expect(rendered.querySelectorAll('footer button')).toHaveLength(0)
+    expect(rendered.querySelectorAll('footer:not([data-mobile-only]) button')).toHaveLength(0)
     expect(rendered.textContent).toContain('Loading')
 
     dialog.update({ content: <span>Loaded!</span> })
@@ -150,6 +150,24 @@ describe('managed dialog handles', () => {
     await dialog.resolve('ready')
 
     expect(await dialog).toBe('ready')
+    unmount()
+  })
+
+  test('buttonless mobile dismissal uses the same veto and awaitable false result', async () => {
+    const { node, unmount } = await render(<OverlayProvider />)
+    const dialog = Dialog.open<string>(<span>Working</span>)
+    let attempts = 0
+    dialog.update({ onDismissing: () => ++attempts > 1 })
+    const rendered = await waitFor(() => node.querySelector<HTMLDialogElement>('dialog'))
+    const close = rendered.querySelector<HTMLButtonElement>('footer[data-mobile-only] button')
+    expect(close).toHaveTextContent('Close')
+    close.click()
+    await waitFor(() => attempts === 1)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(node.querySelector('dialog')).toBe(rendered)
+    close.click()
+    expect(await dialog).toBe(false)
+    expect(attempts).toBe(2)
     unmount()
   })
 

@@ -182,7 +182,7 @@ export class Stringifier extends PostCSSStringifier {
 				let interpolation = this.stringifiedInterpolations[i];
 
 				if (startOfStr <= interpolation.start && interpolation.end <= endOfStr) {
-					newStr = newStr.replace(interpolation.originalContent, interpolation.content);
+					newStr = newStr.replace(interpolation.originalContent, () => interpolation.content);
 				}
 			}
 		}

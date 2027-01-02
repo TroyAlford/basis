@@ -60,9 +60,13 @@ describe('pluginMarkdown', () => {
         '',
         '<aside data-preview>',
         '',
-        '![Example](/example.png) and *more*.',
+        '![Example](images/example.png) and *more*.',
         '',
         '</aside>',
+        '',
+        '## References',
+        '',
+        '[Sibling](other#anchor) [Root](/root) [Web](https://example.org) [CDN](//example.org/file)',
       ].join('\n'))
       const result = await Bun.build({
         entrypoints: [file],
@@ -83,8 +87,13 @@ describe('pluginMarkdown', () => {
       expect(first).not.toContain('Other text')
       const chosen = previews['saving-2'].content('/docs/renamed').props.children.props.children
       expect(chosen[0].props.alt).toBe('Example')
+      expect(chosen[0].props.src).toBe('/docs/images/example.png')
       expect(chosen[2].props.children).toBe('more')
       expect(chosen).not.toContain('Other text')
+      const references = previews.references.content('/docs/renamed').props.children.props.children
+      expect(references.filter(child => child?.type === 'a').map(child => child.props.href)).toEqual([
+        '/docs/other#anchor', '/root', 'https://example.org', '//example.org/file',
+      ])
     } finally {
       rmSync(root, { force: true, recursive: true })
     }

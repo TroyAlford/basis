@@ -50,7 +50,7 @@ class PreviewPanel extends Component<PanelProps> {
   content(): React.ReactNode {
     const { value } = this.props
     return (
-      <div className="preview-body">
+      <div className="body">
         {value ? (
           <>
             <strong>{value.title}</strong>
@@ -113,8 +113,6 @@ export class Preview extends Component<Props, HTMLElement, State> {
   #document?: Document
   #dwell?: ReturnType<typeof setTimeout>
   #controller?: AbortController
-  #hover = false
-  #toggleClosed = false
 
   readonly #panel = React.createRef<HTMLDivElement>()
 
@@ -136,11 +134,16 @@ export class Preview extends Component<Props, HTMLElement, State> {
     }
   }
 
+  shouldComponentUpdate(nextProps: Readonly<typeof this.props>, nextState: Readonly<State>): boolean {
+    // Static preview metadata may contain a lazy content getter.
+    return nextProps.preview !== this.props.preview || super.shouldComponentUpdate(nextProps, nextState)
+  }
+
   componentDidUpdate(previous: Readonly<Props>, state: Readonly<State>): void {
     super.componentDidUpdate(previous, state)
     if (previous.to !== this.props.to || (
       previous.preview !== this.props.preview
-      && (typeof previous.preview === 'function' || typeof this.props.preview === 'function')
+      && (!this.props.preview || typeof previous.preview === 'function' || typeof this.props.preview === 'function')
     )) this.close()
   }
 
@@ -225,27 +228,33 @@ export class Preview extends Component<Props, HTMLElement, State> {
 
   private release(): void {
     const document = this.#document
-    if (!document) return
-    document.removeEventListener('pointerdown', this.outside, true)
-    document.removeEventListener('keydown', this.dismiss, true)
-    Preview.#active.delete(document)
-    this.#document = undefined
+    if (document) {
+      document.removeEventListener('pointerdown', this.outside, true)
+      document.removeEventListener('keydown', this.dismiss, true)
+      if (Preview.#active.get(document) === this) Preview.#active.delete(document)
+      this.#document = undefined
+    }
     clearTimeout(this.#dwell)
     this.#dwell = undefined
     this.#controller?.abort()
     this.#controller = undefined
     this.#activated = false
-    this.#hover = false
   }
 
   private close = (): void => {
+    // A loading or open state may still be queued in React's update batch.
+    const pending = this.#controller || this.isOpen
     this.release()
-    if (this.isOpen) void this.setState({ value: null })
+    if (pending) void this.setState({ value: null })
+  }
+
+  private toggleHelp(): void {
+    if (this.#activated) this.close()
+    else this.open(true)
   }
 
   private enter = (event: React.PointerEvent): void => {
     if (event.pointerType === 'touch') return
-    this.#hover = true
     if (this.#controller || this.#dwell !== undefined) return
     this.claim()
     this.#dwell = setTimeout(() => this.open(), 450)
@@ -253,7 +262,6 @@ export class Preview extends Component<Props, HTMLElement, State> {
 
   private leave = (event: React.PointerEvent): void => {
     if (this.contains(event.relatedTarget)) return
-    this.#hover = false
     const focused = this.#document?.activeElement
     if (this.#panel.current?.contains(focused) || (this.#activated && this.contains(focused))) return
     this.close()
@@ -261,8 +269,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
 
   private pointerDown = (event: React.PointerEvent): void => {
     if (event.currentTarget !== this.rootNode) return
-    if (this.props.help) this.#toggleClosed = this.isOpen && !this.#hover
-    else this.close()
+    if (!this.props.help) this.close()
   }
 
   private keyDown = (event: React.KeyboardEvent): void => {
@@ -273,7 +280,8 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (event.currentTarget === this.rootNode && activate) {
       event.preventDefault()
       event.stopPropagation()
-      this.open(true)
+      if (this.props.help) this.toggleHelp()
+      else this.open(true)
       return
     }
     if (event.key === Keyboard.Enter && event.target instanceof Element && event.target.closest('a, button')) {
@@ -313,9 +321,7 @@ export class Preview extends Component<Props, HTMLElement, State> {
     if (!this.props.help || event.defaultPrevented) return
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    if (this.#toggleClosed) this.close()
-    else this.open(true)
-    this.#toggleClosed = false
+    this.toggleHelp()
   }
 
   render(): React.ReactNode {

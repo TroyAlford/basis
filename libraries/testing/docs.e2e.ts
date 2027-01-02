@@ -78,6 +78,116 @@ describe('testing/docs', () => {
     })
   })
 
+  test('sorts, filters and pages one Table while switching container layouts', async () => {
+    await app.visit('/components/table', { ...NETWORK }, async page => {
+      const demo = page.locator('[data-responsive-table-example]')
+      const table = demo.locator('.table.editor.component')
+      const rows = table.locator('tbody tr')
+      const scroll = table.locator('.scroll')
+      const toolbar = table.locator('.controls')
+      const viewport = page.viewportSize()
+      await page.evaluate(() => {
+        window.addEventListener('error', event => {
+          if (event.message.includes('ResizeObserver loop')) document.documentElement.dataset.resizeFeedback = 'true'
+        })
+      })
+      await demo.scrollIntoViewIfNeeded()
+      await page.waitForFunction(() => {
+        const example = document.querySelector('[data-responsive-table-example] .table')
+        const breakpoint = example?.getAttribute('data-breakpoint')
+        return breakpoint === 'narrow' || breakpoint === 'wide'
+      })
+      expect(await table.locator('thead').isVisible()).toBe(true)
+      await table.locator('th[data-field="power"]').click()
+      expect(await rows.first().textContent()).toContain('West Crossing')
+      await matchScreenshot(table, 'responsive data wide')
+      await demo.getByRole('button', { exact: true, name: 'Mobile' }).click()
+      await page.waitForFunction(() => (
+        document.querySelector('[data-responsive-table-example] .table')?.getAttribute('data-breakpoint') === 'mobile'
+      ))
+      expect(await table.locator('thead').isVisible()).toBe(false)
+      expect(await rows.first().textContent()).toContain('West Crossing')
+      expect(await rows.first().evaluate(element => getComputedStyle(element).display)).toBe('flex')
+      const controls = toolbar.locator('.toolbar.component > .track > .item')
+      const overlap = await controls.evaluateAll(items => {
+        const bounds = items.map(item => item.getBoundingClientRect())
+        return Math.min(...bounds.map(rect => rect.bottom)) - Math.max(...bounds.map(rect => rect.top))
+      })
+      expect(overlap).toBeGreaterThan(0)
+      await matchScreenshot(table, 'responsive data cards')
+      const before = await toolbar.boundingBox()
+      await scroll.evaluate(element => { element.scrollTop = 100 })
+      expect(await scroll.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+      expect(await toolbar.boundingBox()).toEqual(before)
+      expect(await scroll.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+      const gear = table.getByRole('button', { name: 'Table settings' })
+      await gear.click()
+      const dialog = page.locator('dialog')
+      const sort = dialog.locator('.dropdown-menu.component .trigger')
+      expect(await sort.locator('svg.sort').getAttribute('data-direction')).toBe('asc')
+      await sort.click()
+      const menu = dialog.locator('.dropdown-menu.component [role="menu"]')
+      const selectedField = menu.getByRole('menuitemradio', { exact: true, name: 'Power' })
+      expect(await selectedField.getAttribute('aria-checked')).toBe('true')
+      await sort.press('ArrowDown')
+      const firstOption = menu.getByRole('menuitemradio', { exact: true, name: 'None' })
+      expect(await firstOption.evaluate(item => item === document.activeElement)).toBe(true)
+      await selectedField.click()
+      await dialog.getByRole('radio', { name: 'Descending' }).check()
+      expect(await sort.locator('svg.sort').getAttribute('data-direction')).toBe('desc')
+      expect(await rows.first().textContent()).toContain('Hidden Vault')
+      await dialog.getByLabel('Filter predicate').fill("faction ~= 'Explorers'")
+      await matchScreenshot(dialog, 'responsive desktop settings')
+      await dialog.getByRole('button', { name: 'Done' }).click()
+      expect(await rows.count()).toBe(4)
+      expect(await scroll.evaluate(element => element.scrollTop)).toBe(0)
+      await demo.getByRole('button', { exact: true, name: 'Desktop' }).click()
+      await page.waitForFunction(() => (
+        document.querySelector('[data-responsive-table-example] .table')?.getAttribute('data-breakpoint') !== 'mobile'
+      ))
+      expect(await table.locator('thead').isVisible()).toBe(true)
+      expect(await rows.count()).toBe(4)
+      expect(page.viewportSize()).toEqual(viewport)
+      expect(await page.locator('html').getAttribute('data-resize-feedback')).toBeNull()
+    })
+  })
+
+  test('opens table configuration as a full-screen mobile dialog', async () => {
+    await app.visit('/components/table', {
+      init: page => page.addInitScript(() => {
+        const viewport = Object.assign(new EventTarget(), { height: 650, offsetLeft: 0, offsetTop: 0, width: 390 })
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+      }),
+      viewport: { height: 650, width: 390 },
+    }, async page => {
+      const table = page.locator('[data-responsive-table-example] .table.editor.component')
+      const gear = table.getByRole('button', { name: 'Table settings' })
+      await gear.click()
+      const dialog = page.locator('dialog')
+      await dialog.waitFor()
+      const bounds = await dialog.boundingBox()
+      expect(bounds).toEqual({ height: 650, width: 390, x: 0, y: 0 })
+      await dialog.locator('.dropdown-menu.component .trigger').click()
+      await dialog.getByRole('menuitemradio', { exact: true, name: 'Power' }).click()
+      await dialog.getByRole('radio', { name: 'Descending' }).check()
+      await matchScreenshot(dialog, 'mobile settings panel')
+      expect(await dialog.locator('footer button').count()).toBe(1)
+      const filter = dialog.getByLabel('Filter predicate')
+      await filter.focus()
+      await page.evaluate(() => {
+        const viewport = window.visualViewport
+        Object.assign(viewport, { height: 320, offsetTop: 110 })
+        viewport?.dispatchEvent(new Event('resize'))
+      })
+      await page.waitForFunction(() => document.querySelector('dialog')?.getBoundingClientRect().height === 320)
+      await filter.fill("faction = 'Explorers'")
+      await matchScreenshot(dialog, 'mobile keyboard-height configuration')
+      await dialog.getByRole('button', { name: 'Done' }).click()
+      expect(await table.locator('tbody tr').count()).toBe(4)
+      expect(await gear.evaluate(element => document.activeElement === element)).toBe(true)
+    })
+  })
+
   test('classifies and observes the border box rather than its interior', async () => {
     await app.visit('/components/responsive', { ...NETWORK }, async page => {
       const css = page.locator('.responsive-demo.css-only')

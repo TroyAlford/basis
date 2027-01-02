@@ -19,7 +19,10 @@ import './Cell.styles.ts'
 
 type Props<TRow, TField extends PathOf<TRow> = PathOf<TRow>> = {
   align?: TextAlign,
+  cardLabel?: string,
+  cardTitle?: boolean,
   column: ColumnProps<TRow, TField>,
+  displayValue?: { content: React.ReactNode },
   enum?: Record<string, string | number>,
   field: TField,
   header?: boolean,
@@ -39,12 +42,25 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
   }
 
   get attributes() {
+    const { cardLabel, column, displayValue, readOnly } = this.props
+    const value = this.current
+    const blank = value === null || value === undefined || value === ''
+    const hasInline = React.Children.toArray(displayValue?.content)
+      .some(child => typeof child !== 'string' || child.trim())
+    const cardWidth = typeof column.width === 'number' ? `${column.width}px` : column.width ?? 'auto'
     return {
       ...super.attributes,
       'data-align': this.props.align,
+      'data-card-title': this.props.cardTitle ? 'true' : undefined,
+      'data-empty': cardLabel !== undefined && readOnly && !column.component && blank && !hasInline
+        ? 'true'
+        : undefined,
       'data-field': this.props.field,
       'data-type': this.props.type,
-      'style': {
+      'role': this.props.cardLabel !== undefined ? (this.props.header ? 'rowheader' : 'cell') : undefined,
+      'style': this.props.cardLabel !== undefined ? {
+        '--basis-table-column-width': cardWidth,
+      } : {
         minWidth: this.props.column.width ?? undefined,
         width: this.props.column.width ?? '100%',
       },
@@ -62,6 +78,17 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
   }
 
   content(): React.ReactNode {
+    const value = this.props.displayValue ? this.props.displayValue.content : this.renderValue()
+    if (this.props.cardLabel === undefined) return value
+    return (
+      <>
+        <span className="label">{this.props.cardLabel}</span>
+        <div className="value">{value}</div>
+      </>
+    )
+  }
+
+  private renderValue(): React.ReactNode {
     const { column, field, readOnly, row, type = ColumnType.Text } = this.props
     const value = this.current
 
@@ -124,9 +151,11 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
         )
 
       case ColumnType.Date:
-        // For now, render as text since we don't have a DateEditor
+        // Date-only values are calendar dates, not local timestamps.
         return super.content(
-          value ? new Date(value as string).toLocaleDateString() : '',
+          value
+            ? new Date(value as string).toLocaleDateString(undefined, { timeZone: 'UTC' })
+            : '',
         )
 
       case ColumnType.Text:

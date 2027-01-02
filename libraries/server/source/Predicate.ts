@@ -1,38 +1,10 @@
+import { FieldType } from '../../utilities/query/FieldType'
+import { Operator } from '../../utilities/query/Operator'
+import { isPlainRecord, normalizeScalar } from '../../utilities/query/ScalarNormalization'
+import type { ComparisonFilter, Filter } from '../../utilities/query/ScalarPredicate'
+import { ACTOR_FIELD_NAME, assertFieldPath, invalidOperand, isFieldOperand, MAX_ARRAY_OPERAND, SCALAR_FIELD_TYPES, scalarComparisonOperators, scalarOperand, ScalarPredicate } from '../../utilities/query/ScalarPredicate'
 import type { ArrayFieldDefinition, EntityDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
-import { FieldType } from './FieldType'
-import { Operator } from './Operator'
-import { isPlainRecord, normalizeJSON, normalizeScalar } from './ScalarNormalization'
-
-/** A canonical comparison filter. */
-export interface ComparisonFilter {
-  /** Root entity field name. */
-  readonly field: string,
-  /** Comparison operator identity. */
-  readonly operator: Operator.Comparison,
-  /** Comparison value. */
-  readonly value: unknown,
-}
-
-/** A canonical logical filter group. */
-export interface LogicalFilter {
-  /** Child filters. */
-  readonly filters: readonly Filter[],
-  /** Logical operator identity. */
-  readonly operator: Operator.Logical,
-}
-
-/** A canonical collection comparison filter. */
-export interface CollectionFilter {
-  /** Collection navigation name. */
-  readonly field: string,
-  /** Independent member requirements, or empty for an emptiness test. */
-  readonly filters: readonly Filter[],
-  /** Collection comparison identity. */
-  readonly operator:
-    | Operator.Collection.All
-    | Operator.Comparison.Contains
-    | Operator.Comparison.Empty,
-}
+import { normalizeJSON } from './JSONNormalization'
 
 /** Entity-shaped context used to normalize a collection's inner predicates. */
 export interface CollectionFilterScope {
@@ -60,46 +32,11 @@ export interface ArrayFilterScope {
 /** Resolve a native array for filter normalization. */
 export type ArrayResolver = (name: string) => ArrayFilterScope | undefined
 
-/** Canonical field name for the authenticated-actor sentinel. */
-export const ACTOR_FIELD_NAME = '$me'
-
 /** The synthetic identity field used by actor-presence predicates. */
 export const ACTOR_FIELD: ScalarFieldDefinition = Object.freeze({
   name: ACTOR_FIELD_NAME,
   type: 'ID' as FieldType.ID,
 })
-
-/** A canonical right-hand field reference inside a comparison. */
-export interface FieldOperand {
-  /** Canonical logical path to the referenced field. */
-  readonly $field: string,
-}
-
-/** A canonical serializable where filter. */
-export type Filter = CollectionFilter | ComparisonFilter | LogicalFilter
-
-/**
- * Whether an operand is a canonical field reference.
- * @param value - Candidate operand.
- * @returns `true` for a field-reference operand.
- */
-export function isFieldOperand(value: unknown): value is FieldOperand {
-  return isPlainRecord(value)
-    && Object.keys(value).length === 1
-    && typeof value.$field === 'string'
-}
-
-/**
- * Whether an operand is the canonical actor sentinel.
- * @param value - Candidate operand.
- * @returns `true` for `$me`.
- */
-export function isActorOperand(value: unknown): boolean {
-  return value === ACTOR_FIELD_NAME
-}
-
-/** Maximum number of elements accepted in one array operand. */
-const MAX_ARRAY_OPERAND = 128
 
 /** Primitive comparison operators retained in the canonical filter tree. */
 const BASE_COMPARISON_OPERATORS = new Set<Operator.Comparison>([
@@ -114,16 +51,6 @@ const BASE_COMPARISON_OPERATORS = new Set<Operator.Comparison>([
   Operator.Comparison.LessThanOrEqual,
 ])
 
-/** Scalar field types that support equality. */
-const SCALAR_FIELD_TYPES = new Set<FieldType>([
-  FieldType.Boolean,
-  FieldType.Date,
-  FieldType.Enum,
-  FieldType.ID,
-  FieldType.Number,
-  FieldType.String,
-  FieldType.Timestamp,
-])
 /** Scalar and native-array fields that support equality. */
 const EQUAL_FIELD_TYPES = new Set<FieldType>([...SCALAR_FIELD_TYPES, FieldType.Array])
 /** Native-array fields. */
@@ -134,15 +61,6 @@ const CONTAINS_FIELD_TYPES = new Set<FieldType>([
   FieldType.JSON,
   FieldType.String,
 ])
-/** Ordered scalar field types. */
-const RANGE_FIELD_TYPES = new Set<FieldType>([
-  FieldType.Date,
-  FieldType.ID,
-  FieldType.Number,
-  FieldType.String,
-  FieldType.Timestamp,
-])
-
 /** The canonical operand and field-type contract for one comparison operator. */
 export interface ComparisonOperatorDefinition {
   /** Field types the operator supports. */
@@ -158,6 +76,7 @@ export interface ComparisonOperatorDefinition {
  * compatibility and operand semantics live here.
  */
 const comparisonOperators = new Map<Operator.Comparison, ComparisonOperatorDefinition>([
+  ...scalarComparisonOperators,
   [Operator.Comparison.Equal, { allowedFieldTypes: EQUAL_FIELD_TYPES, operand: equalOperand }],
   [Operator.Comparison.NotEqual, { allowedFieldTypes: EQUAL_FIELD_TYPES, operand: notEqualOperand }],
   [Operator.Comparison.SequenceEqual, {
@@ -168,25 +87,9 @@ const comparisonOperators = new Map<Operator.Comparison, ComparisonOperatorDefin
     allowedFieldTypes: CONTAINS_FIELD_TYPES,
     operand: containsOperand,
   }],
-  [Operator.Comparison.In, { allowedFieldTypes: SCALAR_FIELD_TYPES, operand: inOperand }],
   [Operator.Comparison.Overlaps, { allowedFieldTypes: ARRAY_FIELD_TYPES, operand: overlapsOperand }],
   [Operator.Comparison.Empty, { allowedFieldTypes: ARRAY_FIELD_TYPES, operand: emptyOperand }],
-  [Operator.Comparison.GreaterThan, {
-    allowedFieldTypes: RANGE_FIELD_TYPES,
-    operand: rangeOperand(Operator.Comparison.GreaterThan),
-  }],
-  [Operator.Comparison.GreaterThanOrEqual, {
-    allowedFieldTypes: RANGE_FIELD_TYPES,
-    operand: rangeOperand(Operator.Comparison.GreaterThanOrEqual),
-  }],
-  [Operator.Comparison.LessThan, {
-    allowedFieldTypes: RANGE_FIELD_TYPES,
-    operand: rangeOperand(Operator.Comparison.LessThan),
-  }],
-  [Operator.Comparison.LessThanOrEqual, {
-    allowedFieldTypes: RANGE_FIELD_TYPES,
-    operand: rangeOperand(Operator.Comparison.LessThanOrEqual),
-  }],
+
 ])
 
 /** Read the authoritative comparison-operator contract. */
@@ -239,25 +142,7 @@ export const Predicate = {
     }
   },
 
-  /**
-   * Expand an inclusive range into primitive comparisons.
-   * @param field - Root entity field name.
-   * @param lower - Inclusive lower bound, or null for an open bound.
-   * @param upper - Inclusive upper bound, or null for an open bound.
-   * @returns The canonical range filter.
-   * @throws {Error} When both bounds are null.
-   */
-  between(field: string, lower: unknown, upper: unknown): Filter {
-    if (lower === null && upper === null) throw new Error('Between requires at least one non-null bound')
-    const filters: Filter[] = []
-    if (lower !== null) {
-      filters.push({ field, operator: Operator.Comparison.GreaterThanOrEqual, value: lower })
-    }
-    if (upper !== null) {
-      filters.push({ field, operator: Operator.Comparison.LessThanOrEqual, value: upper })
-    }
-    return filters.length === 1 ? filters[0] as Filter : Predicate.logical(Operator.Logical.And, filters)
-  },
+  between: ScalarPredicate.between,
 
   /**
    * Expand the empty-string comparison into canonical equality nodes.
@@ -275,10 +160,7 @@ export const Predicate = {
         `Query operator "${Operator.Comparison.Empty}" is not valid for field "${entity.name}.${field.name}"`,
       )
     }
-    return Predicate.logical(Operator.Logical.Or, [
-      { field: field.name, operator: Operator.Comparison.Equal, value: null },
-      { field: field.name, operator: Operator.Comparison.Equal, value: '' },
-    ])
+    return ScalarPredicate.emptyText(field.name)
   },
 
   /**
@@ -349,22 +231,7 @@ export const Predicate = {
     return Predicate.arrayContains(right, member, resolve)
   },
 
-  /**
-   * Build a validated logical filter group.
-   * @param operator - Logical operator identity.
-   * @param filters - Child filters.
-   * @returns The logical filter group.
-   * @throws {Error} When the operator's child count is invalid.
-   */
-  logical(operator: Operator.Logical, filters: readonly Filter[]): LogicalFilter {
-    if (operator === Operator.Logical.Not && filters.length !== 1) {
-      throw new Error(`Query ${Operator.Logical.Not} requires exactly one filter`)
-    }
-    if (operator !== Operator.Logical.Not && filters.length === 0) {
-      throw new Error(`Query ${operator} requires a non-empty filters array`)
-    }
-    return { filters, operator }
-  },
+  logical: ScalarPredicate.logical,
 
   /**
    * Normalize a where input.
@@ -388,24 +255,9 @@ export const Predicate = {
     return shorthand(entity, input, resolve)
   },
 
-  /**
-   * Negate one filter.
-   * @param filter - Filter to negate.
-   * @returns The one-child `Not` group.
-   */
-  not(filter: Filter): LogicalFilter {
-    return Predicate.logical(Operator.Logical.Not, [filter])
-  },
+  not: ScalarPredicate.not,
 
-  /**
-   * Expand a not-equal comparison into `Not(Equal)`.
-   * @param field - Root entity field name.
-   * @param value - Value that must not match.
-   * @returns The canonical negated equality filter.
-   */
-  notEqual(field: string, value: unknown): LogicalFilter {
-    return Predicate.not({ field, operator: Operator.Comparison.Equal, value })
-  },
+  notEqual: ScalarPredicate.notEqual,
 
   /**
    * Validate and normalize one comparison operand against its field.
@@ -818,108 +670,6 @@ function emptyOperand(): null {
 }
 
 /**
- * Build one ordered-comparison operand strategy.
- * @param operator - Range operator identity.
- * @returns The operand strategy for that operator.
- */
-function rangeOperand(
-  operator: Operator.Comparison,
-): (field: QueryFieldDefinition, raw: unknown) => unknown {
-  return (field, raw) => scalarOperand(field, operator, raw, false)
-}
-
-/**
- * Normalize one scalar operand against its field.
- * @param field - Target scalar field.
- * @param operator - Comparison operator identity.
- * @param raw - Raw operand.
- * @param allowNull - Whether null is a valid equality operand.
- * @returns The normalized scalar or field-reference operand.
- */
-function scalarOperand(
-  field: QueryFieldDefinition,
-  operator: Operator.Comparison,
-  raw: unknown,
-  allowNull: boolean,
-): unknown {
-  if (raw === undefined) throw new Error(`Query operand for "${field.name}" must not be undefined`)
-  if (field.name === ACTOR_FIELD_NAME) {
-    if (allowNull && raw === null) return null
-    throw new Error('Query operand for "$me" must compare actor presence with null')
-  }
-  if (isFieldOperand(raw)) {
-    if (operator === Operator.Comparison.Contains) {
-      throw new Error(`Query operator "${operator}" does not accept a field reference operand`)
-    }
-    assertFieldPath(raw.$field)
-    return { $field: raw.$field }
-  }
-  if (field.type === FieldType.Enum) {
-    if (typeof raw !== 'string') invalidOperand(field)
-    return raw
-  }
-  if (raw === '$me') {
-    if (field.type === FieldType.ID) return raw
-    throw new Error('Query operand "$me" is only valid for identity fields')
-  }
-  if (raw === null) {
-    if (allowNull) return null
-    throw new Error(`Query operand for "${field.name}" must not be null`)
-  }
-  const normalized = normalizeScalar(field as ScalarFieldDefinition, raw)
-  if (normalized === undefined) invalidOperand(field)
-  return normalized
-}
-
-/**
- * Normalize one scalar membership operand.
- * @param field - Target scalar field.
- * @param raw - Raw array operand.
- * @returns Normalized element values in operand order.
- * @throws {Error} When the list shape or an element is invalid.
- */
-function inOperand(field: QueryFieldDefinition, raw: unknown): unknown {
-  if (field.name === ACTOR_FIELD_NAME) {
-    throw new Error('Query operand for "$me" must compare actor presence with null')
-  }
-  if (!Array.isArray(raw)) {
-    throw new Error(`Query operator "${Operator.Comparison.In}" requires an array operand for "${field.name}"`)
-  }
-  if (raw.length === 0) {
-    throw new Error(`Query operator "${Operator.Comparison.In}" requires a non-empty array operand for "${field.name}"`)
-  }
-  if (raw.length > MAX_ARRAY_OPERAND) {
-    throw new Error(`Array operand for "${field.name}" exceeds the maximum of ${MAX_ARRAY_OPERAND} elements`)
-  }
-  return raw.map(value => {
-    if (value === null) {
-      throw new Error(`Query ${Operator.Comparison.In} operands for "${field.name}" cannot contain null`)
-    }
-    if (Array.isArray(value)) {
-      throw new Error(
-        `Query ${Operator.Comparison.In} operands for "${field.name}" must contain only scalar values`,
-      )
-    }
-    if (isFieldOperand(value)) {
-      throw new Error(
-        `Query ${Operator.Comparison.In} operands for "${field.name}" must not contain field references`,
-      )
-    }
-    if (field.type === FieldType.Enum) {
-      if (typeof value !== 'string') invalidOperand(field)
-      return value
-    }
-    if (value === ACTOR_FIELD_NAME) {
-      if (field.type === FieldType.ID) return value
-      throw new Error('Query operand "$me" is only valid for identity fields')
-    }
-    const normalized = normalizeScalar(field as ScalarFieldDefinition, value)
-    if (normalized === undefined) invalidOperand(field)
-    return normalized
-  })
-}
-
-/**
  * Assert that an operand is a compatible scalar member of a native array.
  * @param field - Native array field.
  * @param operand - Scalar field reference or actor sentinel.
@@ -1011,27 +761,5 @@ export function arrayItemField(field: ArrayFieldDefinition): ScalarFieldDefiniti
     ...(field.items.format ? { format: field.items.format } : {}),
     name: field.name,
     type: field.items.type,
-  }
-}
-
-/**
- * Throw the standard operand error.
- * @param field - Field whose operand is invalid.
- * @param field.name - Field name used in the diagnostic.
- * @param field.type - Field type used in the diagnostic.
- * @throws {Error} Always, naming the invalid operand.
- */
-function invalidOperand(field: { readonly name: string, readonly type: string }): never {
-  throw new Error(`Query operand for "${field.name}" is not a valid ${field.type.toLowerCase()} value`)
-}
-
-/**
- * Require a syntactically valid field-reference path.
- * @param path - Candidate logical path.
- * @throws {Error} When the path is empty or has an empty segment.
- */
-function assertFieldPath(path: string): void {
-  if (path.split('.').some(segment => segment.length === 0)) {
-    throw new Error(`Query field reference "${path}" is not a valid path`)
   }
 }

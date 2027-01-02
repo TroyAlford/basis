@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { preparedE2E } from '../../testing/e2eEnvironment'
-import { quoteIdentifier } from './Database'
+import { quoteIdentifier } from './PostgresTypes'
 import { DDL, physicalHash } from './Schema'
 
 // Concurrent index creation must run outside the E2E rollback transaction.

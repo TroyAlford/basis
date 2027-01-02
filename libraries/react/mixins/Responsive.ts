@@ -56,6 +56,7 @@ interface Host {
 
 interface Binding {
   element: HTMLElement | SVGElement,
+  frame?: number,
   size?: ResponsiveSize,
   unsubscribe: () => void,
 }
@@ -113,6 +114,7 @@ function unbind(host: Host): void {
   const binding = bindings.get(host)
   if (!binding) return
   bindings.delete(host)
+  if (binding.frame !== undefined) cancelAnimationFrame(binding.frame)
   binding.unsubscribe()
   if (binding.element.getAttribute('data-breakpoint') === binding.size?.breakpoint) {
     binding.element.removeAttribute('data-breakpoint')
@@ -137,7 +139,17 @@ function bind(host: Host, remeasure = false): void {
   const binding: Binding = {
     element,
     size: previous?.size,
-    unsubscribe: observeResize(element, () => measure(host, binding)),
+    unsubscribe: observeResize(element, () => {
+      /*
+       * The breakpoint may change the height of its own observed root.
+       * Publish in the next frame, outside native ResizeObserver delivery.
+       */
+      if (binding.frame !== undefined) return
+      binding.frame = requestAnimationFrame(() => {
+        binding.frame = undefined
+        measure(host, binding)
+      })
+    }),
   }
   bindings.set(host, binding)
   measure(host, binding)

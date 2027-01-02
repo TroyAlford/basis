@@ -30,6 +30,87 @@ describe('overlay real browser', () => {
     })
   })
 
+  e2e('keeps the mobile form and footer visible when only the visual viewport shrinks', async ({ browser }) => {
+    await browser.visit('/overlay', {
+      init: page => page.addInitScript(() => {
+        // Exercise the keyboard-only viewport signals without claiming a physical software keyboard.
+        const viewport = Object.assign(new EventTarget(), {
+          height: 740, offsetLeft: 0, offsetTop: 0, width: 390,
+        })
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+      }),
+      viewport: { height: 740, width: 390 },
+    }, async page => {
+      await page.locator('#open-keyboard').click()
+      const dialog = page.locator('dialog')
+      await dialog.waitFor()
+      expect(await dialog.boundingBox()).toEqual({ height: 740, width: 390, x: 0, y: 0 })
+      const input = dialog.getByLabel('Final field')
+      await input.focus()
+      await page.evaluate(() => {
+        const viewport = window.visualViewport
+        Object.assign(viewport, { height: 330, offsetTop: 120 })
+        viewport?.dispatchEvent(new Event('resize'))
+        viewport?.dispatchEvent(new Event('scroll'))
+      })
+      await page.waitForFunction(() => {
+        const rect = document.querySelector('dialog')?.getBoundingClientRect()
+        return rect?.height === 330 && rect?.top === 120
+      })
+      expect(await dialog.boundingBox()).toEqual({ height: 330, width: 390, x: 0, y: 120 })
+      const body = dialog.locator(':scope > section')
+      const footer = dialog.locator(':scope > footer')
+      expect(await body.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
+      expect((await footer.boundingBox()).y + (await footer.boundingBox()).height).toBeLessThanOrEqual(450)
+      const field = await input.boundingBox()
+      const bodyBounds = await body.boundingBox()
+      expect(field.y).toBeGreaterThanOrEqual(bodyBounds.y)
+      expect(field.y + field.height).toBeLessThanOrEqual(bodyBounds.y + bodyBounds.height)
+      await input.fill('Still editable')
+      expect(await input.inputValue()).toBe('Still editable')
+      // Tap Done before restoring the simulated keyboard-height viewport.
+      await footer.getByRole('button', { name: 'Done' }).click()
+      await page.waitForFunction(() => !document.querySelector('dialog'))
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe('open-keyboard')
+      expect(await page.evaluate(() => window.__overlayEvents)).toContain('keyboard:true')
+    })
+  })
+
+  e2e('replaces the unavailable mobile backdrop dismissal with a guarded Close action', async ({ browser }) => {
+    await browser.visit('/overlay', { viewport: { height: 740, width: 390 } }, async page => {
+      await page.locator('#open-bare').click()
+      const dialog = page.locator('dialog')
+      const close = dialog.getByRole('button', { name: 'Close' })
+      await close.waitFor()
+      expect(await dialog.boundingBox()).toEqual({ height: 740, width: 390, x: 0, y: 0 })
+      await close.click()
+      await page.waitForFunction(() => {
+        const dismissals = window.__overlayEvents?.filter(event => event === 'bare:dismissing')
+        return dismissals?.length === 1
+      })
+      expect(await dialog.count()).toBe(1)
+      await close.click()
+      await page.waitForFunction(() => !document.querySelector('dialog'))
+      expect(await page.evaluate(() => window.__overlayEvents)).toContain('bare:false')
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe('open-bare')
+    })
+    await browser.visit('/overlay', async page => {
+      await page.locator('#open-bare').click()
+      const dialog = page.locator('dialog')
+      await dialog.waitFor()
+      expect(await dialog.getByRole('button', { name: 'Close' }).count()).toBe(0)
+      await page.mouse.click(4, 4)
+      await page.waitForFunction(() => {
+        const dismissals = window.__overlayEvents?.filter(event => event === 'bare:dismissing')
+        return dismissals?.length === 1
+      })
+      expect(await dialog.count()).toBe(1)
+      await page.mouse.click(4, 4)
+      await page.waitForFunction(() => !document.querySelector('dialog'))
+      expect(await page.evaluate(() => window.__overlayEvents)).toContain('bare:false')
+    })
+  })
+
   e2e('routes backdrop clicks through the dismissal guard without dismissing inside clicks', async ({ browser }) => {
     await browser.visit('/overlay', async page => {
       await page.click('#open-basic')

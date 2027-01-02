@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
+import { QueryParser } from '../../utilities/query/QueryParser'
+import type { Filter } from '../../utilities/query/ScalarPredicate'
 import { compileEntityQuery } from './Database'
 import { EntityDefinitions } from './EntityDefinitions'
-import { Operator } from './Operator'
-import type { Filter } from './Predicate'
 import { Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
-import { QueryParser } from './QueryParser'
 import { SQL } from './SQL'
 
 const definitions = EntityDefinitions.load(JSON.stringify({

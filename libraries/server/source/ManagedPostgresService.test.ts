@@ -4,7 +4,7 @@ import { managedDatabaseIdentity, ManagedPostgresService, reconcileCutoverJourna
 
 describe('managed database identity', () => {
   test('is stable for one installation and distinct for another', () => {
-    expect(managedDatabaseIdentity('/checkout/a')).toBe(managedDatabaseIdentity('/checkout/a'))
+    expect(managedDatabaseIdentity('/checkout/a')).toBe(managedDatabaseIdentity('/checkout/a/'))
     expect(managedDatabaseIdentity('/checkout/a')).not.toBe(managedDatabaseIdentity('/checkout/b'))
   })
 
@@ -15,8 +15,10 @@ describe('managed database identity', () => {
     try {
       Bun.env.SERVICE_NAME = 'first'
       const first = new ManagedPostgresService()
+      const identity = managedDatabaseIdentity('/fake/install')
       Bun.env.SERVICE_NAME = 'second'
       const second = new ManagedPostgresService()
+      expect(managedDatabaseIdentity('/fake/install')).toBe(identity)
       expect(first.containerName).toBe(`basis-postgres-${first.identity}`)
       expect(first.containerName).toBe(second.containerName)
       expect(first.volumeName).toBe(first.containerName)

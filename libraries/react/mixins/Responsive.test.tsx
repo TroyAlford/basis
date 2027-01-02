@@ -7,6 +7,7 @@ import { ResponsiveContainer } from '../components/ResponsiveContainer/Responsiv
 import { render } from '../testing/render'
 import { waitFor } from '../testing/waitFor'
 import type { Mixin } from '../types/Mixin'
+import { observeResize } from '../utilities/resizeObserver'
 import type { IResponsive, ResponsiveContent, ResponsiveSize } from './Responsive'
 import { Breakpoint, Responsive } from './Responsive'
 
@@ -53,6 +54,29 @@ afterEach(() => {
 })
 
 describe('Responsive', () => {
+  test('shared observer subscriptions dispose independently and idempotently', () => {
+    const element = document.createElement('div')
+    const callback = mock()
+    const one = observeResize(element, callback)
+    const two = observeResize(element, callback)
+    const observer = instances[0]
+    observer.resize(element, 500)
+    expect(callback).toHaveBeenCalledTimes(2)
+    one()
+    one()
+    observer.resize(element, 600)
+    expect(callback).toHaveBeenCalledTimes(3)
+    two()
+    expect(observer.disconnected).toBe(true)
+    const three = observeResize(element, callback)
+    one()
+    two()
+    instances[1].resize(element, 700)
+    expect(callback).toHaveBeenCalledTimes(4)
+    three()
+    expect(instances[1].disconnected).toBe(true)
+  })
+
   test('renders Wide on the server and measures an existing root before any resize event', async () => {
     const onResize = mock<(size: ResponsiveSize) => void>()
     const content = ({ breakpoint }: ResponsiveContent) => <p>{breakpoint}</p>
@@ -82,6 +106,18 @@ describe('Responsive', () => {
     }
   })
 
+  test('defers resize-driven layout mutation outside the observer delivery', async () => {
+    const { node, unmount } = await render(<ResponsiveContainer>Content</ResponsiveContainer>)
+    try {
+      instances[0].resize(node, 900)
+      expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Mobile)
+      await waitFor(() => node.getAttribute('data-breakpoint') === Breakpoint.Wide)
+    } finally {
+      unmount()
+      await waitFor(() => instances[0].disconnected)
+    }
+  })
+
   test('measures initially and updates CSS without rerendering static children', async () => {
     const renders = mock()
     const resized = mock<(size: ResponsiveSize) => void>()
@@ -102,14 +138,19 @@ describe('Responsive', () => {
       const content = node.querySelector('p')
       const observer = instances[0]
       observer.resize(node, 575)
+      await waitFor(() => resized.mock.calls.at(-1)?.[0].width === 575)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Mobile)
       observer.resize(node, 576)
+      await waitFor(() => resized.mock.calls.at(-1)?.[0].width === 576)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Narrow)
       observer.resize(node, 816)
+      await waitFor(() => resized.mock.calls.at(-1)?.[0].width === 816)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Narrow)
       observer.resize(node, 817)
+      await waitFor(() => resized.mock.calls.at(-1)?.[0].width === 817)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Wide)
       observer.resize(node, 817, 150)
+      await waitFor(() => resized.mock.calls.at(-1)?.[0].height === 150)
       observer.resize(node, 817, 150)
       expect(resized.mock.calls).toEqual([
         [initial],
@@ -178,9 +219,11 @@ describe('Responsive', () => {
       expect(observer.observed).toEqual(new Set([node, inner]))
       observer.resize(node, 1000)
       observer.resize(inner, 400)
+      await waitFor(() => node.getAttribute('data-breakpoint') === Breakpoint.Wide)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Wide)
       expect(inner.getAttribute('data-breakpoint')).toBe(Breakpoint.Mobile)
       observer.resize(inner, 700)
+      await waitFor(() => inner.getAttribute('data-breakpoint') === Breakpoint.Narrow)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Wide)
       expect(inner.getAttribute('data-breakpoint')).toBe(Breakpoint.Narrow)
     } finally {
@@ -199,7 +242,7 @@ describe('Responsive', () => {
     )
     try {
       instances[0].resize(node, 500)
-      await waitFor(() => node.textContent === 'mobile')
+      await waitFor(() => resized.mock.calls.at(-1)?.[0].width === 500)
       await update(
         <ResponsiveContainer breakpoints={{ mobile: 400, narrow: 450 }} onResize={resized}>
           {content}
@@ -226,6 +269,7 @@ describe('Responsive', () => {
     const { node, root, unmount, update } = await render(<Panel>content</Panel>)
     try {
       instances[0].resize(node, 900)
+      await waitFor(() => node.getAttribute('data-breakpoint') === Breakpoint.Wide)
       expect(node.getAttribute('data-breakpoint')).toBe(Breakpoint.Wide)
       await update(<Panel as="section">content</Panel>)
       const replacement = root.querySelector('section')

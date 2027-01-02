@@ -10,6 +10,7 @@ import * as basisSyntax from './syntax'
  */
 export const BASE_RULES: Config['rules'] = {
   'at-rule-no-unknown': true,
+  'basis/indentation': true,
   'basis/no-avoidable-nesting': true,
   'basis/no-state-classes': true,
   'block-no-empty': true,

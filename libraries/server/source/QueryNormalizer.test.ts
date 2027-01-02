@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { Operator } from '../../utilities/query/Operator'
 import { EntityDefinitions } from './EntityDefinitions'
-import { Operator } from './Operator'
 import { Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
 
@@ -209,4 +209,15 @@ describe('QueryNormalizer', () => {
     expect(() => QueryNormalizer.normalize(entity, 'score $empty'))
       .toThrow('Query operator "$empty" is not valid for field "Note.score"')
   })
+})
+
+test('rejects ambiguous or invalid calendar and instant operands at the shared boundary', () => {
+  for (const source of [
+    "title = '$me'",
+    "title $in ['$me']",
+    "dueOn = '2026-02-30'",
+    "dueOn = '2026-01-02T00:00:00Z'",
+    "publishedAt = '2026-01-02T00:00:00'",
+    "publishedAt $in ['2026-01-02T00:00:00']",
+  ]) expect(() => QueryNormalizer.normalize(entity, source)).toThrow()
 })

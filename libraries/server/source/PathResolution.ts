@@ -1,7 +1,8 @@
+import { FieldType } from '../../utilities/query/FieldType'
 import type { DerivedCollectionDefinition, EffectiveFieldDefinition } from './EntityDefinitions'
 import type { EntityDefinition, EntityReferenceFieldDefinition } from './EntityDefinitions'
 import type { EntityDefinitions, QueryFieldDefinition } from './EntityDefinitions'
-import { FieldType, identityDefinition } from './EntityDefinitions'
+import { identityDefinition } from './EntityDefinitions'
 import { logicalFieldContract } from './EntityDefinitions'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
 
@@ -671,15 +672,6 @@ function physicalDefinitionKey(source: DerivedCollectionDefinition | EffectiveFi
   const items = 'items' in source ? `${source.items.type}:${source.items.format ?? ''}` : ''
   const format = 'format' in source ? source.format ?? '' : ''
   return `field:${source.owner}:${source.name}:${source.type}:${target}:${column}:${items}:${format}`
-}
-
-/**
- * Normalize a field type to its comparable value family.
- * @param type - Declared field type.
- * @returns The comparable field type.
- */
-export function comparableFieldType(type: FieldType): FieldType {
-  return type === FieldType.Enum ? FieldType.String : type
 }
 
 /**

@@ -1,10 +1,8 @@
+import type { Filter } from '../../utilities/query/ScalarPredicate'
 import { currentActor } from './ActorContext'
 import type { Database, OwnerDatabase } from './Database'
 import type { Graph } from './Graph'
 import { Action, ADMIN_ROLE_ID, PUBLIC_ROLE_ID } from './Graph'
-import type { Filter } from './Predicate'
-
-export { Action } from './Graph'
 
 /** Options used to construct the authorization capability. */
 export interface AuthorizationOptions {

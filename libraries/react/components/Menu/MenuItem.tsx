@@ -22,6 +22,8 @@ export class MenuItem<P = unknown> extends Component<ItemProps<P> & P> {
     onActivate: noop,
   }
 
+  override get classNames(): Set<string> { return super.classNames.add('menu-item') }
+
   get attributes() {
     const { disabled, selected } = this.props
     const inherited = super.attributes

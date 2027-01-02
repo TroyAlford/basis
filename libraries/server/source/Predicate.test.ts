@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { EntityDefinitions, FieldType } from './EntityDefinitions'
-import { Operator } from './Operator'
-import type { CollectionFilter, CollectionResolver, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
+import { FieldType } from '../../utilities/query/FieldType'
+import { Operator } from '../../utilities/query/Operator'
+import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from '../../utilities/query/ScalarPredicate'
+import { EntityDefinitions } from './EntityDefinitions'
+import type { CollectionResolver } from './Predicate'
 import { Predicate } from './Predicate'
+import { QueryNormalizer } from './QueryNormalizer'
 
 const definitions = EntityDefinitions.load(JSON.stringify({
   entities: [{
@@ -686,4 +689,18 @@ describe('Predicate.normalize', () => {
       value: { $field: '' },
     })).toThrow('is not a valid path')
   })
+})
+
+test('normalizes enum null equality consistently in structured and source predicates', () => {
+  for (const [operator, source] of [
+    [Operator.Comparison.Equal, 'label = null'],
+    [Operator.Comparison.NotEqual, 'label != null'],
+  ] as const) {
+    const equal = { field: 'label', operator: Operator.Comparison.Equal, value: null }
+    const expected = operator === Operator.Comparison.Equal
+      ? equal
+      : { filters: [equal], operator: Operator.Logical.Not }
+    expect(Predicate.normalize(entity, { field: 'label', operator, value: null })).toEqual(expected)
+    expect(QueryNormalizer.normalize(entity, source)).toEqual(expected)
+  }
 })

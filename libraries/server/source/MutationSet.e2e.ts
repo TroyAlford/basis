@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto'
 import { fixtureRows } from '../../../testing/e2e/graph'
 import { preparedE2E } from '../../testing/e2eEnvironment'
 import { runAsActor } from './ActorContext'
-import { databaseOperations, PostgresDatabase, quoteIdentifier } from './Database'
+import { databaseOperations, PostgresDatabase } from './Database'
+import { quoteIdentifier } from './PostgresTypes'
 
 const { attachments, documents, labels, projects, sections, tickets, users } = fixtureRows
 

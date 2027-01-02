@@ -1,3 +1,4 @@
+import { DEFAULT_BREAKPOINTS } from '../../mixins/Responsive'
 import { Intent } from '../../types/Intent'
 import { css, style } from '../../utilities/style'
 
@@ -36,6 +37,10 @@ style('basis:dialog', css`
       gap: .25em;
       justify-content: flex-end;
       padding: .5em;
+
+      &[data-mobile-only] {
+        display: none;
+      }
     }
 
     &[data-intent="${Intent.Danger}"] {
@@ -60,6 +65,76 @@ style('basis:dialog', css`
       > header {
         background-color: var(--basis-color-success);
         color: var(--basis-color-success-contrast);
+      }
+    }
+
+    /* Mobile dialogs follow the visual viewport, not the layout viewport beneath the soft keyboard. */
+    @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px),
+      (pointer: coarse) and (max-height: ${DEFAULT_BREAKPOINTS.mobile}px) {
+      border: none;
+      border-radius: 0;
+      gap: 0;
+      height: var(--basis-dialog-viewport-height, 100dvh);
+      inset: auto;
+      left: var(--basis-dialog-viewport-left, 0px);
+      margin: 0;
+      max-height: var(--basis-dialog-viewport-height, 100dvh);
+      max-width: var(--basis-dialog-viewport-width, 100dvw);
+      min-height: var(--basis-dialog-viewport-height, 100dvh);
+      min-width: var(--basis-dialog-viewport-width, 100dvw);
+      position: fixed;
+      top: var(--basis-dialog-viewport-top, 0px);
+      width: var(--basis-dialog-viewport-width, 100dvw);
+
+      > header, > section, > footer {
+        padding-left: calc(var(--basis-unit-md) + env(safe-area-inset-left, 0px));
+        padding-right: calc(var(--basis-unit-md) + env(safe-area-inset-right, 0px));
+      }
+
+      > header {
+        flex: 0 0 auto;
+        margin: 0;
+        padding-top: calc(var(--basis-unit-md) + env(safe-area-inset-top, 0px));
+      }
+
+      > section {
+        flex: 1 1 auto;
+        min-height: 0;
+        overscroll-behavior-y: contain;
+        padding-bottom: var(--basis-unit-md);
+        padding-top: var(--basis-unit-md);
+
+        &:first-child {
+          padding-top: calc(var(--basis-unit-md) + env(safe-area-inset-top, 0px));
+        }
+
+        &:last-child {
+          padding-bottom: calc(var(--basis-unit-md) + env(safe-area-inset-bottom, 0px));
+        }
+
+        :is(input, textarea, select) {
+          font-size: max(1em, 16px);
+        }
+      }
+
+      > footer {
+        border-top: 1px solid var(--basis-color-border-subtle);
+        flex: 0 0 auto;
+        flex-wrap: wrap;
+        padding-bottom: calc(var(--basis-unit-sm) + env(safe-area-inset-bottom, 0px));
+
+        &[data-mobile-only] {
+          display: flex;
+        }
+
+        > .button.component {
+          min-height: 44px;
+          padding-inline: var(--basis-unit-md);
+
+          &:only-child {
+            flex: 1;
+          }
+        }
       }
     }
   }
