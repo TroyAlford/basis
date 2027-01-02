@@ -23,6 +23,7 @@ const EXISTING = [
   '/components/link',
   '/components/menu',
   '/components/mermaid',
+  '/components/lexical-editor',
   '/components/number-editor',
   '/components/notification',
   '/components/option-group',

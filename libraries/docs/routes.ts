@@ -43,6 +43,7 @@ import { HotkeyDocs } from './pages/Hotkey.docs.tsx'
 import { HTMLCommentDocs } from './pages/HTMLComment.docs.tsx'
 import { IconsDocs } from './pages/Icons.docs.tsx'
 import { ImageDocs } from './pages/Image.docs.tsx'
+import { LexicalEditorDocs } from './pages/LexicalEditor.docs.tsx'
 import { LinkDocs } from './pages/Link.docs.tsx'
 import { MarkdownLintingDocs } from './pages/MarkdownLinting.docs.tsx'
 import { MenuDocs } from './pages/Menu.docs.tsx'
@@ -187,6 +188,7 @@ export const routes = [
     page('/components/menu', 'Menu', MenuDocs),
     page('/components/mermaid', 'Mermaid', MermaidDocs),
     page('/components/notification', 'Notification', NotificationDocs),
+    page('/components/lexical-editor', 'LexicalEditor', LexicalEditorDocs),
     page('/components/number-editor', 'NumberEditor', NumberEditorDocs),
     page('/components/option-group', 'OptionGroup', OptionGroupDocs),
     page('/components/overlay-provider', 'OverlayProvider', OverlayProviderDocs),

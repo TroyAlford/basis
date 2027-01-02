@@ -47,6 +47,29 @@ describe('testing/docs', () => {
     })
   })
 
+  test('edits markup with Markdown shortcuts and switches between rich text and source', async () => {
+    await app.visit('/components/lexical-editor', { ...NETWORK }, async page => {
+      const editor = page.locator('.lexical-editor')
+      const surface = editor.locator('[contenteditable="true"]')
+      await surface.locator('p').last().click()
+      await surface.locator('p').last().evaluate(element => {
+        const selection = window.getSelection()
+        selection?.selectAllChildren(element)
+        selection?.collapseToEnd()
+      })
+      await page.keyboard.press('Enter')
+      await page.keyboard.type('## Heading')
+      await surface.locator('h2').last().waitFor()
+      expect(await surface.locator('h2').last().textContent()).toBe('Heading')
+      await editor.getByRole('button', { name: 'Source' }).click()
+      const source = editor.locator('textarea')
+      expect(await source.inputValue()).toContain('<h2>Heading</h2>')
+      await source.fill('<p>Revised</p>')
+      await editor.getByRole('button', { name: 'Rich text' }).click()
+      await surface.getByText('Revised', { exact: true }).waitFor()
+    })
+  })
+
   test('changes actual container layouts independently of the browser viewport', async () => {
     await app.visit('/components/responsive', { ...NETWORK }, async page => {
       const css = page.locator('.responsive-demo.css-only')
