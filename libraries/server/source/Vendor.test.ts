@@ -195,9 +195,12 @@ describe('vendor assets', () => {
 
   test('keeps named browser imports narrow through discovery and production HMR', async () => {
     const root = tempDirectory('basis-browser-imports-')
-    const entrypoint = join(root, 'client.tsx')
+    const entrypoint = join(root, 'client.ts')
     try {
-      await writeFile(entrypoint, "import { Button as Action } from 'basis/react'; globalThis.Action = Action")
+      await writeFile(entrypoint, [
+        "import { Button as Action, type Content } from 'basis/react'",
+        'globalThis.Action = <typeof Action>Action',
+      ].join('\n'))
       const specifiers = await discoverVendorSpecifiers({
         entrypoint,
         plugins: [pluginSASS(), pluginMarkdown(), pluginBrowserImports()],

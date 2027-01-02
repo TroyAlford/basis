@@ -1,5 +1,4 @@
 import type { BunPlugin } from 'bun'
-import { pluginBrowserImports } from './source/pluginBrowserImports'
 import { pluginHMR } from './source/pluginHMR'
 import { pluginMarkdown } from './source/pluginMarkdown'
 import { pluginRefresh } from './source/pluginRefresh'
@@ -18,7 +17,7 @@ export const pluginServe: BunPlugin = {
   name: 'basis-serve',
   setup(build) {
     const plugins = [
-      pluginSASS(), pluginMarkdown(), pluginRefresh(), pluginHMR(), pluginBrowserImports(), pluginVendor(),
+      pluginSASS(), pluginMarkdown(), pluginRefresh(), pluginHMR(), pluginVendor(),
     ]
     for (const plugin of plugins) {
       plugin.setup(build)

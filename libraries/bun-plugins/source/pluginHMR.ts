@@ -161,7 +161,7 @@ export function transformProductionModule(
   const isJsx = extension === 'jsx' || extension === 'tsx'
 
   const ast = parse(source, {
-    plugins: ['jsx', 'typescript'],
+    plugins: isJsx ? ['jsx', 'typescript'] : ['typescript'],
     sourceType: 'module',
   })
 
@@ -293,8 +293,12 @@ export const pluginHMR = ({ force = false }: PluginHMROptions = {}): BunPlugin =
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (isInstalledDependency(args.path) || /\.d\.[jt]s$/.test(args.path)) return undefined
 
-      const source = browserImports(await Bun.file(args.path).text())
-      return transformProductionModule(source, args.path, process.cwd()) ?? undefined
+      const original = await Bun.file(args.path).text()
+      const source = browserImports(original, args.path)
+      const transformed = transformProductionModule(source, args.path, process.cwd())
+      if (transformed) return transformed
+      if (source === original) return undefined
+      return { contents: source, loader: LOADER_BY_EXTENSION[path.extname(args.path).slice(1)] ?? 'js' }
     })
   },
 })

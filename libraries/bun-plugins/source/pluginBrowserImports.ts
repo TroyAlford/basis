@@ -53,11 +53,15 @@ function bindings(file: string): Map<string, Binding> {
 /**
  * Resolve named imports before Bun visits unused style modules or discovers vendors.
  * @param source - Application module source.
+ * @param file - Module path used to select TypeScript or JSX syntax.
  * @returns Source with supported named imports resolved.
  */
-export function browserImports(source: string): string {
+export function browserImports(source: string, file: string): string {
   if (!source.includes('basis/react') && !source.includes('basis/utilities')) return source
-  const ast = parse(source, { plugins: ['typescript', 'jsx'], sourceType: 'module' })
+  const ast = parse(source, {
+    plugins: file.endsWith('.ts') ? ['typescript'] : ['typescript', 'jsx'],
+    sourceType: 'module',
+  })
   let output = source
   for (const node of ast.program.body.reverse()) {
     if (node.type !== 'ImportDeclaration' || node.importKind === 'type' || !node.specifiers.length) continue
@@ -97,9 +101,9 @@ export function pluginBrowserImports(): BunPlugin {
     setup(build) {
       if (build.config.target !== 'browser') return
       build.onLoad({ filter: /\.[jt]sx?$/ }, async ({ path: file }) => {
-        if (/\.d\.[jt]s$/.test(file)) return undefined
+        if (file.includes('/node_modules/') || /\.d\.[jt]s$/.test(file)) return undefined
         const source = await Bun.file(file).text()
-        const contents = browserImports(source)
+        const contents = browserImports(source, file)
         if (contents === source) return undefined
         return { contents, loader: path.extname(file).slice(1) as JavaScriptLoader }
       })

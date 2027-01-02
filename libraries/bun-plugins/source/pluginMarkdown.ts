@@ -159,7 +159,8 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
           ],
         })
         const source = String(compiled) + previews.source()
-        return { contents: build.config.target === 'browser' ? browserImports(source) : source, loader: 'js' }
+        const contents = build.config.target === 'browser' ? browserImports(source, args.path) : source
+        return { contents, loader: 'js' }
       })
     },
   }
