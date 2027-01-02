@@ -35,7 +35,7 @@ interface Props<T> extends Pick<IResponsive, 'breakpoints'> {
   /** Read-only data rows; equivalent to authored JSX rows after normalization. */
   data?: TableRows<T>,
   enableRowSelection?: boolean,
-  /** Field to use as the unique row key. Defaults to `id`. */
+  /** Field to use as the unique row key. Defaults to `id` except for unkeyed, non-selectable JSX rows. */
   idField?: PathOf<T>,
   /** Backwards-compatible alias for {@link idField}. */
   keyField?: PathOf<T>,
@@ -79,7 +79,7 @@ interface State<T extends object> {
   /** Source of the normalized rows, retained to avoid consuming an iterator twice. */
   input?: TableRows<T>,
   /** Effective row key field used during normalization. */
-  keyField?: PathOf<T>,
+  keyField?: PathOf<T> | null,
   offset: number,
   predicate: string,
   search: string,
@@ -107,12 +107,6 @@ export class Table<T extends object = { id: string }>
   static ColumnType = ColumnType
   static HeaderCell = HeaderCell
 
-  static get defaultProps() {
-    return {
-      ...super.defaultProps,
-      keyField: 'id',
-    }
-  }
   override get defaultState(): State<T> & Editor<TableRows<T>>['state'] {
     const base = super.defaultState
     const current = Table.toRows(this.props, base.current)
@@ -186,10 +180,16 @@ export class Table<T extends object = { id: string }>
    * @param props - Row key configuration.
    * @param row - Row to identify.
    * @param index - Fallback position for unkeyed rows.
+   * @param field - The effective identity field or null for positional keys.
    * @returns The row key.
    */
-  private static keyFor<T extends object>(props: Props<T>, row: T, index: number): TableKey {
-    const field = props.idField ?? props.keyField ?? ('id' as PathOf<T>)
+  private static keyFor<T extends object>(
+    props: Props<T>,
+    row: T,
+    index: number,
+    field: PathOf<T> | null,
+  ): TableKey {
+    if (field === null) return index
     const value = get(row, field)
 
     if (value === undefined) {
@@ -215,16 +215,21 @@ export class Table<T extends object = { id: string }>
    * Derive the row key from the configured field for iterable inputs.
    * @param props - Row key configuration.
    * @param rows - A map, iterable, or undefined.
+   * @param keyField - Effective identity field (null for positional JSX keys).
    * @returns The keyed row map.
    */
-  private static toRows<T extends object>(props: Props<T>, rows: TableRows<T> | undefined): Map<TableKey, T> {
+  private static toRows<T extends object>(
+    props: Props<T>,
+    rows: TableRows<T> | undefined,
+    keyField: PathOf<T> | null = props.idField ?? props.keyField ?? ('id' as PathOf<T>),
+  ): Map<TableKey, T> {
     if (rows instanceof Map) return rows
     if (!rows) return new Map()
 
     const result = new Map<TableKey, T>()
     let index = 0
     for (const row of rows) {
-      const key = Table.keyFor(props, row, index)
+      const key = Table.keyFor(props, row, index, keyField)
       if (props.data !== undefined && result.has(key)) throw new Error('Table: data row keys must be unique')
       result.set(key, row)
       index += 1
@@ -284,15 +289,16 @@ export class Table<T extends object = { id: string }>
       throw new Error('Table: data cannot be combined with value or initialValue')
     }
     const input = authored?.rows ?? props.data ?? (props.value !== undefined ? props.value : props.initialValue)
-    const keyField = props.idField ?? props.keyField
     const { enableRowSelection } = props
+    // An ordinary JSX header named ID is data, not an identity declaration.
+    const keyField = props.idField ?? props.keyField ?? (authored && !enableRowSelection ? null : undefined)
     const sameInput = input === state.input
     const samePolicy = keyField === state.keyField && enableRowSelection === state.enableRowSelection
     // Re-key repeatable collections from their original rows, including duplicate keys.
     const oneShot = input && !(input instanceof Map || input instanceof Set || Array.isArray(input))
     const baseline = sameInput && samePolicy
       ? state.baseline
-      : Table.toRows(props, sameInput && oneShot ? state.baseline.values() : input)
+      : Table.toRows(props, sameInput && oneShot ? state.baseline.values() : input, keyField)
     if (authored && baseline.size !== authored.rows.length) throw new Error('Table: authored row keys must be unique')
     const columns = new Map<PathOf<T>, ColumnState<T>>()
     const declarations: ColumnProps<T, PathOf<T>>[] = []

@@ -80,6 +80,56 @@ describe('Table authoring', () => {
     ])
   })
 
+  test('keeps ordinary JSX ID columns as data even when repeated or blank', async () => {
+    for (const id of ['A-01', null]) {
+      const rendered = await render<Table<Record<string, unknown>>>(
+        <Table>
+          <tr><th>ID</th><th>Note</th></tr>
+          <tr><td>{id}</td><td>First</td></tr>
+          <tr><td>A-01</td><td>Second</td></tr>
+        </Table>,
+      )
+      const { instance, node } = rendered
+      expect(Array.from(instance.current.entries())).toEqual([
+        [0, { id, note: 'First' }], [1, { id: 'A-01', note: 'Second' }],
+      ])
+      const filter = Array.from(node.querySelectorAll('button')).find(button => button.textContent === 'Filter')
+      filter?.click()
+      await new Promise(resolve => setImmediate(resolve))
+      const input = node.querySelector('input[aria-label="Filter predicate"]') as HTMLInputElement
+      await Simulate.change(input, "id = 'A-01'")
+      expect(node.querySelectorAll('tbody tr')).toHaveLength(id ? 2 : 1)
+      expect(node.querySelector('tbody tr:last-child')).toHaveTextContent('Second')
+      rendered.unmount()
+    }
+  })
+
+  test('uses explicit or selected identities for authored rows, preserving object data defaults', async () => {
+    const children = <><tr><th>ID</th><th>Code</th></tr><tr><td>A-01</td><td>B-01</td></tr></>
+    const rendered = await render<Table<Record<string, unknown>>>(<Table>{children}</Table>)
+    expect(Array.from(rendered.instance.current.keys())).toEqual([0])
+    await rendered.update(<Table idField="id">{children}</Table>)
+    expect(Array.from(rendered.instance.current.keys())).toEqual(['A-01'])
+    await rendered.update(<Table<Record<string, unknown>> keyField="code">{children}</Table>)
+    expect(Array.from(rendered.instance.current.keys())).toEqual(['B-01'])
+    await rendered.update(
+      <Table enableRowSelection selectedRows={[]} onStateChange={() => undefined}>{children}</Table>,
+    )
+    expect(Array.from(rendered.instance.current.keys())).toEqual(['A-01'])
+    expect(rendered.node.querySelector('tbody input')).toHaveAttribute('aria-label', 'Select row A-01')
+    rendered.unmount()
+    const { instance } = await render<Table<{ id: string }>>(<Table data={[{ id: 'A-01' }]} />)
+    expect(Array.from(instance.current.keys())).toEqual(['A-01'])
+  })
+
+  test('does not infer adjacent unsafe integer strings as equal numeric values', () => {
+    const authored = authoredTable<Record<string, unknown>>(
+      <><tr><th>Reference</th></tr><tr><td>9007199254740992</td></tr><tr><td>9007199254740993</td></tr></>,
+    )
+    expect(authored?.columns[0].type).toEqual(ColumnType.Text)
+    expect(authored?.rows).toEqual([{ reference: '9007199254740992' }, { reference: '9007199254740993' }])
+  })
+
   test('retains authored inline links and calendar date display while sorting by normalized values', async () => {
     const { instance, node } = await render<Table<Record<string, unknown>>>(
       <Table>

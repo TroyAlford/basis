@@ -52,13 +52,16 @@ export function cellText(value: React.ReactNode): string {
 }
 
 /**
- * Recognize strict decimal syntax; leading-zero identifiers and units stay text.
+ * Recognize strict decimal syntax; leading-zero identifiers, unsafe integers and units stay text.
  * @param value - Candidate value.
  * @returns Whether the value is an unambiguous finite number.
  */
 function numeric(value: unknown): boolean {
-  if (typeof value === 'number') return Number.isFinite(value)
-  return typeof value === 'string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value))
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value))) {
+    return false
+  }
+  const number = Number(value)
+  return Number.isFinite(number) && (!Number.isInteger(number) || Number.isSafeInteger(number))
 }
 
 /**
