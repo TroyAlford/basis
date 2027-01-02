@@ -1,14 +1,16 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
+import { waitFor } from '../../testing/waitFor'
 import { Await } from './Await'
 
 describe('Await', () => {
   describe('rendering', () => {
     test('renders fallback initially', async () => {
+      const { promise } = Promise.withResolvers<React.ReactNode>()
       const { node } = await render(
         <Await fallback={<div>Loading...</div>}>
-          {Promise.resolve(<div>Content loaded!</div>)}
+          {promise}
         </Await>,
       )
       expect(node.textContent).toBe('Loading...')
@@ -16,22 +18,22 @@ describe('Await', () => {
 
     test('renders resolved content after promise resolves', async () => {
       const promise = Promise.resolve(<div>Content loaded!</div>)
-      const { node } = await render(
+      const { root } = await render(
         <Await fallback={<div>Loading...</div>}>
           {promise}
         </Await>,
       )
 
       await promise
-      await new Promise<void>(resolve => setImmediate(resolve))
-
-      expect(node.textContent).toBe('Content loaded!')
+      await waitFor(() => root.textContent === 'Content loaded!')
+      expect(root.textContent).toBe('Content loaded!')
     })
 
     test('renders fallback with complex content', async () => {
+      const { promise } = Promise.withResolvers<React.ReactNode>()
       const { node } = await render(
         <Await fallback={<div><span>Loading</span> <strong>content</strong></div>}>
-          {Promise.resolve(<div>Final content</div>)}
+          {promise}
         </Await>,
       )
 
@@ -44,16 +46,15 @@ describe('Await', () => {
   describe('promise handling', () => {
     test('handles immediate promise resolution', async () => {
       const promise = Promise.resolve(<div>Immediate</div>)
-      const { node } = await render(
+      const { root } = await render(
         <Await fallback={<div>Loading...</div>}>
           {promise}
         </Await>,
       )
 
       await promise
-      await new Promise<void>(resolve => setImmediate(resolve))
-
-      expect(node.textContent).toBe('Immediate')
+      await waitFor(() => root.textContent === 'Immediate')
+      expect(root.textContent).toBe('Immediate')
     })
 
     test('handles delayed promise resolution', async () => {
@@ -62,19 +63,18 @@ describe('Await', () => {
         resolveDelayed = resolve
       })
 
-      const { node } = await render(
+      const { root } = await render(
         <Await fallback={<div>Loading...</div>}>
           {promise}
         </Await>,
       )
 
-      expect(node.textContent).toBe('Loading...')
+      expect(root.textContent).toBe('Loading...')
 
       resolveDelayed(<div>Delayed</div>)
       await promise
-      await new Promise<void>(resolve => setImmediate(resolve))
-
-      expect(node.textContent).toBe('Delayed')
+      await waitFor(() => root.textContent === 'Delayed')
+      expect(root.textContent).toBe('Delayed')
     })
   })
 
@@ -95,10 +95,11 @@ describe('Await', () => {
 
     test('renders fallback with custom component', async () => {
       const CustomFallback = () => <div>Custom component fallback</div>
+      const { promise } = Promise.withResolvers<React.ReactNode>()
 
       const { node } = await render(
         <Await fallback={<CustomFallback />}>
-          {Promise.resolve(<div>Content</div>)}
+          {promise}
         </Await>,
       )
 
@@ -110,9 +111,10 @@ describe('Await', () => {
         <div>Fallback: {message}</div>
       )
 
+      const { promise } = Promise.withResolvers<React.ReactNode>()
       const { node } = await render(
         <Await fallback={<CustomFallback message="Loading data" />}>
-          {Promise.resolve(<div>Content</div>)}
+          {promise}
         </Await>,
       )
 
@@ -124,15 +126,15 @@ describe('Await', () => {
     test('re-resolves when children promise reference changes', async () => {
       const first = Promise.resolve(<div>First</div>)
       const second = Promise.resolve(<div>Second</div>)
-      const { node, update } = await render(
+      const { root, update } = await render(
         <Await fallback={<div>Loading</div>}>
           {first}
         </Await>,
       )
 
       await first
-      await new Promise<void>(resolve => setImmediate(resolve))
-      expect(node.textContent).toBe('First')
+      await waitFor(() => root.textContent === 'First')
+      expect(root.textContent).toBe('First')
 
       await update(
         <Await fallback={<div>Loading</div>}>
@@ -140,8 +142,8 @@ describe('Await', () => {
         </Await>,
       )
       await second
-      await new Promise<void>(resolve => setImmediate(resolve))
-      expect(node.textContent).toBe('Second')
+      await waitFor(() => root.textContent === 'Second')
+      expect(root.textContent).toBe('Second')
     })
 
     test('does not apply stale resolution after children switches to a new promise', async () => {
@@ -151,12 +153,12 @@ describe('Await', () => {
       })
       const second = Promise.resolve(<div>Second</div>)
 
-      const { node, update } = await render(
+      const { instance, root, update } = await render<Await>(
         <Await fallback={<div>Loading</div>}>
           {first}
         </Await>,
       )
-      expect(node.textContent).toBe('Loading')
+      expect(root.textContent).toBe('Loading')
 
       await update(
         <Await fallback={<div>Loading</div>}>
@@ -164,19 +166,26 @@ describe('Await', () => {
         </Await>,
       )
       await second
-      await new Promise<void>(resolve => setImmediate(resolve))
-      expect(node.textContent).toBe('Second')
+      await waitFor(() => root.textContent === 'Second')
+      expect(root.textContent).toBe('Second')
 
-      finishFirst(<div>Stale</div>)
-      await new Promise<void>(resolve => setImmediate(resolve))
-      expect(node.textContent).toBe('Second')
+      // A stale continuation must not enqueue an update, even before React commits it.
+      const setState = spyOn(instance, 'setState')
+      try {
+        finishFirst(<div>Stale</div>)
+        await first
+        expect(setState).not.toHaveBeenCalled()
+        expect(root.textContent).toBe('Second')
+      } finally {
+        setState.mockRestore()
+      }
     })
   })
 
   describe('debugging', () => {
     test('debug: check if component updates after promise resolves', async () => {
-      const promise = Promise.resolve(<div>Debug content</div>)
-      const { instance, node } = await render<Await>(
+      const { promise, resolve } = Promise.withResolvers<React.ReactNode>()
+      const { instance, root } = await render<Await>(
         <Await fallback={<div>Loading...</div>}>
           {promise}
         </Await>,
@@ -184,18 +193,19 @@ describe('Await', () => {
 
       // Check initial state
       expect(instance.state.loaded).toBe(false)
-      expect(node.textContent).toBe('Loading...')
+      expect(root.textContent).toBe('Loading...')
 
       // Wait for promise to resolve
+      resolve(<div>Debug content</div>)
       await promise
-      await new Promise<void>(resolve => setImmediate(resolve))
+      await waitFor(() => root.textContent === 'Debug content')
 
       // Check if state was updated
       expect(instance.state.loaded).toBe(true)
       expect(instance.state.children).toBeTruthy()
 
       // Check if DOM was updated
-      expect(node.textContent).toBe('Debug content')
+      expect(root.textContent).toBe('Debug content')
     })
   })
 })
