@@ -70,6 +70,18 @@ export class OverlayStage extends Component<object, HTMLDivElement> {
     }).then(result => record(`basic:${String(result)}`))
   }
 
+  openBare = (): void => {
+    let attempts = 0
+    const dialog = Dialog.open(<p>Working…</p>)
+    dialog.update({
+      onDismissing: () => {
+        record('bare:dismissing')
+        return ++attempts > 1
+      },
+    })
+    void dialog.then(result => record(`bare:${String(result)}`))
+  }
+
   openKeyboardForm = (): void => {
     void Dialog.open({
       buttons: [{ label: 'Done', value: true }],
@@ -80,7 +92,7 @@ export class OverlayStage extends Component<object, HTMLDivElement> {
         </>
       ),
       title: 'Mobile form',
-    })
+    }).then(result => record(`keyboard:${String(result)}`))
   }
 
   openNested = (): void => {
@@ -153,6 +165,7 @@ export class OverlayStage extends Component<object, HTMLDivElement> {
       <div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 24 }}>
           <button id="open-basic" type="button" onClick={this.openBasic}>Open basic</button>
+          <button id="open-bare" type="button" onClick={this.openBare}>Open bare</button>
           <button id="open-keyboard" type="button" onClick={this.openKeyboardForm}>Open keyboard form</button>
           <button id="open-nested" type="button" onClick={this.openNested}>Open nested</button>
           <button id="open-editor" type="button" onClick={this.openEditor}>Open editor</button>

@@ -37,6 +37,10 @@ style('basis:dialog', css`
       gap: .25em;
       justify-content: flex-end;
       padding: .5em;
+
+      &.mobile-dismiss {
+        display: none;
+      }
     }
 
     &[data-intent="${Intent.Danger}"] {
@@ -122,6 +126,10 @@ style('basis:dialog-mobile', css`
         flex: 0 0 auto;
         flex-wrap: wrap;
         padding-bottom: calc(var(--basis-unit-sm) + env(safe-area-inset-bottom, 0px));
+
+        &.mobile-dismiss {
+          display: flex;
+        }
 
         > .button.component {
           min-height: 44px;

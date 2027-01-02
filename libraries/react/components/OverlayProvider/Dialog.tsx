@@ -611,9 +611,13 @@ export class Dialog extends Component<Props<unknown>, HTMLDialogElement> {
         <section>
           {content}
         </section>
-        {buttons.length > 0 && (
+        {buttons.length > 0 ? (
           <footer>
             {buttons.map((button, index) => this.renderButton(button, index))}
+          </footer>
+        ) : (
+          <footer className="mobile-dismiss">
+            <Button disabled={this.props.busy} onActivate={this.props.onRequestDismiss}>Close</Button>
           </footer>
         )}
       </>
