@@ -17,7 +17,9 @@ const stopwatch = logger.stopwatchStart()
 logger.stopwatchStop(stopwatch, 'request handled')
 ```
 
-`LoggerOptions` supports `prefix`, `silent`, `logFilePath`, and `maxLogLines`. Use `withPrefix` for a scoped view and the stopwatch helpers to measure durations. Records include a UTC ISO-8601 timestamp, level, and runtime context read from the environment (`SERVICE_NAME`, `VERSION`, `GIT_SHA`). Output is colorized; `NO_COLOR` or `silent` disables it.
+`LoggerOptions` supports `prefix`, `silent`, `logFilePath`, and `maxLogLines`. Use `withPrefix` for a scoped view and the stopwatch helpers to measure durations. Records include a UTC ISO-8601 timestamp, level, and runtime context read from the environment (`SERVICE_NAME`, `VERSION`, `GIT_SHA`). The server adapter colors console records unless `NO_COLOR` is set and can mirror them to a file. The browser adapter writes plain text to the console. `silent` suppresses output on both platforms.
+
+Pass `output` to replace the default adapter. A `LoggerOutput` implements `write(record: LoggerRecord)` and receives the timestamp, severity, formatted context, prefix, and messages. Prefixed views share the same adapter.
 
 `Server` owns a logger and uses it for lifecycle output. Read it with `server.logger`, or inject a custom logger through `start({ logger })` to redirect or silence it.
 

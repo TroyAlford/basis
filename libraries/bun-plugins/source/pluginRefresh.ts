@@ -2,6 +2,7 @@ import { parse } from '@babel/parser'
 import traverse from '@babel/traverse'
 import type { BunPlugin, Loader } from 'bun'
 import * as path from 'node:path'
+import { browserImports } from './pluginBrowserImports'
 import { servingMode } from './servingMode'
 
 /**
@@ -123,7 +124,7 @@ export const pluginRefresh = (): BunPlugin => ({
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (args.path.includes('node_modules') || /\.d\.[jt]s$/.test(args.path)) return undefined
 
-      const source = await Bun.file(args.path).text()
+      const source = browserImports(await Bun.file(args.path).text())
       return transformModule(source, args.path, process.cwd()) ?? undefined
     })
   },

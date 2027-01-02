@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { isNil, noop } from '../../../utilities'
+import { isNil } from '../../../utilities/functions/isNil'
+import { noop } from '../../../utilities/functions/noop'
 import type { IPopup } from '../../mixins/Popup'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { Keyboard } from '../../types/Keyboard'

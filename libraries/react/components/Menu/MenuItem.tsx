@@ -1,4 +1,4 @@
-import { noop } from '../../../utilities'
+import { noop } from '../../../utilities/functions/noop'
 import { Activatable } from '../../mixins/Activatable'
 import type { Mixin } from '../../types/Mixin'
 import { Component } from '../Component/Component'

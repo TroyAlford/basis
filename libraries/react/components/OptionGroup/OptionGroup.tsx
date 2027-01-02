@@ -1,5 +1,5 @@
-import { classNames } from 'basis/utilities'
 import * as React from 'react'
+import { classNames } from '../../../utilities/functions/classNames'
 import type { IAccessible } from '../../mixins/Accessible'
 import { Accessible } from '../../mixins/Accessible'
 import type { IFocusable } from '../../mixins/Focusable'

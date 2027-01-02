@@ -3,6 +3,7 @@ import traverse from '@babel/traverse'
 import type { BunPlugin, JavaScriptLoader } from 'bun'
 import { realpathSync } from 'node:fs'
 import * as path from 'node:path'
+import { browserImports } from './pluginBrowserImports'
 import { servingMode } from './servingMode'
 
 /**
@@ -292,7 +293,7 @@ export const pluginHMR = ({ force = false }: PluginHMROptions = {}): BunPlugin =
     build.onLoad({ filter: /\.[jt]sx?$/ }, async args => {
       if (isInstalledDependency(args.path) || /\.d\.[jt]s$/.test(args.path)) return undefined
 
-      const source = await Bun.file(args.path).text()
+      const source = browserImports(await Bun.file(args.path).text())
       return transformProductionModule(source, args.path, process.cwd()) ?? undefined
     })
   },

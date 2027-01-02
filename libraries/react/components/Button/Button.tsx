@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { noop } from '../../../utilities'
+import { noop } from '../../../utilities/functions/noop'
 import type { IActivatable } from '../../mixins/Activatable'
 import { Activatable } from '../../mixins/Activatable'
 import type { Mixin } from '../../types/Mixin'

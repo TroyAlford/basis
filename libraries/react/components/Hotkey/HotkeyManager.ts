@@ -1,4 +1,4 @@
-import { deepEquals } from '../../../utilities'
+import { deepEquals } from '../../../utilities/functions/deepEquals'
 import type { Hotkey } from './Hotkey'
 
 type Scope = Document | HTMLElement

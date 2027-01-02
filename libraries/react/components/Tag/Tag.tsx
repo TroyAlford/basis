@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { noop } from '../../../utilities'
+import { noop } from '../../../utilities/functions/noop'
 import { Component } from '../Component/Component'
 
 import './Tag.styles.ts'

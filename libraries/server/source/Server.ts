@@ -6,7 +6,7 @@ import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { pluginMarkdown, pluginSASS } from '../../bun-plugins'
+import { pluginBrowserImports, pluginMarkdown, pluginSASS } from '../../bun-plugins'
 import { setServingMode } from '../../bun-plugins/source/servingMode'
 import { setVendorSpecifiers } from '../../bun-plugins/source/vendorRuntime'
 import type { Identity } from '../../oauth'
@@ -802,7 +802,7 @@ export class Server<
     try {
       const specifiers = await discoverVendorSpecifiers({
         entrypoint: entrypoints[0],
-        plugins: [pluginSASS(), pluginMarkdown()],
+        plugins: [pluginSASS(), pluginMarkdown(), pluginBrowserImports()],
         root: this.#root,
       })
       this.#vendorBuild = await buildVendorBundle({

@@ -1,5 +1,9 @@
 import type { PathOf, TypeAt } from '../../../utilities'
-import { clone, deepEquals, isNil, noop, set } from '../../../utilities'
+import { clone } from '../../../utilities/functions/clone'
+import { deepEquals } from '../../../utilities/functions/deepEquals'
+import { isNil } from '../../../utilities/functions/isNil'
+import { noop } from '../../../utilities/functions/noop'
+import { set } from '../../../utilities/functions/set'
 import { Component } from '../Component/Component'
 
 export interface EditorProps<Value> {

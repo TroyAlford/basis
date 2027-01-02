@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
+import type { LoggerRecord } from './Logger'
 import { Logger } from './Logger'
 
 /**
@@ -42,6 +43,15 @@ describe('Logger', () => {
 
   afterEach(() => {
     restoreLog()
+  })
+
+  test('routes prefixed records through the injected output instead of the console', () => {
+    const records: LoggerRecord[] = []
+    const logger = new Logger({ output: { write: record => { records.push(record) } } })
+    logger.withPrefix('client').warn('offline')
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ messages: ['client', 'offline'], severity: 'WARN' })
+    expect(captures).toHaveLength(0)
   })
 
   test('exposes default options', () => {

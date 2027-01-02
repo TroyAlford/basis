@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { deepEquals, noop } from '../../../utilities'
+import { deepEquals } from '../../../utilities/functions/deepEquals'
+import { noop } from '../../../utilities/functions/noop'
 import { AnchorPoint } from '../../types/AnchorPoint'
 import { HTMLComment } from '../HTMLComment/HTMLComment'
 import { Tooltip } from '../Tooltip/Tooltip'

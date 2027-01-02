@@ -1,5 +1,5 @@
 import type { BasisRuntime } from '../../utilities'
-import { parseBasisRuntime } from '../../utilities'
+import { parseBasisRuntime } from '../../utilities/functions/BasisRuntime'
 
 /** DOM id of the runtime facts Basis Server embeds in the SPA shell. */
 export const BASIS_RUNTIME_ELEMENT_ID = 'basis-runtime'

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import type { BasisRuntime } from '../../../utilities'
-import { serializeBasisRuntime } from '../../../utilities'
+import { serializeBasisRuntime } from '../../../utilities/functions/BasisRuntime'
 import { Component } from '../Component/Component'
 
 /** An explicit script source, for a shell whose scripts are not served names. */

@@ -9,6 +9,7 @@ import { remarkHeadingAnchors } from '../../docs/utilities/headingAnchors'
 import { splitFrontMatter } from '../../utilities'
 import { resolveDocsHref } from '../../utilities/functions/docsLink'
 import { markdownPreviews } from './markdownPreviews'
+import { browserImports } from './pluginBrowserImports'
 
 /** The minimal Markdown/MDX node shape these transforms read and produce. */
 interface MarkdownNode {
@@ -157,7 +158,8 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
             remarkHeadingAnchors,
           ],
         })
-        return { contents: String(compiled) + previews.source(), loader: 'js' }
+        const source = String(compiled) + previews.source()
+        return { contents: build.config.target === 'browser' ? browserImports(source) : source, loader: 'js' }
       })
     },
   }

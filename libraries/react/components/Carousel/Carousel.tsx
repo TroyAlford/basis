@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { match, noop } from '../../../utilities'
+import { match } from '../../../utilities/functions/match'
+import { noop } from '../../../utilities/functions/noop'
 import { Align } from '../../types/Align'
 import type { ImageConfig } from '../../types/ImageConfig'
 import type { ImageInput } from '../../types/ImageInput'

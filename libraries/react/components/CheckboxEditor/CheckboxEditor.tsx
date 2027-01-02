@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { match } from '../../../utilities'
+import { match } from '../../../utilities/functions/match'
 import { Square } from '../../icons/Square'
 import type { IAccessible } from '../../mixins/Accessible'
 import { Accessible } from '../../mixins/Accessible'

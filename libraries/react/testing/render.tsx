@@ -1,6 +1,6 @@
 import * as React from 'react'
 import * as ReactDOM from 'react-dom/client'
-import { noop } from '../../utilities'
+import { noop } from '../../utilities/functions/noop'
 
 type Class<T> = new (...args: unknown[]) => T
 type Fn<T> = (...args: unknown[]) => T

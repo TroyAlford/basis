@@ -1,6 +1,4 @@
-import { createHash } from 'node:crypto'
-import { basename } from 'node:path'
-import { runAsync } from './run'
+import { fileChecksum, sha256 } from './checksumRuntime.ts'
 
 /** Options for deterministic checksum calculation. */
 export interface ChecksumOptions {
@@ -21,31 +19,6 @@ function stableValue(value: unknown): unknown {
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([key, nested]) => [key, stableValue(nested)]),
   )
-}
-
-/**
- * Calculate a checksum from one file using a bounded-memory native digest command.
- * @param file - Bun file handle.
- * @returns Lowercase SHA-256 hex digest.
- */
-async function fileChecksum(file: Blob): Promise<string> {
-  const path = (file as { name?: string }).name
-  if (!path) throw new Error('checksum(file) requires a Bun.file with a filesystem path')
-  const command = process.platform === 'darwin' ? 'shasum' : 'sha256sum'
-  const args = process.platform === 'darwin'
-    ? ['-a', '256', '--', path]
-    : ['--', path]
-  const result = await runAsync(command, args)
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `${command} failed for ${basename(path)}: ${result.stderr.trim() || `exit ${result.exitCode}`}`,
-    )
-  }
-  const digest = result.stdout.trim().split(/\s+/u, 1)[0] ?? ''
-  if (!/^[0-9a-f]{64}$/u.test(digest)) {
-    throw new Error(`${command} returned an invalid SHA-256 digest for ${basename(path)}`)
-  }
-  return digest
 }
 
 /**
@@ -70,5 +43,5 @@ export function checksum(value: unknown, options: ChecksumOptions = {}): string 
     : value instanceof Uint8Array
       ? value
       : JSON.stringify(options.stable === false ? value : stableValue(value))
-  return createHash('sha256').update(input).digest('hex')
+  return sha256(input)
 }
