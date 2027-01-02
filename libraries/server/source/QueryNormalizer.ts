@@ -1,11 +1,12 @@
+import { FieldType } from '../../utilities/query/FieldType'
 import { Operator } from '../../utilities/query/Operator'
 import type { QueryComparison, QueryExpression, QueryLiteral } from '../../utilities/query/QueryParser'
 import { QueryParser } from '../../utilities/query/QueryParser'
-import { assertValues, scalarLiteral, ScalarPredicate } from '../../utilities/query/ScalarPredicate'
+import type { Filter } from '../../utilities/query/ScalarPredicate'
+import { ACTOR_FIELD_NAME, assertValues, isFieldOperand, scalarLiteral, ScalarPredicate } from '../../utilities/query/ScalarPredicate'
 import type { EntityDefinition, QueryFieldDefinition } from './EntityDefinitions'
-import { FieldType } from './FieldType'
-import type { ArrayResolver, CollectionResolver, Filter } from './Predicate'
-import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayItemField, arrayMemberEntity, arrayMemberField, arrayMemberResolver, ComparisonOperators, isFieldOperand, Predicate } from './Predicate'
+import type { ArrayResolver, CollectionResolver } from './Predicate'
+import { ACTOR_FIELD, arrayItemField, arrayMemberEntity, arrayMemberField, arrayMemberResolver, ComparisonOperators, Predicate } from './Predicate'
 
 /**
  * Normalize string query source into the canonical filter tree.

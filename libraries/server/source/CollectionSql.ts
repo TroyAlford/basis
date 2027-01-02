@@ -1,5 +1,6 @@
+import { FieldType } from '../../utilities/query/FieldType'
 import type { DerivedCollectionDefinition, EntityDefinitions, QueryFieldDefinition } from './EntityDefinitions'
-import { FieldType, relationshipView } from './EntityDefinitions'
+import { relationshipView } from './EntityDefinitions'
 import { quoteIdentifier as quote } from './PostgresTypes'
 import type { QueryScope, SqlFragment, SQLPredicate } from './SQL'
 import { SQL } from './SQL'

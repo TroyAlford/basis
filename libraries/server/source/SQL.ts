@@ -1,10 +1,11 @@
+import { FieldType } from '../../utilities/query/FieldType'
 import { Operator } from '../../utilities/query/Operator'
+import { comparableFieldType } from '../../utilities/query/ScalarField'
+import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from '../../utilities/query/ScalarPredicate'
+import { ACTOR_FIELD_NAME, isFieldOperand } from '../../utilities/query/ScalarPredicate'
 import type { ArrayFieldDefinition, EntityDefinition, EntityDefinitions, EnumFieldDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
-import { FieldType } from './FieldType'
-import { comparableFieldType } from './PathResolution'
 import { postgresEmptyArray, postgresScalarType, quoteIdentifier } from './PostgresTypes'
-import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
-import { ACTOR_FIELD, ACTOR_FIELD_NAME, arrayItemField, ComparisonOperators, isFieldOperand, Predicate } from './Predicate'
+import { ACTOR_FIELD, arrayItemField, ComparisonOperators, Predicate } from './Predicate'
 import { SortDirection } from './SortDirection'
 
 /** A validated ordering clause. */

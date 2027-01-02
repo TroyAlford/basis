@@ -3,7 +3,7 @@ import type { ScalarArrayElementDefinition } from './ScalarField'
 import { isCanonicalSnowflake, isCanonicalUUID } from './ScalarField'
 
 /** A normalized non-null scalar value ready for SQL or a write. */
-export type NormalizedScalar = string | number | boolean | Date
+type NormalizedScalar = string | number | boolean | Date
 
 /** Signed 64-bit Snowflake bounds accepted from bigint inputs. */
 const SNOWFLAKE_MIN = -9223372036854775808n

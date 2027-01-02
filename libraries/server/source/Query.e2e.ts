@@ -2,8 +2,8 @@ import { Operator } from 'basis/server'
 import { e2e } from 'basis/testing'
 import { expect } from 'bun:test'
 import { fixtureRows } from '../../../testing/e2e/graph'
+import { FieldType } from '../../utilities/query/FieldType'
 import { compileRowPredicate } from '../../utilities/query/RowPredicate'
-import { FieldType } from './FieldType'
 
 const { accounts, attachments, projects, tickets, users, workspaces } = fixtureRows
 

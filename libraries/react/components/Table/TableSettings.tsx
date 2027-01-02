@@ -45,16 +45,15 @@ export class TableSettings extends Editor<TableConfiguration, HTMLDivElement, {
     return (
       <>
         {columns.length > 0 && (
-          <div className="settings-section">
+          <section>
             <strong>Sort by</strong>
             <DropdownMenu
-              className="table-sort"
               data-custom-layout=""
               trigger={(
                 <>
                   <Sort direction={sortDirection} sortBy={iconType} title="Sort field:" />
                   {selected?.label ?? 'None'}
-                  <TriangleDown filled aria-hidden="true" className="sort-caret" />
+                  <TriangleDown filled aria-hidden="true" className="caret" />
                 </>
               )}
             >
@@ -87,9 +86,9 @@ export class TableSettings extends Editor<TableConfiguration, HTMLDivElement, {
                 <OptionGroup.Option data={SortDirection.Desc}><Sort aria-hidden="true" direction={SortDirection.Desc} sortBy={iconType} />Descending</OptionGroup.Option>
               </OptionGroup>
             )}
-          </div>
+          </section>
         )}
-        <div className="settings-section">
+        <section>
           <strong>Filter</strong>
           <TextEditor
             field="predicate"
@@ -102,9 +101,9 @@ export class TableSettings extends Editor<TableConfiguration, HTMLDivElement, {
             onChange={this.handleField}
           />
           {diagnostic && <small role="alert">{diagnostic}</small>}
-          <small className="table-fields">Fields: {this.props.columns.filter(column => column.type).map(column => column.field).join(', ') || 'None'}</small>
+          <small className="fields">Fields: {this.props.columns.filter(column => column.type).map(column => column.field).join(', ') || 'None'}</small>
           <Button disabled={!predicate} onActivate={() => this.handleField('', 'predicate')}>Clear filter</Button>
-        </div>
+        </section>
       </>
     )
   }

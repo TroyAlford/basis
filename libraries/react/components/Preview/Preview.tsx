@@ -50,7 +50,7 @@ class PreviewPanel extends Component<PanelProps> {
   content(): React.ReactNode {
     const { value } = this.props
     return (
-      <div className="preview-body">
+      <div className="body">
         {value ? (
           <>
             <strong>{value.title}</strong>

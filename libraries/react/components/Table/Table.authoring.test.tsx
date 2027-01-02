@@ -186,7 +186,7 @@ describe('Table authoring', () => {
       <Table><tr><th>Active</th></tr><tr><td>{false}</td></tr><tr><td>{true}</td></tr></Table>,
     )
     expect(Array.from(instance.current.values())).toEqual([{ active: false }, { active: true }])
-    const values = Array.from(node.querySelectorAll('tbody .card-value')).map(cell => cell.textContent)
+    const values = Array.from(node.querySelectorAll('tbody :is(td, th) > .value')).map(cell => cell.textContent)
     expect(values).toEqual(['false', 'true'])
   })
 
@@ -202,12 +202,12 @@ describe('Table authoring', () => {
     const { node } = rendered
     const gear = node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')
     expect(gear).not.toBeNull()
-    expect(node.querySelector('.table-toolbar .dropdown-menu')).toBeNull()
+    expect(node.querySelector('.controls .dropdown-menu')).toBeNull()
     gear?.click()
     await new Promise(resolve => setImmediate(resolve))
     const dialog = provider.node.querySelector('dialog')
     expect(dialog).toHaveTextContent('Table settings')
-    const trigger = dialog?.querySelector<HTMLButtonElement>('.table-sort .trigger')
+    const trigger = dialog?.querySelector<HTMLButtonElement>('.dropdown-menu.component .trigger')
     trigger?.click()
     await new Promise(resolve => setImmediate(resolve))
     const field = Array.from(dialog?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
@@ -283,7 +283,7 @@ test('synchronizes live settings with changed columns and dismisses on unmount',
   await rendered.update(<Table<Row> columns={[{ field: 'name' }]} data={DATA} />)
   expect(provider.node.querySelector('dialog')).toBe(dialog)
   expect(input?.value).toBe('score >= 10')
-  expect(dialog?.querySelector('.table-fields')).toHaveTextContent('Fields: name')
+  expect(dialog?.querySelector('.fields')).toHaveTextContent('Fields: name')
   expect(dialog?.querySelector('[role="alert"]')).toHaveTextContent('Unknown local field: score')
   rendered.unmount()
   await new Promise(resolve => setImmediate(resolve))
@@ -304,7 +304,7 @@ test('resets paging when data or page size changes rather than resurrecting a st
   await new Promise(resolve => setImmediate(resolve))
   await rendered.update(<Table data={rows} pageSize={3} />)
   expect(rendered.node.querySelector('tbody tr')).toHaveTextContent('Row 0')
-  expect(rendered.node.querySelector('.table-count')).toHaveTextContent('1–3 of 8')
+  expect(rendered.node.querySelector('.count')).toHaveTextContent('1–3 of 8')
   rendered.unmount()
 })
 
@@ -327,7 +327,7 @@ test('queries numeric enums using real enum values and searches their displayed 
   await Simulate.change(search, '')
   rendered.node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')?.click()
   await new Promise(resolve => setImmediate(resolve))
-  expect(provider.node.querySelector('.table-fields')).toHaveTextContent('Fields: status')
+  expect(provider.node.querySelector('.fields')).toHaveTextContent('Fields: status')
   const filter = provider.node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Filter predicate"]')
   await Simulate.change(filter, 'status = 1')
   expect(rendered.node.querySelectorAll('tbody tr')).toHaveLength(1)
@@ -375,7 +375,7 @@ test('sorts tied values stably in descending order, keeping blanks last', async 
       ]}
     />,
   )
-  expect(Array.from(node.querySelectorAll('tbody td[data-field="name"] .card-value'), cell => cell.textContent))
+  expect(Array.from(node.querySelectorAll('tbody td[data-field="name"] > .value'), cell => cell.textContent))
     .toEqual(['first', 'second', 'blank'])
 })
 

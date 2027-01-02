@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { FieldType } from '../../utilities/query/FieldType'
 import { Operator } from '../../utilities/query/Operator'
-import { EntityDefinitions, FieldType } from './EntityDefinitions'
-import type { CollectionFilter, CollectionResolver, ComparisonFilter, Filter, LogicalFilter } from './Predicate'
+import type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from '../../utilities/query/ScalarPredicate'
+import { EntityDefinitions } from './EntityDefinitions'
+import type { CollectionResolver } from './Predicate'
 import { Predicate } from './Predicate'
 import { QueryNormalizer } from './QueryNormalizer'
 

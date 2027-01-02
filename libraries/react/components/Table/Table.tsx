@@ -394,7 +394,7 @@ export class Table<T extends object = { id: string }>
   }
 
   private scrollToStart = (): void => {
-    const body = this.rootNode?.querySelector<HTMLElement>(':scope > .table-scroll')
+    const body = this.rootNode?.querySelector<HTMLElement>(':scope > .scroll')
     if (body) body.scrollTop = 0
   }
 
@@ -513,10 +513,10 @@ export class Table<T extends object = { id: string }>
     const total = page.$total !== page.$matched ? ` (of ${page.$total} total)` : ''
     const rowCount = pageSize ? `${count}${total}` : `${count}${total} rows`
     return (
-      <div className="table-toolbar">
-        <Toolbar wrap aria-label="Table controls" className="table-controls">
+      <div className="controls">
+        <Toolbar wrap aria-label="Table controls">
           <TextEditor
-            className="table-search"
+            className="search"
             data-toolbar-grow=""
             label="Search rows"
             placeholder="Search…"
@@ -527,7 +527,7 @@ export class Table<T extends object = { id: string }>
           />
           <Button
             aria-label="Table settings"
-            className="table-settings-trigger"
+            className="settings"
             data-active={!!this.state.predicate || columns.some(column => column.sortDirection)}
             title="Table settings"
             onActivate={this.openSettings}
@@ -535,10 +535,10 @@ export class Table<T extends object = { id: string }>
             <Gear aria-hidden="true" />
           </Button>
           {this.props.enableRowSelection && this.responsive && (
-            <div className="card-selection"><SelectionHeader /></div>
+            <div className="selection"><SelectionHeader /></div>
           )}
-          <Toolbar.Group className="table-page" data-toolbar-end="">
-            <small aria-live="polite" className="table-count">{rowCount}</small>
+          <Toolbar.Group className="page" data-toolbar-end="">
+            <small aria-live="polite" className="count">{rowCount}</small>
             {pageSize !== undefined && (
               <>
                 <Button
@@ -702,7 +702,7 @@ export class Table<T extends object = { id: string }>
     const result = this.interactive ? (
       <>
         {this.toolbar(columns, page)}
-        <div className="table-scroll">{table}</div>
+        <div className="scroll">{table}</div>
       </>
     ) : table
     return context ? <SelectionContext.Provider value={context}>{result}</SelectionContext.Provider> : result

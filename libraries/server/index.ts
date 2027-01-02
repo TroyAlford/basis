@@ -97,15 +97,12 @@ export type {
   UpsertResult,
 } from './source/Mutation'
 export { SortDirection } from './source/SortDirection'
-export {
-  Constraint,
-  FieldType,
-  relationshipRecordFields,
-  SNOWFLAKE_IDENTITY_PATTERN,
-  UUID_IDENTITY_PATTERN,
-} from './source/EntityDefinitions'
+export { Constraint, relationshipRecordFields } from './source/EntityDefinitions'
+export { FieldType } from '../utilities/query/FieldType'
 export { Operator } from '../utilities/query/Operator'
-export type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from './source/Predicate'
+export { SNOWFLAKE_IDENTITY_PATTERN, UUID_IDENTITY_PATTERN } from '../utilities/query/ScalarField'
+export type { ScalarArrayElementDefinition, ScalarFieldType } from '../utilities/query/ScalarField'
+export type { CollectionFilter, ComparisonFilter, Filter, LogicalFilter } from '../utilities/query/ScalarPredicate'
 export type { ArrayScope, CollectionScope, CountScope, QueryScope } from './source/SQL'
 export type {
   ArrayFieldDefinition,
@@ -131,9 +128,7 @@ export type {
   RelationshipEndpointDefinition,
   RelationshipRecordFieldDefinition,
   RelationshipFieldDefinition,
-  ScalarArrayElementDefinition,
   ScalarFieldDefinition,
-  ScalarFieldType,
   StructuralConstraintDefinition,
   ValidationConstraintDefinition,
 } from './source/EntityDefinitions'

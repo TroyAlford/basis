@@ -1,4 +1,5 @@
-import type { EffectiveFieldDefinition, FieldDefinition, ScalarFieldType } from './EntityDefinitions'
+import type { ScalarFieldType } from '../../utilities/query/ScalarField'
+import type { EffectiveFieldDefinition, FieldDefinition } from './EntityDefinitions'
 
 /**
  * Resolve the canonical PostgreSQL scalar type for one authored field kind.

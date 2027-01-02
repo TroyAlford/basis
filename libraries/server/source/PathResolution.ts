@@ -1,8 +1,8 @@
-export { comparableFieldType } from '../../utilities/query/ScalarField'
+import { FieldType } from '../../utilities/query/FieldType'
 import type { DerivedCollectionDefinition, EffectiveFieldDefinition } from './EntityDefinitions'
 import type { EntityDefinition, EntityReferenceFieldDefinition } from './EntityDefinitions'
 import type { EntityDefinitions, QueryFieldDefinition } from './EntityDefinitions'
-import { FieldType, identityDefinition } from './EntityDefinitions'
+import { identityDefinition } from './EntityDefinitions'
 import { logicalFieldContract } from './EntityDefinitions'
 import { parseCollectionDirectives, splitFieldPath } from './PathSyntax'
 

@@ -30,9 +30,9 @@ style('basis:overflow', css`
         display: flex;
         min-width: 0;
         > .button.component,
-          > .dropdown-menu.component,
-          > .group,
-          > .option-group.component {
+        > .dropdown-menu.component,
+        > .group,
+        > .option-group.component {
           width: 100%;
         }
         > .button.component > [role="tooltip"] {

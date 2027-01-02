@@ -1,8 +1,5 @@
 import { isPlainRecord } from '../../utilities/query/ScalarNormalization'
 
-export { isPlainRecord, normalizeScalar } from '../../utilities/query/ScalarNormalization'
-export type { NormalizedScalar } from '../../utilities/query/ScalarNormalization'
-
 /**
  * Normalize a JSON value while retaining the caller's diagnostic vocabulary.
  * @param value - Candidate JSON value.

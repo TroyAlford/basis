@@ -82,8 +82,8 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
     if (this.props.cardLabel === undefined) return value
     return (
       <>
-        <span className="card-label">{this.props.cardLabel}</span>
-        <div className="card-value">{value}</div>
+        <span className="label">{this.props.cardLabel}</span>
+        <div className="value">{value}</div>
       </>
     )
   }

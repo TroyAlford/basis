@@ -38,7 +38,7 @@ style('basis:dialog', css`
       justify-content: flex-end;
       padding: .5em;
 
-      &.mobile-dismiss {
+      &[data-mobile-only] {
         display: none;
       }
     }
@@ -127,7 +127,7 @@ style('basis:dialog-mobile', css`
         flex-wrap: wrap;
         padding-bottom: calc(var(--basis-unit-sm) + env(safe-area-inset-bottom, 0px));
 
-        &.mobile-dismiss {
+        &[data-mobile-only] {
           display: flex;
         }
 

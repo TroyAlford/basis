@@ -1,8 +1,8 @@
-import type { IdentityFormat, ScalarFieldType } from './EntityDefinitions'
-import type { FieldType } from './EntityDefinitions'
+import type { FieldType } from '../../utilities/query/FieldType'
+import type { IdentityFormat, ScalarFieldType } from '../../utilities/query/ScalarField'
+import type { Filter } from '../../utilities/query/ScalarPredicate'
 import type { Constraint } from './EntityDefinitions'
 import type { Action, Security } from './Graph'
-import type { Filter } from './Predicate'
 
 /** Authored spelling of one canonical field kind. */
 type Authored<T extends FieldType> = T | `${T}`

@@ -10,7 +10,7 @@ style('basis:table', css`
     padding: 0;
     position: relative;
 
-    > table, > .table-scroll > table {
+    > table, > .scroll > table {
       border-collapse: separate;
       border-spacing: 0;
       width: 100%;
@@ -79,7 +79,7 @@ style('basis:table', css`
       min-width: 0;
       overflow: hidden;
 
-      > .table-toolbar {
+      > .controls {
         background-color: var(--basis-color-surface);
         border-bottom: 1px solid var(--basis-table-border-color, var(--basis-color-border-subtle));
         flex: 0 0 auto;
@@ -87,87 +87,83 @@ style('basis:table', css`
         position: relative;
         z-index: 3;
 
-        .table-controls {
+        > .toolbar.component {
           --basis-toolbar-gap: .4em;
-
           --basis-toolbar-grow-basis: 10em;
 
           .button.component {
             min-height: 2em;
             padding-inline: .55em;
           }
-        }
 
-        .table-settings-trigger.button.component {
-          --basis-icon-size: 1.25em;
-          padding: 0;
-          width: 2em;
-
-          &[data-active="true"] {
-            background-color: var(--basis-color-selection);
-          }
-        }
-
-        .table-search {
-          --basis-prefix-suffix-background: transparent;
-          --basis-prefix-suffix-border: 0;
-          min-height: 2em;
-          min-width: 0;
-          width: 100%;
-
-        }
-
-        .table-page {
-          --basis-toolbar-group-gap: .3em;
-
-          > .button.component {
+          .settings.button.component {
+            --basis-icon-size: 1.25em;
             padding: 0;
             width: 2em;
+
+            &[data-active="true"] {
+              background-color: var(--basis-color-selection);
+            }
           }
-        }
 
-        .table-count {
-          color: var(--basis-color-foreground-muted);
-          white-space: nowrap;
-        }
+          .search {
+            --basis-prefix-suffix-background: transparent;
+            --basis-prefix-suffix-border: 0;
+            min-height: 2em;
+            min-width: 0;
+            width: 100%;
+          }
 
-        .card-selection {
-          display: none;
+          .page {
+            --basis-toolbar-group-gap: .3em;
+
+            > .button.component {
+              padding: 0;
+              width: 2em;
+            }
+
+            .count {
+              color: var(--basis-color-foreground-muted);
+              white-space: nowrap;
+            }
+          }
+
+          .selection {
+            display: none;
+          }
         }
       }
 
-      > .table-scroll {
+      > .scroll {
         flex: 1 1 auto;
         min-height: 0;
         min-width: 0;
         overflow: auto;
+      }
+    }
 
-        .table-cell {
-          min-width: var(--basis-table-column-width, auto);
-          width: var(--basis-table-column-width, 100%);
-          > .card-label {
-            display: none;
-          }
+    &[data-responsive="true"] > .scroll > table > tbody > tr > .table-cell {
+      min-width: var(--basis-table-column-width, auto);
+      width: var(--basis-table-column-width, 100%);
 
-          > .card-value {
-            display: contents;
-          }
-        }
+      > .label {
+        display: none;
       }
 
+      > .value {
+        display: contents;
+      }
     }
 
     /* Cards change presentation without remounting row or cell instances. */
     &[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"] {
       max-height: 70dvh;
 
-      > .table-toolbar {
-        .card-selection {
-          display: block;
-        }
+      > .controls > .toolbar.component {
+        --basis-toolbar-grow-basis: 4em;
 
-        .table-controls {
-          --basis-toolbar-grow-basis: 4em;
+        .selection {
+          display: block;
         }
 
         .button.component {
@@ -175,12 +171,12 @@ style('basis:table', css`
           min-width: 40px;
         }
 
-        .table-search {
+        .search {
           min-height: 40px;
         }
       }
 
-      > .table-scroll {
+      > .scroll {
         overflow-x: hidden;
         > table {
           display: block;
@@ -207,63 +203,62 @@ style('basis:table', css`
             }
           }
         }
-      }
-    }
-  }
 
-  :is(.table.editor.component[data-responsive="true"][data-breakpoint="${Breakpoint.Mobile}"])
-    > .table-scroll > table > tbody > tr > :is(td, th) {
-    align-items: baseline;
-    background: transparent;
-    border: none;
-    display: grid;
-    gap: .5em;
-    grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
-    height: auto;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    padding: .3em .4em;
-    position: static;
-    text-align: left;
-    white-space: normal;
-    width: auto;
-    & + :is(td, th) {
-      border-top: 1px solid var(--basis-color-border-subtle);
-    }
-    > .card-label {
-      color: var(--basis-color-foreground-muted);
-      display: block;
-      font-size: .9em;
-      min-width: 0;
-    }
-    > .card-value {
-      display: block;
-      min-width: 0;
-      > .editor {
-        min-width: 0;
-        text-align: left;
-        width: 100%;
-        > .value {
+        & > table > tbody > tr > :is(td, th) {
+          align-items: baseline;
+          background: transparent;
+          border: none;
+          display: grid;
+          gap: .5em;
+          grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+          height: auto;
+          min-width: 0;
           overflow-wrap: anywhere;
+          padding: .3em .4em;
+          position: static;
           text-align: left;
           white-space: normal;
+          width: auto;
+          & + :is(td, th) {
+            border-top: 1px solid var(--basis-color-border-subtle);
+          }
+          > .label {
+            color: var(--basis-color-foreground-muted);
+            display: block;
+            font-size: .9em;
+            min-width: 0;
+          }
+          > .value {
+            display: block;
+            min-width: 0;
+            > .editor {
+              min-width: 0;
+              text-align: left;
+              width: 100%;
+              > .value {
+                overflow-wrap: anywhere;
+                text-align: left;
+                white-space: normal;
+              }
+            }
+          }
+          &[data-card-title="true"] {
+            font-weight: bold;
+            grid-template-columns: minmax(0, 1fr);
+            order: -1;
+            > .label {
+              display: none;
+            }
+          }
+          &[data-empty="true"]:not([data-card-title="true"]) {
+            display: none;
+          }
+          &.table-selection-cell {
+            grid-template-columns: 1fr;
+            justify-items: end;
+          }
         }
       }
-    }
-    &[data-card-title="true"] {
-      font-weight: bold;
-      grid-template-columns: minmax(0, 1fr);
-      order: -1;
-      > .card-label {
-        display: none;
-      }
-    }
-    &[data-empty="true"]:not([data-card-title="true"]) {
-      display: none;
-    }
-    &.table-selection-cell {
-      grid-template-columns: 1fr;
-      justify-items: end;
     }
   }
 `)

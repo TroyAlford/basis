@@ -23,7 +23,7 @@ style('basis:preview', css`
       z-index: -1;
     }
 
-    > .preview-body {
+    > .body {
       max-height: inherit;
       overflow: auto;
       padding: var(--basis-unit-md);

@@ -142,7 +142,7 @@ describe('managed dialog handles', () => {
     const dialog = Dialog.open<string>(<span>Loading</span>)
 
     const rendered = await waitFor(() => node.querySelector<HTMLDialogElement>('dialog'))
-    expect(rendered.querySelectorAll('footer:not(.mobile-dismiss) button')).toHaveLength(0)
+    expect(rendered.querySelectorAll('footer:not([data-mobile-only]) button')).toHaveLength(0)
     expect(rendered.textContent).toContain('Loading')
 
     dialog.update({ content: <span>Loaded!</span> })
@@ -159,7 +159,7 @@ describe('managed dialog handles', () => {
     let attempts = 0
     dialog.update({ onDismissing: () => ++attempts > 1 })
     const rendered = await waitFor(() => node.querySelector<HTMLDialogElement>('dialog'))
-    const close = rendered.querySelector<HTMLButtonElement>('footer.mobile-dismiss button')
+    const close = rendered.querySelector<HTMLButtonElement>('footer[data-mobile-only] button')
     expect(close).toHaveTextContent('Close')
     close.click()
     await waitFor(() => attempts === 1)

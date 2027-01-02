@@ -47,7 +47,7 @@ export interface CollectionFilter {
 export const ACTOR_FIELD_NAME = '$me'
 
 /** A canonical right-hand field reference inside a comparison. */
-export interface FieldOperand {
+interface FieldOperand {
   /** Canonical logical path to the referenced field. */
   readonly $field: string,
 }
@@ -64,15 +64,6 @@ export function isFieldOperand(value: unknown): value is FieldOperand {
   return isPlainRecord(value)
     && Object.keys(value).length === 1
     && typeof value.$field === 'string'
-}
-
-/**
- * Whether an operand is the canonical actor sentinel.
- * @param value - Candidate operand.
- * @returns `true` for `$me`.
- */
-export function isActorOperand(value: unknown): boolean {
-  return value === ACTOR_FIELD_NAME
 }
 
 /** Maximum number of elements accepted in one array operand. */

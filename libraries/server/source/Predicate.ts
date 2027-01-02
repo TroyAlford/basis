@@ -1,13 +1,10 @@
+import { FieldType } from '../../utilities/query/FieldType'
 import { Operator } from '../../utilities/query/Operator'
+import { isPlainRecord, normalizeScalar } from '../../utilities/query/ScalarNormalization'
 import type { ComparisonFilter, Filter } from '../../utilities/query/ScalarPredicate'
 import { ACTOR_FIELD_NAME, assertFieldPath, invalidOperand, isFieldOperand, MAX_ARRAY_OPERAND, SCALAR_FIELD_TYPES, scalarComparisonOperators, scalarOperand, ScalarPredicate } from '../../utilities/query/ScalarPredicate'
 import type { ArrayFieldDefinition, EntityDefinition, QueryFieldDefinition, ScalarFieldDefinition } from './EntityDefinitions'
-import { FieldType } from './FieldType'
-import { isPlainRecord, normalizeJSON, normalizeScalar } from './ScalarNormalization'
-
-export type { CollectionFilter, ComparisonFilter, FieldOperand } from '../../utilities/query/ScalarPredicate'
-export type { Filter, LogicalFilter } from '../../utilities/query/ScalarPredicate'
-export { ACTOR_FIELD_NAME, isActorOperand, isFieldOperand } from '../../utilities/query/ScalarPredicate'
+import { normalizeJSON } from './JSONNormalization'
 
 /** Entity-shaped context used to normalize a collection's inner predicates. */
 export interface CollectionFilterScope {
