@@ -145,6 +145,8 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
   return {
     name: 'markdown',
     setup(build: PluginBuilder) {
+      // Bun.plugin supplies runtime loaders without a build configuration.
+      const browser = build.config?.target === 'browser'
       build.onLoad({ filter: /\.mdx?$/ }, async args => {
         const body = splitFrontMatter(await Bun.file(args.path).text()).body
         const previews = markdownPreviews()
@@ -159,7 +161,7 @@ export function pluginMarkdown(options: MarkdownPluginOptions = {}): BunPlugin {
           ],
         })
         const source = String(compiled) + previews.source()
-        const contents = build.config.target === 'browser' ? browserImports(source, args.path) : source
+        const contents = browser ? browserImports(source, args.path) : source
         return { contents, loader: 'js' }
       })
     },

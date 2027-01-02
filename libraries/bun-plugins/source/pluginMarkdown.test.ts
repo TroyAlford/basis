@@ -1,10 +1,28 @@
 import { tempDirectory } from 'basis/testing'
+import type { PluginBuilder } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pluginMarkdown } from './pluginMarkdown'
 
 describe('pluginMarkdown', () => {
+  test('loads Markdown through the Bun runtime plugin without a build config', async () => {
+    const root = tempDirectory('basis-markdown-runtime-')
+    try {
+      const file = join(root, 'runtime.md')
+      writeFileSync(file, '# Runtime')
+      const loaders: ((args: { path: string }) => Promise<{ contents: string }>)[] = []
+      const runtime = {
+        onLoad: (_filter: unknown, load: typeof loaders[number]) => { loaders.push(load) },
+      } as unknown as PluginBuilder
+      pluginMarkdown().setup(runtime)
+      const result = await loaders[0]?.({ path: file })
+      expect(result?.contents).toContain('Runtime')
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
+  })
+
   test('rewrites source document links to live site routes', async () => {
     const root = tempDirectory('basis-markdown-plugin-')
     const docs = join(root, 'docs')
