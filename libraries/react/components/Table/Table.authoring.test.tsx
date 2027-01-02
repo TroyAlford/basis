@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import * as React from 'react'
 import { render } from '../../testing/render'
 import { Simulate } from '../../testing/Simulate'
+import { OverlayProvider } from '../OverlayProvider/OverlayProvider'
 import { ColumnType } from './Column'
 import { Table } from './Table'
 import { authoredTable } from './TableData'
@@ -82,6 +83,7 @@ describe('Table authoring', () => {
 
   test('keeps ordinary JSX ID columns as data even when repeated or blank', async () => {
     for (const id of ['A-01', null]) {
+      const provider = await render(<OverlayProvider />)
       const rendered = await render<Table<Record<string, unknown>>>(
         <Table>
           <tr><th>ID</th><th>Note</th></tr>
@@ -93,14 +95,15 @@ describe('Table authoring', () => {
       expect(Array.from(instance.current.entries())).toEqual([
         [0, { id, note: 'First' }], [1, { id: 'A-01', note: 'Second' }],
       ])
-      const filter = Array.from(node.querySelectorAll('button')).find(button => button.textContent === 'Filter')
-      filter?.click()
+      node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')?.click()
       await new Promise(resolve => setImmediate(resolve))
-      const input = node.querySelector('input[aria-label="Filter predicate"]') as HTMLInputElement
+      const input = provider.node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Filter predicate"]')
       await Simulate.change(input, "id = 'A-01'")
+      await new Promise(resolve => setImmediate(resolve))
       expect(node.querySelectorAll('tbody tr')).toHaveLength(id ? 2 : 1)
       expect(node.querySelector('tbody tr:last-child')).toHaveTextContent('Second')
       rendered.unmount()
+      provider.unmount()
     }
   })
 
@@ -191,36 +194,38 @@ describe('Table authoring', () => {
     expect(() => authoredTable(<tr><td colSpan={2}>merged</td></tr>)).toThrow('unmerged')
   })
 
-  test('chooses the sort field and direction in one icon-bearing menu', async () => {
+  test('opens table settings from one gear control and applies sorting live', async () => {
+    const provider = await render(<OverlayProvider />)
     const rendered = await render<Table<Row>>(<Table<Row> data={DATA} />)
     const { node } = rendered
-    const trigger = node.querySelector<HTMLButtonElement>('.table-toolbar .dropdown-menu .trigger')
-    expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-sort-by', 'none')
-    const choose = async (label: string) => {
-      trigger?.click()
-      await new Promise(resolve => setImmediate(resolve))
-      const item = Array.from(node.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]'))
-        .find(option => option.textContent === label)
-      expect(item).not.toBeUndefined()
-      item?.click()
-      await new Promise(resolve => setImmediate(resolve))
-    }
-    await choose('score')
+    const gear = node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')
+    expect(gear).not.toBeNull()
+    expect(node.querySelector('.table-toolbar .dropdown-menu')).toBeNull()
+    gear?.click()
+    await new Promise(resolve => setImmediate(resolve))
+    const dialog = provider.node.querySelector('dialog')
+    expect(dialog).toHaveTextContent('Table settings')
+    const trigger = dialog?.querySelector<HTMLButtonElement>('.table-sort .trigger')
+    trigger?.click()
+    await new Promise(resolve => setImmediate(resolve))
+    const field = Array.from(dialog?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
+      .find(option => option.textContent === 'score')
+    field?.click()
+    await new Promise(resolve => setImmediate(resolve))
     expect(node.querySelector('tbody tr')).toHaveTextContent('Alpha')
     expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-direction', 'asc')
-    await choose('Descending')
+    const descending = Array.from(dialog?.querySelectorAll('label') ?? [])
+      .find(label => label.textContent === 'Descending')
+    descending?.querySelector('input')?.click()
+    await new Promise(resolve => setImmediate(resolve))
     expect(node.querySelector('tbody tr')).toHaveTextContent('Zulu')
     expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-direction', 'desc')
-    trigger?.click()
+    expect(dialog?.querySelectorAll('footer button')).toHaveLength(1)
+    dialog?.querySelector<HTMLButtonElement>('footer button')?.click()
     await new Promise(resolve => setImmediate(resolve))
-    const checked = Array.from(node.querySelectorAll('[role="menuitemradio"][aria-checked="true"]'))
-    expect(checked.map(item => item.textContent)).toEqual(['score', 'Descending'])
-    trigger?.click()
-    await new Promise(resolve => setImmediate(resolve))
-    await choose('Clear sort')
-    expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-sort-by', 'none')
-    expect(node.querySelector('button[aria-label="Reverse sort direction"]')).toBeNull()
+    expect(provider.node.querySelector('dialog')).toBeNull()
     rendered.unmount()
+    provider.unmount()
   })
 
   test('pages the sorted and filtered result, leaving all source rows intact', async () => {
@@ -245,20 +250,22 @@ describe('Table authoring', () => {
   })
 
   test('filters data using canonical query source and diagnoses invalid predicates', async () => {
+    const provider = await render(<OverlayProvider />)
     const { instance, node } = await render<Table<Row>>(<Table<Row> data={DATA} />)
-    const filter = Array.from(node.querySelectorAll('button')).find(button => button.textContent === 'Filter')
-    filter?.click()
+    node.querySelector<HTMLButtonElement>('button[aria-label="Table settings"]')?.click()
     await new Promise(resolve => setImmediate(resolve))
-    const input = node.querySelector('input[aria-label="Filter predicate"]') as HTMLInputElement
+    const input = provider.node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Filter predicate"]')
     await Simulate.change(input, 'score >= 10 AND active = false')
     await new Promise(resolve => setImmediate(resolve))
     expect(node.querySelectorAll('tbody tr')).toHaveLength(1)
     expect(node.querySelector('tbody tr')).toHaveTextContent('Zulu')
     await Simulate.change(input, 'unknown >= 1')
     await new Promise(resolve => setImmediate(resolve))
+    expect(provider.node.querySelector('[role="alert"]')).toHaveTextContent('Unknown local field')
     expect(node.querySelector('[role="alert"]')).toHaveTextContent('Unknown local field')
     expect(node.querySelectorAll('tbody tr')).toHaveLength(0)
     expect(instance.current.size).toBe(2)
+    provider.unmount()
   })
 
 })

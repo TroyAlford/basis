@@ -3,20 +3,19 @@ import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
 import type { RowFieldType } from '../../../utilities/query/RowPredicate'
 import { compileRowPredicate, rowScalar } from '../../../utilities/query/RowPredicate'
 import type { PathOf } from '../../../utilities/types/PathOf'
+import { Gear } from '../../icons/Gear'
 import { Search } from '../../icons/Search'
-import { Sort } from '../../icons/Sort'
-import { TriangleDown } from '../../icons/TriangleDown'
 import { TriangleLeft } from '../../icons/TriangleLeft'
 import { TriangleRight } from '../../icons/TriangleRight'
 import type { IResponsive } from '../../mixins/Responsive'
 import { Responsive } from '../../mixins/Responsive'
+import { Intent } from '../../types/Intent'
 import { Pin } from '../../types/Pin'
-import { SortBy } from '../../types/SortBy'
 import { SortDirection } from '../../types/SortDirection'
 import { TextAlign } from '../../types/TextAlign'
 import { Button } from '../Button/Button'
-import { DropdownMenu } from '../DropdownMenu/DropdownMenu'
 import { Editor } from '../Editor/Editor'
+import { Dialog } from '../OverlayProvider/Dialog'
 import { TextEditor } from '../TextEditor/TextEditor'
 import { Toolbar } from '../Toolbar/Toolbar'
 import { Cell } from './Cell'
@@ -27,6 +26,8 @@ import type { SelectionContextValue, TableKey, TableState } from './Selection'
 import { SELECTION_COLUMN_WIDTH, SELECTION_FIELD, SelectionCell, SelectionContext, SelectionHeader } from './Selection'
 import type { AuthoredTable } from './TableData'
 import { authoredTable, cellText, dataColumns } from './TableData'
+import type { TableConfiguration } from './TableSettings'
+import { TableSettings } from './TableSettings'
 
 import './Table.styles.ts'
 
@@ -81,7 +82,6 @@ interface State<T extends object> {
   current: Map<TableKey, T>,
   /** Whether the last normalization required explicit row keys. */
   enableRowSelection?: boolean,
-  filterOpen: boolean,
   /** Source of the normalized rows, retained to avoid consuming an iterator twice. */
   input?: TableRows<T>,
   /** Effective row key field used during normalization. */
@@ -122,7 +122,6 @@ export class Table<T extends object = { id: string }>
       columns: new Map(),
       current,
       enableRowSelection: this.props.enableRowSelection,
-      filterOpen: false,
       input: base.current,
       keyField: this.props.idField ?? this.props.keyField,
       offset: 0,
@@ -363,16 +362,50 @@ export class Table<T extends object = { id: string }>
   }
 
   private handleColumnChange = (change: ColumnProps<T, PathOf<T>>) => {
+    this.applyConfiguration({
+      predicate: this.state.predicate,
+      sortDirection: change.sortDirection ?? SortDirection.Asc,
+      sortField: change.sortDirection ? String(change.field) : null,
+    })
+  }
+
+  private applyConfiguration = (configuration: TableConfiguration): void => {
     void this.setState(({ columns }) => {
       const next = new Map(columns)
       for (const [field, state] of columns) {
-        const sortDirection = field === change.field ? change.sortDirection : null
+        const sortDirection = String(field) === configuration.sortField ? configuration.sortDirection : null
         if (state.column.sortDirection !== sortDirection) {
           next.set(field, { ...state, column: { ...state.column, sortDirection } })
         }
       }
-      return { columns: next, offset: 0 }
+      return { columns: next, offset: 0, predicate: configuration.predicate }
     }, this.scrollToStart)
+  }
+
+  private openSettings = (): void => {
+    const columns = this.columns
+    const sorted = columns.find(column => column.sortDirection)
+    void Dialog.open({
+      buttons: [{ intent: Intent.Primary, label: 'Done', value: true }],
+      content: (
+        <TableSettings
+          columns={columns.map(column => ({
+            field: String(column.field),
+            label: this.columnLabel(column),
+            sortBy: column.sortBy ?? columnDefaults(column.type ?? ColumnType.Text).sortBy,
+            sortable: Boolean(column.sortable),
+            type: this.fieldType(column),
+          }))}
+          initialValue={{
+            predicate: this.state.predicate,
+            sortDirection: sorted?.sortDirection ?? SortDirection.Asc,
+            sortField: sorted ? String(sorted.field) : null,
+          }}
+          onChange={this.applyConfiguration}
+        />
+      ),
+      title: 'Table settings',
+    })
   }
 
   get columns(): ColumnProps<T, PathOf<T>>[] {
@@ -420,11 +453,6 @@ export class Table<T extends object = { id: string }>
   }
 
   private toolbar(columns: ColumnProps<T, PathOf<T>>[], page: TablePage<T>): React.ReactNode {
-    const sorted = columns.find(column => column.sortDirection)
-    const sortable = columns.filter(column => column.sortable)
-    const iconType = sorted ? sorted.sortBy ?? columnDefaults(sorted.type ?? ColumnType.Text).sortBy : SortBy.None
-    const direction = sorted?.sortDirection ?? undefined
-    const sortTitle = sorted ? direction === SortDirection.Desc ? 'Sort descending:' : 'Sort ascending:' : undefined
     const pageSize = this.props.pageSize
     const count = this.props.pageSize
       ? `${page.$matched ? page.offset + 1 : 0}–${page.offset + page.items.length} of ${page.$matched}`
@@ -437,66 +465,20 @@ export class Table<T extends object = { id: string }>
           <TextEditor
             className="table-search"
             label="Search rows"
-            placeholder="Search rows…"
+            placeholder="Search…"
             prefix={<Search aria-hidden="true" />}
             selectOnFocus={false}
             value={this.state.search}
             onChange={search => this.setState({ offset: 0, search }, this.scrollToStart)}
           />
-          {sortable.length > 0 && (
-            <DropdownMenu
-              className="table-sort"
-              trigger={(
-                <>
-                  <Sort
-                    aria-hidden={!sorted}
-                    direction={direction}
-                    sortBy={iconType}
-                    title={sortTitle}
-                  />
-                  <span className="sort-label">{sorted ? this.columnLabel(sorted) : 'Sort'}</span>
-                  <TriangleDown filled aria-hidden="true" className="sort-caret" />
-                </>
-              )}
-            >
-              {sortable.map(column => (
-                <DropdownMenu.Item
-                  key={column.field}
-                  aria-checked={column.field === sorted?.field}
-                  role="menuitemradio"
-                  onActivate={() => this.handleColumnChange({ ...column, sortDirection: SortDirection.Asc })}
-                >
-                  {this.columnLabel(column)}
-                </DropdownMenu.Item>
-              ))}
-              {sorted && <DropdownMenu.Divider />}
-              {sorted && [SortDirection.Asc, SortDirection.Desc].map(sortDirection => (
-                <DropdownMenu.Item
-                  key={sortDirection}
-                  aria-checked={direction === sortDirection}
-                  role="menuitemradio"
-                  onActivate={() => this.handleColumnChange({ ...sorted, sortDirection })}
-                >
-                  <Sort aria-hidden="true" direction={sortDirection} sortBy={iconType} />
-                  {sortDirection === SortDirection.Asc ? 'Ascending' : 'Descending'}
-                </DropdownMenu.Item>
-              ))}
-              {sorted && <DropdownMenu.Divider />}
-              {sorted && (
-                <DropdownMenu.Item
-                  onActivate={() => this.handleColumnChange({ ...sorted, sortDirection: null })}
-                >
-                  Clear sort
-                </DropdownMenu.Item>
-              )}
-            </DropdownMenu>
-          )}
           <Button
-            aria-expanded={this.state.filterOpen}
-            aria-pressed={this.state.filterOpen}
-            onActivate={() => this.setState({ filterOpen: !this.state.filterOpen })}
+            aria-label="Table settings"
+            className="table-settings-trigger"
+            data-active={!!this.state.predicate || columns.some(column => column.sortDirection)}
+            title="Table settings"
+            onActivate={this.openSettings}
           >
-            {this.state.predicate ? 'Filter •' : 'Filter'}
+            <Gear aria-hidden="true" />
           </Button>
           {this.props.enableRowSelection && this.responsive && (
             <div className="card-selection"><SelectionHeader /></div>
@@ -523,21 +505,6 @@ export class Table<T extends object = { id: string }>
             )}
           </Toolbar.Group>
         </Toolbar>
-        {this.state.filterOpen && (
-          <div className="table-filter">
-            <TextEditor
-              className="table-predicate"
-              invalid={!!page.diagnostic}
-              label="Filter predicate"
-              placeholder="field >= 10 AND active = true"
-              selectOnFocus={false}
-              value={this.state.predicate}
-              onChange={predicate => this.setState({ offset: 0, predicate }, this.scrollToStart)}
-            />
-            <Button onActivate={() => this.setState({ offset: 0, predicate: '', search: '' }, this.scrollToStart)}>Clear filters</Button>
-            <small className="table-fields">Fields: {columns.map(column => String(column.field)).join(', ')}</small>
-          </div>
-        )}
         {page.diagnostic && <small role="alert">{page.diagnostic}</small>}
       </div>
     )

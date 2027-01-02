@@ -1,4 +1,4 @@
-import { Breakpoint } from '../../mixins/Responsive'
+import { Breakpoint, DEFAULT_BREAKPOINTS } from '../../mixins/Responsive'
 import { Pin } from '../../types/Pin'
 import { css, style } from '../../utilities/style'
 
@@ -87,23 +87,6 @@ style('basis:table', css`
         position: relative;
         z-index: 3;
 
-        .table-filter {
-          align-items: center;
-          display: flex;
-          flex-wrap: wrap;
-          gap: .4em;
-          margin-top: .5em;
-          > .table-predicate {
-            flex: 1 1 15em;
-            min-width: 0;
-          }
-          > .table-fields {
-            color: var(--basis-color-foreground-muted);
-            flex-basis: 100%;
-            overflow-wrap: anywhere;
-          }
-        }
-
         .table-controls {
           --basis-toolbar-gap: .4em;
 
@@ -123,46 +106,14 @@ style('basis:table', css`
           }
         }
 
-        .table-sort {
-          > .trigger {
-            gap: .25em;
-            max-width: 100%;
+        .table-settings-trigger.button.component {
+          --basis-icon-size: 1.25em;
+          padding: 0;
+          width: 2em;
 
-            > .sort {
-              --basis-icon-size: 1.2em;
-              flex-shrink: 0;
-            }
-
-            > .sort-caret {
-              --basis-icon-size: .8em;
-              flex-shrink: 0;
-            }
-
-            > .sort-label {
-              min-width: 0;
-              overflow: hidden;
-              text-overflow: ellipsis;
-            }
+          &[data-active="true"] {
+            background-color: var(--basis-color-selection);
           }
-
-          > .popup-menu {
-            max-height: min(60dvh, 24em);
-            overflow-y: auto;
-          }
-
-          .menu-item.component {
-            gap: .4em;
-
-            &[aria-checked="true"] {
-              background-color: var(--basis-color-selection);
-            }
-          }
-        }
-
-        .table-controls > .track > .item:has(> .table-sort),
-        .table-sort {
-          max-width: 100%;
-          min-width: 0;
         }
 
         .table-search {
@@ -231,7 +182,7 @@ style('basis:table-cards', css`
       }
 
       .table-controls > .track > .item:has(> .table-search) {
-        flex-basis: 100%;
+        flex-basis: 4em;
       }
 
       .button.component {
@@ -239,7 +190,7 @@ style('basis:table-cards', css`
         min-width: 40px;
       }
 
-      .table-search, .table-predicate, .table-sort .menu-item.component {
+      .table-search {
         min-height: 40px;
       }
     }
@@ -337,6 +288,66 @@ style('basis:table-card-fields', css`
     &.table-selection-cell {
       grid-template-columns: 1fr;
       justify-items: end;
+    }
+  }
+`)
+
+style('basis:table-settings', css`
+  .table-settings.editor.component {
+    display: grid;
+    gap: var(--basis-unit-md);
+    max-width: 100%;
+    width: 26em;
+
+    > .settings-section {
+      align-items: stretch;
+      display: flex;
+      flex-direction: column;
+      gap: var(--basis-unit-sm);
+      min-width: 0;
+
+      > .button.component {
+        align-self: flex-start;
+        padding-inline: var(--basis-unit-sm);
+      }
+    }
+
+    .table-fields {
+      color: var(--basis-color-foreground-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .table-sort {
+      > .trigger {
+        gap: .4em;
+        justify-content: flex-start;
+        min-height: 2em;
+        padding-inline: var(--basis-unit-sm);
+        width: 100%;
+
+        > .sort-caret {
+          --basis-icon-size: .8em;
+          margin-left: auto;
+        }
+      }
+
+      > .popup-menu {
+        max-height: min(60dvh, 24em);
+        overflow-y: auto;
+      }
+
+      .menu-item.component[aria-checked="true"] {
+        background-color: var(--basis-color-selection);
+      }
+    }
+  }
+
+  @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px) {
+    .table-settings.editor.component {
+      width: 100%;
+      .button.component, .table-sort .menu-item.component, .option-group-item {
+        min-height: 44px;
+      }
     }
   }
 `)

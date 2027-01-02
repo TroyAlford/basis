@@ -170,6 +170,7 @@ export class DialogDocs extends DocumentationPage<State> {
         <section>
           {DialogDocs.introduction}
           <p>Dialogs and <Router.Link to="/components/notification">Notification</Router.Link> share one provider-owned lifecycle: a stable id, mutable options, exactly one terminal transition, callback dispatch, and cleanup. The renderers stay type-specific: dialogs use native modal stacking and focus; notifications use independent live regions.</p>
+          <p>On phone-sized viewports, the same native dialog fills the visual viewport, including when the software keyboard reduces the visible screen. Its header and footer stay in place while the body scrolls. Safe-area insets protect the actions, and an active input is scrolled back into view when the visible viewport changes. Desktop dialogs retain their ordinary centered layout.</p>
         </section>
         <section>
           <h2>Managed handles</h2>
