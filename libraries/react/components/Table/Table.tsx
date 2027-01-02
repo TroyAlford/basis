@@ -3,9 +3,15 @@ import { clone, deepEquals, get, set, sortBy } from '../../../utilities'
 import type { RowFieldType } from '../../../utilities/query/RowPredicate'
 import { compileRowPredicate, rowScalar } from '../../../utilities/query/RowPredicate'
 import type { PathOf } from '../../../utilities/types/PathOf'
+import { Search } from '../../icons/Search'
+import { Sort } from '../../icons/Sort'
+import { TriangleDown } from '../../icons/TriangleDown'
+import { TriangleLeft } from '../../icons/TriangleLeft'
+import { TriangleRight } from '../../icons/TriangleRight'
 import type { IResponsive } from '../../mixins/Responsive'
 import { Responsive } from '../../mixins/Responsive'
 import { Pin } from '../../types/Pin'
+import { SortBy } from '../../types/SortBy'
 import { SortDirection } from '../../types/SortDirection'
 import { TextAlign } from '../../types/TextAlign'
 import { Button } from '../Button/Button'
@@ -15,7 +21,7 @@ import { TextEditor } from '../TextEditor/TextEditor'
 import { Toolbar } from '../Toolbar/Toolbar'
 import { Cell } from './Cell'
 import type { ColumnProps } from './Column'
-import { Column, ColumnType } from './Column'
+import { Column, columnDefaults, ColumnType } from './Column'
 import { HeaderCell } from './HeaderCell'
 import type { SelectionContextValue, TableKey, TableState } from './Selection'
 import { SELECTION_COLUMN_WIDTH, SELECTION_FIELD, SelectionCell, SelectionContext, SelectionHeader } from './Selection'
@@ -416,63 +422,106 @@ export class Table<T extends object = { id: string }>
   private toolbar(columns: ColumnProps<T, PathOf<T>>[], page: TablePage<T>): React.ReactNode {
     const sorted = columns.find(column => column.sortDirection)
     const sortable = columns.filter(column => column.sortable)
+    const iconType = sorted ? sorted.sortBy ?? columnDefaults(sorted.type ?? ColumnType.Text).sortBy : SortBy.None
+    const direction = sorted?.sortDirection ?? undefined
+    const sortTitle = sorted ? direction === SortDirection.Desc ? 'Sort descending:' : 'Sort ascending:' : undefined
     const pageSize = this.props.pageSize
     const count = this.props.pageSize
       ? `${page.$matched ? page.offset + 1 : 0}–${page.offset + page.items.length} of ${page.$matched}`
       : String(page.$matched)
     const total = page.$total !== page.$matched ? ` (of ${page.$total} total)` : ''
-    const rowCount = `${count}${total} rows`
+    const rowCount = pageSize ? `${count}${total}` : `${count}${total} rows`
     return (
       <div className="table-toolbar">
         <Toolbar wrap aria-label="Table controls" className="table-controls">
-          {sortable.length > 0 && (
-            <Toolbar.Group>
-              <DropdownMenu trigger={`Sort: ${sorted ? this.columnLabel(sorted) : 'None'}`}>
-                {sortable.map(column => (
-                  <DropdownMenu.Item
-                    key={column.field}
-                    onActivate={() => this.handleColumnChange({ ...column, sortDirection: SortDirection.Asc })}
-                  >
-                    {this.columnLabel(column)}
-                  </DropdownMenu.Item>
-                ))}
-                {sorted && (
-                  <DropdownMenu.Item
-                    onActivate={() => this.handleColumnChange({ ...sorted, sortDirection: null })}
-                  >
-                    Clear sort
-                  </DropdownMenu.Item>
-                )}
-              </DropdownMenu>
-              <Button
-                aria-label="Reverse sort direction"
-                disabled={!sorted}
-                onActivate={() => sorted && this.handleColumnChange({
-                  ...sorted,
-                  sortDirection: sorted.sortDirection === SortDirection.Asc ? SortDirection.Desc : SortDirection.Asc,
-                })}
-              >
-                {sorted?.sortDirection === SortDirection.Desc ? '↓' : '↑'}
-              </Button>
-            </Toolbar.Group>
-          )}
-          <Button
-            aria-expanded={this.state.filterOpen}
-            onActivate={() => this.setState({ filterOpen: !this.state.filterOpen })}
-          >
-            {this.state.predicate ? 'Filter •' : 'Filter'}
-          </Button>
           <TextEditor
             className="table-search"
             label="Search rows"
             placeholder="Search rows…"
+            prefix={<Search aria-hidden="true" />}
             selectOnFocus={false}
             value={this.state.search}
             onChange={search => this.setState({ offset: 0, search }, this.scrollToStart)}
           />
+          {sortable.length > 0 && (
+            <DropdownMenu
+              className="table-sort"
+              trigger={(
+                <>
+                  <Sort
+                    aria-hidden={!sorted}
+                    direction={direction}
+                    sortBy={iconType}
+                    title={sortTitle}
+                  />
+                  <span className="sort-label">{sorted ? this.columnLabel(sorted) : 'Sort'}</span>
+                  <TriangleDown filled aria-hidden="true" className="sort-caret" />
+                </>
+              )}
+            >
+              {sortable.map(column => (
+                <DropdownMenu.Item
+                  key={column.field}
+                  aria-checked={column.field === sorted?.field}
+                  role="menuitemradio"
+                  onActivate={() => this.handleColumnChange({ ...column, sortDirection: SortDirection.Asc })}
+                >
+                  {this.columnLabel(column)}
+                </DropdownMenu.Item>
+              ))}
+              {sorted && <DropdownMenu.Divider />}
+              {sorted && [SortDirection.Asc, SortDirection.Desc].map(sortDirection => (
+                <DropdownMenu.Item
+                  key={sortDirection}
+                  aria-checked={direction === sortDirection}
+                  role="menuitemradio"
+                  onActivate={() => this.handleColumnChange({ ...sorted, sortDirection })}
+                >
+                  <Sort aria-hidden="true" direction={sortDirection} sortBy={iconType} />
+                  {sortDirection === SortDirection.Asc ? 'Ascending' : 'Descending'}
+                </DropdownMenu.Item>
+              ))}
+              {sorted && <DropdownMenu.Divider />}
+              {sorted && (
+                <DropdownMenu.Item
+                  onActivate={() => this.handleColumnChange({ ...sorted, sortDirection: null })}
+                >
+                  Clear sort
+                </DropdownMenu.Item>
+              )}
+            </DropdownMenu>
+          )}
+          <Button
+            aria-expanded={this.state.filterOpen}
+            aria-pressed={this.state.filterOpen}
+            onActivate={() => this.setState({ filterOpen: !this.state.filterOpen })}
+          >
+            {this.state.predicate ? 'Filter •' : 'Filter'}
+          </Button>
           {this.props.enableRowSelection && this.responsive && (
             <div className="card-selection"><SelectionHeader /></div>
           )}
+          <Toolbar.Group className="table-page">
+            <small aria-live="polite" className="table-count">{rowCount}</small>
+            {pageSize !== undefined && (
+              <>
+                <Button
+                  aria-label="Previous page"
+                  disabled={page.offset === 0}
+                  onActivate={() => this.setState({ offset: Math.max(0, page.offset - pageSize) }, this.scrollToStart)}
+                >
+                  <TriangleLeft filled aria-hidden="true" />
+                </Button>
+                <Button
+                  aria-label="Next page"
+                  disabled={page.offset + page.items.length >= page.$matched}
+                  onActivate={() => this.setState({ offset: page.offset + pageSize }, this.scrollToStart)}
+                >
+                  <TriangleRight filled aria-hidden="true" />
+                </Button>
+              </>
+            )}
+          </Toolbar.Group>
         </Toolbar>
         {this.state.filterOpen && (
           <div className="table-filter">
@@ -490,25 +539,6 @@ export class Table<T extends object = { id: string }>
           </div>
         )}
         {page.diagnostic && <small role="alert">{page.diagnostic}</small>}
-        <div className="table-page">
-          <small aria-live="polite" className="table-count">{rowCount}</small>
-          {this.props.pageSize !== undefined && (
-            <>
-              <Button
-                aria-label="Previous page"
-                disabled={page.offset === 0}
-                onActivate={() => this.setState({ offset: Math.max(0, page.offset - pageSize) }, this.scrollToStart)}
-              >‹
-              </Button>
-              <Button
-                aria-label="Next page"
-                disabled={page.offset + page.items.length >= page.$matched}
-                onActivate={() => this.setState({ offset: page.offset + pageSize }, this.scrollToStart)}
-              >›
-              </Button>
-            </>
-          )}
-        </div>
       </div>
     )
   }

@@ -191,6 +191,38 @@ describe('Table authoring', () => {
     expect(() => authoredTable(<tr><td colSpan={2}>merged</td></tr>)).toThrow('unmerged')
   })
 
+  test('chooses the sort field and direction in one icon-bearing menu', async () => {
+    const rendered = await render<Table<Row>>(<Table<Row> data={DATA} />)
+    const { node } = rendered
+    const trigger = node.querySelector<HTMLButtonElement>('.table-toolbar .dropdown-menu .trigger')
+    expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-sort-by', 'none')
+    const choose = async (label: string) => {
+      trigger?.click()
+      await new Promise(resolve => setImmediate(resolve))
+      const item = Array.from(node.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]'))
+        .find(option => option.textContent === label)
+      expect(item).not.toBeUndefined()
+      item?.click()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    await choose('score')
+    expect(node.querySelector('tbody tr')).toHaveTextContent('Alpha')
+    expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-direction', 'asc')
+    await choose('Descending')
+    expect(node.querySelector('tbody tr')).toHaveTextContent('Zulu')
+    expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-direction', 'desc')
+    trigger?.click()
+    await new Promise(resolve => setImmediate(resolve))
+    const checked = Array.from(node.querySelectorAll('[role="menuitemradio"][aria-checked="true"]'))
+    expect(checked.map(item => item.textContent)).toEqual(['score', 'Descending'])
+    trigger?.click()
+    await new Promise(resolve => setImmediate(resolve))
+    await choose('Clear sort')
+    expect(trigger?.querySelector('svg.sort')).toHaveAttribute('data-sort-by', 'none')
+    expect(node.querySelector('button[aria-label="Reverse sort direction"]')).toBeNull()
+    rendered.unmount()
+  })
+
   test('pages the sorted and filtered result, leaving all source rows intact', async () => {
     const rows = [...DATA, { active: false, name: 'Foxtrot', score: 7 }]
     const { instance, node } = await render<Table<Row>>(<Table<Row> data={rows} pageSize={1} />)

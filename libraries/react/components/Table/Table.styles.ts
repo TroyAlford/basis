@@ -104,27 +104,91 @@ style('basis:table', css`
           }
         }
 
-        .table-controls > .track > .item:has(> .table-search) {
-          flex: 1 1 10em;
+        .table-controls {
+          --basis-toolbar-gap: .4em;
+
+          > .track > .item {
+            &:has(> .table-search) {
+              flex: 1 1 10em;
+              min-width: 0;
+            }
+            &:has(> .table-page) {
+              margin-left: auto;
+            }
+          }
+
+          .button.component {
+            min-height: 2em;
+            padding-inline: .55em;
+          }
+        }
+
+        .table-sort {
+          > .trigger {
+            gap: .25em;
+            max-width: 100%;
+
+            > .sort {
+              --basis-icon-size: 1.2em;
+              flex-shrink: 0;
+            }
+
+            > .sort-caret {
+              --basis-icon-size: .8em;
+              flex-shrink: 0;
+            }
+
+            > .sort-label {
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+            }
+          }
+
+          > .popup-menu {
+            max-height: min(60dvh, 24em);
+            overflow-y: auto;
+          }
+
+          .menu-item.component {
+            gap: .4em;
+
+            &[aria-checked="true"] {
+              background-color: var(--basis-color-selection);
+            }
+          }
+        }
+
+        .table-controls > .track > .item:has(> .table-sort),
+        .table-sort {
+          max-width: 100%;
           min-width: 0;
         }
 
         .table-search {
+          --basis-prefix-suffix-background: transparent;
+          --basis-prefix-suffix-border: 0;
+          min-height: 2em;
           min-width: 0;
           width: 100%;
+
+          > .value {
+            min-width: 0;
+          }
         }
 
         .table-page {
-          align-items: center;
-          display: flex;
-          gap: .4em;
-          margin-top: .3em;
+          --basis-toolbar-group-gap: .3em;
+
+          > .button.component {
+            padding: 0;
+            width: 2em;
+          }
         }
 
         .table-count {
           color: var(--basis-color-foreground-muted);
-          display: block;
-          margin-top: .3em;
+          white-space: nowrap;
         }
 
         .card-selection {
@@ -166,12 +230,16 @@ style('basis:table-cards', css`
         display: block;
       }
 
-      .button.component {
-        min-height: 40px;
-        min-width: 32px;
+      .table-controls > .track > .item:has(> .table-search) {
+        flex-basis: 100%;
       }
 
-      .table-search, .table-predicate {
+      .button.component {
+        min-height: 40px;
+        min-width: 40px;
+      }
+
+      .table-search, .table-predicate, .table-sort .menu-item.component {
         min-height: 40px;
       }
     }

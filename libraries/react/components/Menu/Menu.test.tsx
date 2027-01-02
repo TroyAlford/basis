@@ -87,6 +87,24 @@ describe('Menu', () => {
     expect(document.activeElement).toBe(first)
   })
 
+  test('keeps named menu item subclasses in the shared navigation and style contract', async () => {
+    class NamedItem extends Menu.Item {
+      static displayName = 'NamedItem'
+    }
+    const rendered = await render(<Menu><NamedItem>First</NamedItem><Menu.Item>Last</Menu.Item></Menu>)
+    const { node, root } = rendered
+    document.body.appendChild(root)
+    const [first, last] = node.querySelectorAll<HTMLElement>('li')
+    expect(first.classList.contains('menu-item')).toBe(true)
+    first.focus()
+    first.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: Keyboard.ArrowDown }))
+    expect(document.activeElement).toBe(last)
+    last.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: Keyboard.ArrowDown }))
+    expect(document.activeElement).toBe(first)
+    rendered.unmount()
+    root.remove()
+  })
+
   test('supports Menu.Divider', async () => {
     const { node } = await render(
       <Menu>

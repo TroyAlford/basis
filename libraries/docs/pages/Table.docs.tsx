@@ -385,7 +385,7 @@ export class TableDocs extends DocumentationPage<Record<string, never>> {
         <Section title="Responsive data tables">
           <p>Give Table plain data or ordinary JSX rows. Both forms normalize to the same keyed rows and column descriptors used by TypedTable. A data table measures its own container using Responsive: below the mobile breakpoint, each row becomes a card with labeled fields. At wider widths it uses the normal table. No viewport switch or second set of rows is needed.</p>
           <TableResponsiveExample />
-          <p>Try sorting by Power, filtering with <code>faction = &apos;Explorers&apos;</code>, then switch the container from Desktop to Mobile. The toolbar stays above the scrolling rows; sorting, filtering, search and paging are shared in both layouts.</p>
+          <p>Try sorting by Power and choosing Ascending or Descending from the same sort menu, filtering with <code>faction = &apos;Explorers&apos;</code>, then switch the container from Desktop to Mobile. The toolbar stays above the scrolling rows; sorting, filtering, search and paging are shared in both layouts.</p>
           {Code.format(`
             import { Table } from 'basis/react'
 
