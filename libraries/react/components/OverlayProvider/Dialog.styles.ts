@@ -67,14 +67,10 @@ style('basis:dialog', css`
         color: var(--basis-color-success-contrast);
       }
     }
-  }
-`)
 
-/** Mobile dialogs follow the visual viewport, not the layout viewport beneath the soft keyboard. */
-style('basis:dialog-mobile', css`
-  @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px),
-    (pointer: coarse) and (max-height: ${DEFAULT_BREAKPOINTS.mobile}px) {
-    .dialog.component {
+    /* Mobile dialogs follow the visual viewport, not the layout viewport beneath the soft keyboard. */
+    @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px),
+      (pointer: coarse) and (max-height: ${DEFAULT_BREAKPOINTS.mobile}px) {
       border: none;
       border-radius: 0;
       gap: 0;

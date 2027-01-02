@@ -35,6 +35,7 @@ const alignLine = (raw: string, depth: number): string => raw.replace(/\n[ \t]*$
  */
 const visitor = (primary: boolean) => (root: Root, result: stylelint.PostcssResult): void => {
   if (!validateOptions(result, ruleName, { actual: primary, possible: [true] })) return
+  const document = root.parent?.source?.input.css
 
   /**
    * Check the last line of a raw leading or trailing whitespace segment.
@@ -67,13 +68,38 @@ const visitor = (primary: boolean) => (root: Root, result: stylelint.PostcssResu
   const checkSelector = (node: Rule, depth: number): void => {
     const raw = node.raws.selector?.value === node.selector ? node.raws.selector.raw : node.selector
     if (!raw.includes('\n')) return
+
+    /*
+     * TS expressions are opaque to the CSS selector parser. Mask the exact
+     * interpolation spans from our custom syntax before parsing, then restore
+     * their original bytes instead of interpreting their quotes or whitespace.
+     */
+    let selectorText = raw
+    const expressions = new Map<string, string>()
+    if (raw.includes('${')) {
+      const start = node.source?.start?.offset
+      if (start === undefined || document?.slice(start, start + raw.length) !== raw) return
+      const ranges = root.raws.styledInterpolationRanges as { end: number, start: number }[] | undefined
+      for (const range of (ranges ?? []).slice().reverse()) {
+        if (range.start < start || range.end > start + raw.length) continue
+        const marker = `basis-interpolation-${expressions.size}-placeholder`
+        if (raw.includes(marker)) return
+        const from = range.start - start
+        const to = range.end - start
+        expressions.set(marker, raw.slice(from, to))
+        selectorText = selectorText.slice(0, from) + marker + selectorText.slice(to)
+      }
+      if (!expressions.size || selectorText.includes('${')) return
+    }
     let parsed: selectorParser.Root
     try {
-      parsed = selectorParser().astSync(raw)
+      parsed = selectorParser().astSync(selectorText)
     } catch {
       // Interpolated selectors that are not parseable until runtime are opaque.
       return
     }
+    // Never rewrite syntax that the selector parser cannot round-trip losslessly.
+    if (parsed.toString() !== selectorText) return
     /*
      * Restrict the recursive selector-parser types to the mutable whitespace
      * surface used here; Bun's checker otherwise expands the recursive node union.
@@ -97,7 +123,8 @@ const visitor = (primary: boolean) => (root: Root, result: stylelint.PostcssResu
         }
       }
     }
-    const fixed = parsed.toString()
+    let fixed = parsed.toString()
+    for (const [marker, expression] of expressions) fixed = fixed.replaceAll(marker, () => expression)
     if (fixed === raw) return
     report({
       fix: () => {
@@ -133,7 +160,6 @@ const visitor = (primary: boolean) => (root: Root, result: stylelint.PostcssResu
    * A nested css template is interpolated at the enclosing CSS indentation;
    * a standalone template begins one level inside its TypeScript line.
    */
-  const document = root.parent?.source?.input.css
   const offset = root.raws.styledSyntaxRangeStart
   const line = typeof document === 'string' && typeof offset === 'number'
     ? document.slice(0, offset).split('\n').at(-1) ?? ''

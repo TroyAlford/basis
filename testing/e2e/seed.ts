@@ -1,5 +1,6 @@
-import { PostgresDatabase, quoteIdentifier } from '../../libraries/server/source/Database'
+import { PostgresDatabase } from '../../libraries/server/source/Database'
 import { ADMIN_ROLE_ID } from '../../libraries/server/source/Graph'
+import { quoteIdentifier } from '../../libraries/server/source/PostgresTypes'
 import { preparedE2E } from '../../libraries/testing/e2eEnvironment'
 import { fixtureRows, referenceGraph } from './graph'
 

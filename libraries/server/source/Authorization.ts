@@ -4,8 +4,6 @@ import type { Database, OwnerDatabase } from './Database'
 import type { Graph } from './Graph'
 import { Action, ADMIN_ROLE_ID, PUBLIC_ROLE_ID } from './Graph'
 
-export { Action } from './Graph'
-
 /** Options used to construct the authorization capability. */
 export interface AuthorizationOptions {
   /** The server-owned database capability. */

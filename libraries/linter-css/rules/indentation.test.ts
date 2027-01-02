@@ -74,12 +74,45 @@ describe('basis/indentation', () => {
     expect(after.warnings).toHaveLength(0)
   })
 
+  test('preserves quoted TypeScript expressions while aligning selector lists', async () => {
+    const input = [
+      '  .panel.component {',
+      '    [data-state="${condition ? "a" : "b"}"][data-label="${label ?? "$&"}"],',
+      '          > .body {',
+      '      color: red;',
+      '    }',
+      '  }',
+    ].join('\n')
+    const expected = input.replace('          > .body', '    > .body')
+    const config = createConfig()
+    const after = await lintStyles(input, { config, fix: true })
+    expect(after.fixed).toBe(stylesModule(expected))
+    expect(after.warnings).toHaveLength(0)
+    expect((await lintStyles(expected, { config, fix: true })).fixed).toBe(stylesModule(expected))
+  })
+
+  test('preserves the native attribute suffix matcher while aligning selectors', async () => {
+    const input = [
+      '  .panel.component {',
+      '    [data-file$=".png"],',
+      '          > .body {',
+      '      color: red;',
+      '    }',
+      '  }',
+    ].join('\n')
+    const expected = input.replace('          > .body', '    > .body')
+    const after = await lintStyles(input, { config: createConfig(), fix: true })
+    expect(after.fixed).toBe(stylesModule(expected))
+    expect(after.warnings).toHaveLength(0)
+  })
+
   test('formats embedded CSS templates at the surrounding indentation', async () => {
     const input = [
       '  .panel.component {',
       '    ${css`',
       '       &:hover {',
       '        color: red;',
+      '        content: "$&";',
       '       }',
       '    `}',
       '  }',
@@ -89,6 +122,7 @@ describe('basis/indentation', () => {
       '    ${css`',
       '    &:hover {',
       '      color: red;',
+      '      content: "$&";',
       '    }',
       '    `}',
       '  }',

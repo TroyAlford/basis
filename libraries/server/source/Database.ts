@@ -11,12 +11,9 @@ import { currentExecution, ExecutionAssociationError, registerExecution, removeE
 import { ManagedPostgresService } from './ManagedPostgresService'
 import type { MutationDatabase } from './Mutation'
 import { assertOutsideSavepoint, MutationLifecycle, mutationRunner, runSavepoint, validateTransactionState } from './Mutation'
-export { runSavepoint } from './Mutation'
 import { compilePolymorphicQuery } from './PolymorphicQuery'
 import { quoteIdentifier } from './PostgresTypes'
-export { managedDatabaseIdentity } from './ManagedPostgresService'
 import type { OrderBy } from './SQL'
-export { quoteIdentifier } from './PostgresTypes'
 
 /** A transaction-scoped SQL client with the Graph mutation vocabulary. */
 export interface DatabaseTransactionExtensions {

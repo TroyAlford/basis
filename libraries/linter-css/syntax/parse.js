@@ -57,6 +57,8 @@ export function parse(css, opts) {
 		parser.parse();
 
 		parsedNode = /** @type {import('postcss').Root} */ (parser.root);
+		// Preserve the TypeScript AST's exact expression boundaries for CSS rules.
+		parsedNode.raws.styledInterpolationRanges = node.interpolationRanges;
 
 		if (isComponent(node, foundNodes)) {
 			parsedNode.raws.codeBefore = inputCode.slice(

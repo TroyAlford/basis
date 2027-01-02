@@ -39,10 +39,8 @@ style('basis:table-settings', css`
         }
       }
     }
-  }
 
-  @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px) {
-    .table-settings.editor.component {
+    @media (max-width: ${DEFAULT_BREAKPOINTS.mobile}px) {
       width: 100%;
 
       .button.component, .dropdown-menu.component .menu-item.component, .option-group-item {
