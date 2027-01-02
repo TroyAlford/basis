@@ -27,7 +27,7 @@ interface Props {
 }
 
 /** A component for client-side navigation between routes */
-export class Link extends Component<Props> {
+export class Link extends Component<Props, HTMLAnchorElement> {
   static displayName = 'Link'
   static contextType = PreviewContext
   declare context: React.ContextType<typeof PreviewContext>
@@ -70,18 +70,15 @@ export class Link extends Component<Props> {
   }
 
   handleClick: React.MouseEventHandler<HTMLAnchorElement> = event => {
+    this.props.onClick?.(event)
     if (event.defaultPrevented || event.button !== 0) return
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     if (this.props.target && this.props.target !== '_self') return
-    if (this.isActive) {
-      event.preventDefault() // already the current route; do not add a history entry
-      return
-    }
-
     // With no Router (for example a statically built page), let the anchor navigate natively.
     if (!hasNavigateHandler(this.props.to)) return
 
     event.preventDefault()
+    if (new URL(this.props.to, window.location.href).href === window.location.href) return
     ensureNavigateRequestListener()
     window.dispatchEvent(new NavigateRequestEvent(this.props.to))
   }

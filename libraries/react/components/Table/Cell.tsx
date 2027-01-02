@@ -150,15 +150,13 @@ export class Cell<TRow, TField extends PathOf<TRow> = PathOf<TRow>>
             : '',
         )
 
-      case ColumnType.Date: {
+      case ColumnType.Date:
         // Date-only values are calendar dates, not local timestamps.
-        const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
         return super.content(
           value
-            ? new Date(value as string).toLocaleDateString(undefined, dateOnly ? { timeZone: 'UTC' } : undefined)
+            ? new Date(value as string).toLocaleDateString(undefined, { timeZone: 'UTC' })
             : '',
         )
-      }
 
       case ColumnType.Text:
       default:

@@ -80,6 +80,16 @@ describe('Cell', () => {
     expect(node).toHaveTextContent('12/1/2023')
   })
 
+  test('formats date-only strings and database Date objects as UTC calendar dates', async () => {
+    const iso = '2023-12-01'
+    for (const date of [iso, new Date(iso)]) {
+      const { node } = await render(
+        <Cell column={{ field: 'day' }} field="day" row={{ day: date }} type={ColumnType.Date} />,
+      )
+      expect(node).toHaveTextContent(new Date(iso).toLocaleDateString(undefined, { timeZone: 'UTC' }))
+    }
+  })
+
   test('renders datetime as formatted string for datetime type', async () => {
     const iso = '2023-12-01T10:00:00Z'
     const dateRow = { ...defaultProps.row, lastLogin: iso }

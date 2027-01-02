@@ -28,13 +28,11 @@ export function observeResize(element: Element, callback: ResizeCallback): () =>
     }
     observer.observe(element, { box: 'border-box' })
   }
-  subscribers.add(callback)
+  const subscription = () => callback()
+  subscribers.add(subscription)
 
   return () => {
-    const current = callbacks.get(element)
-    if (!current) return
-    current.delete(callback)
-    if (current.size > 0) return
+    if (!subscribers.delete(subscription) || subscribers.size > 0) return
 
     callbacks.delete(element)
     observer?.unobserve(element)

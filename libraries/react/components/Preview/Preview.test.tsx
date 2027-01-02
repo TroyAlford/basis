@@ -255,6 +255,45 @@ describe('Link previews', () => {
     await waitFor(() => button.getAttribute('aria-expanded') === 'false')
   })
 
+  test('toggles activated Help using keyboard and repeated mouse clicks after hover', async () => {
+    const { root } = await render(<Help label="Editing">Keep your draft</Help>)
+    const trigger = root.querySelector<HTMLElement>('[role=button]')
+    trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+    await waitFor(() => trigger.getAttribute('aria-expanded') === 'true')
+    trigger.click()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    trigger.click()
+    await waitFor(() => trigger.getAttribute('aria-expanded') === 'false')
+    await Simulate.pressKey(trigger, Keyboard.Enter)
+    await waitFor(() => trigger.getAttribute('aria-expanded') === 'true')
+    await Simulate.pressKey(trigger, Keyboard.Space)
+    await waitFor(() => trigger.getAttribute('aria-expanded') === 'false')
+  })
+
+  test('dismisses a preview opened and closed in the same event batch', async () => {
+    const { root } = await render(<Help label="Editing">Keep your draft</Help>)
+    const trigger = root.querySelector<HTMLElement>('[role=button]')
+    trigger.click()
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelector('[data-popup]')).toBeNull()
+  })
+
+  test('disabling a pending preview cancels its request and does not restore an orphaned panel', async () => {
+    const pending = Promise.withResolvers<LinkPreview>()
+    const resolve = mock<PreviewResolver>(() => pending.promise)
+    const { node, update } = await render(<Link preview={resolve} to="/guide">Guide</Link>)
+    previewKey(node)
+    await waitFor(() => node.getAttribute('aria-expanded') === 'true')
+    const signal = resolve.mock.calls[0][1]
+    await update(<Link preview={false} to="/guide">Guide</Link>)
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ content: 'Late', title: 'Guide' })
+    await update(<Link preview={resolve} to="/guide">Guide</Link>)
+    expect(node.getAttribute('aria-expanded')).toBe('false')
+  })
+
   test('touch links keep the original prose and navigate without extra controls', async () => {
     const resolve = mock(() => ({ content: 'Details', title: 'Guide' }))
     const { node, update } = await render(

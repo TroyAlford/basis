@@ -7,6 +7,7 @@ import { ResponsiveContainer } from '../components/ResponsiveContainer/Responsiv
 import { render } from '../testing/render'
 import { waitFor } from '../testing/waitFor'
 import type { Mixin } from '../types/Mixin'
+import { observeResize } from '../utilities/resizeObserver'
 import type { IResponsive, ResponsiveContent, ResponsiveSize } from './Responsive'
 import { Breakpoint, Responsive } from './Responsive'
 
@@ -53,6 +54,29 @@ afterEach(() => {
 })
 
 describe('Responsive', () => {
+  test('shared observer subscriptions dispose independently and idempotently', () => {
+    const element = document.createElement('div')
+    const callback = mock()
+    const one = observeResize(element, callback)
+    const two = observeResize(element, callback)
+    const observer = instances[0]
+    observer.resize(element, 500)
+    expect(callback).toHaveBeenCalledTimes(2)
+    one()
+    one()
+    observer.resize(element, 600)
+    expect(callback).toHaveBeenCalledTimes(3)
+    two()
+    expect(observer.disconnected).toBe(true)
+    const three = observeResize(element, callback)
+    one()
+    two()
+    instances[1].resize(element, 700)
+    expect(callback).toHaveBeenCalledTimes(4)
+    three()
+    expect(instances[1].disconnected).toBe(true)
+  })
+
   test('renders Wide on the server and measures an existing root before any resize event', async () => {
     const onResize = mock<(size: ResponsiveSize) => void>()
     const content = ({ breakpoint }: ResponsiveContent) => <p>{breakpoint}</p>

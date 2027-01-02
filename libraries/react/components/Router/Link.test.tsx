@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 import * as React from 'react'
 import { NavigateEvent } from '../../events/NavigateEvent'
 import { render } from '../../testing/render'
@@ -97,6 +97,37 @@ describe('Link', () => {
 
     // Should now be at the new location
     expect(window.location.pathname).toBe('/new/path')
+    unmount()
+  })
+
+  test('active styling does not suppress navigation or clearing the query and fragment', async () => {
+    window.history.replaceState({}, '', '/current?draft=1#section')
+    const { root, unmount } = await render(
+      <Router url="/current?draft=1#section">
+        <Router.Route template="/current">
+          <div><Link active to="/current">Clear</Link><Link active to="/other">Other</Link></div>
+        </Router.Route>
+        <Router.Route template="/other"><div>Other route</div></Router.Route>
+      </Router>,
+    )
+    root.querySelector<HTMLAnchorElement>('a[href="/current"]').click()
+    await waitFor(() => window.location.search === '' && window.location.hash === '')
+    root.querySelector<HTMLAnchorElement>('a[href="/other"]').click()
+    await waitFor(() => window.location.pathname === '/other')
+    unmount()
+  })
+
+  test('honors a consumer canceling link navigation', async () => {
+    const onClick = mock((event: React.MouseEvent) => event.preventDefault())
+    const { root, unmount } = await render(
+      <Router url="/">
+        <Router.Route template="/"><Link to="/other" onClick={onClick}>Other</Link></Router.Route>
+        <Router.Route template="/other"><div>Other route</div></Router.Route>
+      </Router>,
+    )
+    root.querySelector('a').click()
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(window.location.pathname).toBe('/')
     unmount()
   })
 

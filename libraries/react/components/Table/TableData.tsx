@@ -85,6 +85,7 @@ function infer(values: unknown[], authored = false): ColumnType {
     return ColumnType.Boolean
   }
   if (present.every(isISOCalendarDate)) return ColumnType.Date
+  if (present.every(value => rowScalar(value, FieldType.Timestamp) !== null)) return ColumnType.DateTime
   return ColumnType.Text
 }
 
@@ -203,8 +204,7 @@ interface HeaderProps {
  * @returns The unique field name.
  */
 function headerField(header: HeaderProps | undefined, index: number, used: Set<string>): string {
-  const reserved = ['__proto__', 'constructor', 'prototype', 'and', 'or', 'not', 'true', 'false', 'null']
-  const safe = (name: string) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) && !reserved.includes(name.toLowerCase())
+  const safe = (name: string) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) && queryablePath(name)
   const inferred = kebabCase(cellText(header?.children)).replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())
   let field = header?.['data-field'] ?? inferred
   if (header?.['data-field'] !== undefined && (!safe(field) || used.has(field))) {

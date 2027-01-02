@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import * as React from 'react'
+import { FieldType } from '../../../utilities/query/FieldType'
 import { render } from '../../testing/render'
 import { Simulate } from '../../testing/Simulate'
+import { SortDirection } from '../../types/SortDirection'
 import { OverlayProvider } from '../OverlayProvider/OverlayProvider'
 import { ColumnType } from './Column'
 import { Table } from './Table'
@@ -346,4 +348,38 @@ test('does not enumerate explicit row keys or rederive descriptors on interactio
   expect(next.columns).toBe(instance.state.columns)
   expect(next.fields).toBe(instance.state.fields)
   rendered.unmount()
+})
+
+test('reconciles inferred columns and query fields from changed working rows', async () => {
+  interface Item { score: number | string }
+  const columns = [{ field: 'score' }] as const
+  const { instance, update } = await render<Table<Item>>(<Table columns={columns} initialValue={[{ score: 3 }]} />)
+  expect(instance.columns[0].type).toBe(ColumnType.Number)
+  expect(instance.state.fields.has('score')).toBe(true)
+  await instance.replaceCurrent([{ score: 'pending' }])
+  expect(instance.columns[0].type).toBe(ColumnType.Text)
+  expect(instance.state.fields.get('score')).toBe(FieldType.String)
+  await update(<Table columns={columns} value={[{ score: 3 }]} />)
+  expect(instance.columns[0].type).toBe(ColumnType.Number)
+  await update(<Table columns={columns} value={[{ score: 'pending' }]} />)
+  expect(instance.columns[0].type).toBe(ColumnType.Text)
+})
+
+test('sorts tied values stably in descending order, keeping blanks last', async () => {
+  const data = [{ name: 'first', score: 3 }, { name: 'second', score: 3 }, { name: 'blank', score: null }]
+  const { node } = await render(
+    <Table
+      data={data}
+      columns={[
+        { field: 'name' }, { field: 'score', sortDirection: SortDirection.Desc },
+      ]}
+    />,
+  )
+  expect(Array.from(node.querySelectorAll('tbody td[data-field="name"] .card-value'), cell => cell.textContent))
+    .toEqual(['first', 'second', 'blank'])
+})
+
+test('infers qualified instants and Date objects as datetime columns', () => {
+  const rows = [{ instant: new Date('2026-01-01T00:00:00Z'), timestamp: '2026-01-01T01:00:00+01:00' }]
+  expect(dataColumns(rows).map(column => column.type)).toEqual([ColumnType.DateTime, ColumnType.DateTime])
 })

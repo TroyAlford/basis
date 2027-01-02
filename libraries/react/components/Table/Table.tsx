@@ -95,6 +95,8 @@ interface State<T extends object> {
   offset: number,
   pageSize?: number,
   predicate: string,
+  /** Working row source from which the current query schema was derived. */
+  queryRows?: Map<TableKey, T>,
   search: string,
 }
 
@@ -176,7 +178,10 @@ export class Table<T extends object = { id: string }>
    * @returns Completion of the uncontrolled replacement.
    */
   override replaceCurrent(value: TableRows<T>): Promise<void> {
-    return super.replaceCurrent(this.controlled ? value : Table.toRows(this.props, value))
+    if (this.controlled) return super.replaceCurrent(value)
+    const rows = Table.toRows(this.props, value)
+    void this.setState({ offset: 0 }, this.scrollToStart)
+    return super.replaceCurrent(rows)
   }
 
   override get dirty(): boolean {
@@ -317,13 +322,15 @@ export class Table<T extends object = { id: string }>
     if (authored && baseline.size !== authored.rows.length) throw new Error('Table: authored row keys must be unique')
     let { columns, fields } = state
     const sourceChanged = baseline !== state.baseline
+    const queryRows = authored || props.data !== undefined || props.value !== undefined ? baseline : state.current
+    const rowsChanged = queryRows !== state.queryRows
     const declarationsChanged = props.children !== state.authoredChildren || props.columns !== state.declaredColumns
-    if (declarationsChanged || (sourceChanged && props.data !== undefined)) {
+    if (declarationsChanged || (rowsChanged && (props.columns || props.data !== undefined))) {
       columns = new Map<PathOf<T>, ColumnState<T>>()
       const declarations: ColumnProps<T, PathOf<T>>[] = []
       if (authored) declarations.push(...authored.columns)
       else if (props.columns || (props.data !== undefined && !React.Children.count(props.children))) {
-        declarations.push(...dataColumns(baseline.values(), props.columns))
+        declarations.push(...dataColumns(queryRows.values(), props.columns))
       } else React.Children.forEach(props.children, child => {
         if (!React.isValidElement<ColumnProps<T, PathOf<T>>>(child)) return
         const defaults = (child.type as typeof Column).defaultProps
@@ -344,8 +351,8 @@ export class Table<T extends object = { id: string }>
           : { column, declaredSortDirection })
       }
     }
-    if (sourceChanged || declarationsChanged) {
-      fields = queryFields(Array.from(columns.values(), entry => entry.column), baseline.values())
+    if (rowsChanged || declarationsChanged) {
+      fields = queryFields(Array.from(columns.values(), entry => entry.column), queryRows.values())
     }
     return {
       ...state,
@@ -360,6 +367,7 @@ export class Table<T extends object = { id: string }>
       keyField,
       offset: sourceChanged || declarationsChanged || state.pageSize !== props.pageSize ? 0 : state.offset,
       pageSize: props.pageSize,
+      queryRows,
     }
   }
 
@@ -450,6 +458,10 @@ export class Table<T extends object = { id: string }>
 
   override componentDidUpdate(previous: Readonly<typeof this.props>, state: Readonly<typeof this.state>): void {
     super.componentDidUpdate(previous, state)
+    if (state.queryRows !== this.state.queryRows && this.state.offset > 0) {
+      const { offset } = this.page(this.columns)
+      if (offset !== this.state.offset) void this.setState({ offset }, this.scrollToStart)
+    }
     if (this.settings && (state.columns !== this.state.columns || state.fields !== this.state.fields
       || state.predicate !== this.state.predicate)) {
       this.settings.update({ content: this.settingsContent() })
@@ -597,11 +609,12 @@ export class Table<T extends object = { id: string }>
       this.matchesSearch(row, columns) && (!matches || matches(row))
     ))
     if (sortedColumn) {
-      const populated = items.filter(([, row]) => this.sortKey(row, sortedColumn) !== undefined)
-      const blank = items.filter(([, row]) => this.sortKey(row, sortedColumn) === undefined)
-      items = sortBy(populated, ([, row]) => this.sortKey(row, sortedColumn))
-      if (sortedColumn.sortDirection === SortDirection.Desc) items.reverse()
-      items.push(...blank)
+      const direction = sortedColumn.sortDirection === SortDirection.Desc ? -1 : 1
+      items = items.map(item => ({ item, key: this.sortKey(item[1], sortedColumn) })).sort((a, b) => {
+        if (a.key === undefined) return b.key === undefined ? 0 : 1
+        if (b.key === undefined) return -1
+        return a.key < b.key ? -direction : a.key > b.key ? direction : 0
+      }).map(({ item }) => item)
     }
     const $matched = items.length
     const $total = data.size

@@ -103,3 +103,11 @@ test('uses the common operand contract and deterministic instant comparisons', (
     'name = instant',
   ]) expect(() => compileRowPredicate(source, schema)).toThrow()
 })
+
+test('supports nullable enum equality without allowing null membership', () => {
+  const schema = new Map([['status', FieldType.Enum]] as const)
+  const fixture = [{ status: null }, { status: 'Ready' }]
+  expect(fixture.filter(compileRowPredicate('status = null', schema))).toEqual([fixture[0]])
+  expect(fixture.filter(compileRowPredicate('status != null', schema))).toEqual([fixture[1]])
+  expect(() => compileRowPredicate("status $in ['Ready', null]", schema)).toThrow()
+})

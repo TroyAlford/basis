@@ -203,7 +203,7 @@ export const ScalarPredicate = {
       if (raw.kind !== 'array') {
         throw new Error(`Query operator "${operator}" requires an array list for "${field.name}"`)
       }
-      value = definition.operand(field, raw.value.map(element => inElement(field, element)))
+      value = definition.operand(field, raw.value.map(element => scalarLiteral(field, element)))
     } else {
       value = definition.operand(field, raw.kind === 'field' ? { $field: raw.value } : scalarLiteral(field, raw))
     }
@@ -281,11 +281,11 @@ export function scalarLiteral(field: ScalarQueryField, node: QueryLiteral): unkn
   if (node.kind === 'array' || node.kind === 'object' || node.kind === 'field') {
     throw new Error(`Query operand for "${field.name}" must be a scalar literal`)
   }
+  if (node.kind === 'null') return null
   if (field.type === FieldType.Enum) {
     if (node.kind === 'string') return node.value
     invalidOperand(field)
   }
-  if (node.kind === 'null') return null
 
   if (field.type === FieldType.ID) {
     if (node.kind === 'number') return node.raw
@@ -314,31 +314,11 @@ export function scalarLiteral(field: ScalarQueryField, node: QueryLiteral): unkn
 }
 
 /**
- * Convert one source element of a scalar membership list.
- * @param field - Target scalar field.
- * @param node - Element syntax literal.
- * @returns The typed scalar value, or null so the canonical operand validator rejects it.
- */
-function inElement(field: ScalarQueryField, node: QueryLiteral): unknown {
-  if (node.kind === 'null') return null
-  if (node.kind === 'array' || node.kind === 'object' || node.kind === 'field') {
-    throw new Error(`Query operand for "${field.name}" must be a scalar literal`)
-  }
-  if (field.type === FieldType.Enum) {
-    if (node.kind !== 'string') {
-      throw new Error(`Query operand for "${field.name}" is not a valid enum value`)
-    }
-    return node.value
-  }
-  return scalarLiteral(field, node)
-}
-
-/**
  * Build one ordered-comparison operand strategy.
  * @param operator - Range operator identity.
  * @returns The operand strategy for that operator.
  */
-export function rangeOperand(
+function rangeOperand(
   operator: Operator.Comparison,
 ): (field: ScalarQueryField, raw: unknown) => unknown {
   return (field, raw) => scalarOperand(field, operator, raw, false)
@@ -386,13 +366,13 @@ export function scalarOperand(
     if (field.type === FieldType.ID) return raw
     throw new Error('Query operand "$me" is only valid for identity fields')
   }
-  if (field.type === FieldType.Enum) {
-    if (typeof raw !== 'string') invalidOperand(field)
-    return raw
-  }
   if (raw === null) {
     if (allowNull) return null
     throw new Error(`Query operand for "${field.name}" must not be null`)
+  }
+  if (field.type === FieldType.Enum) {
+    if (typeof raw !== 'string') invalidOperand(field)
+    return raw
   }
   const normalized = normalizeQueryScalar(field, raw)
   if (normalized === undefined) invalidOperand(field)
@@ -406,7 +386,7 @@ export function scalarOperand(
  * @returns Normalized element values in operand order.
  * @throws {Error} When the list shape or an element is invalid.
  */
-export function inOperand(field: ScalarQueryField, raw: unknown): unknown {
+function inOperand(field: ScalarQueryField, raw: unknown): unknown {
   if (field.name === ACTOR_FIELD_NAME) {
     throw new Error('Query operand for "$me" must compare actor presence with null')
   }
@@ -433,17 +413,7 @@ export function inOperand(field: ScalarQueryField, raw: unknown): unknown {
         `Query ${Operator.Comparison.In} operands for "${field.name}" must not contain field references`,
       )
     }
-    if (value === ACTOR_FIELD_NAME) {
-      if (field.type === FieldType.ID) return value
-      throw new Error('Query operand "$me" is only valid for identity fields')
-    }
-    if (field.type === FieldType.Enum) {
-      if (typeof value !== 'string') invalidOperand(field)
-      return value
-    }
-    const normalized = normalizeQueryScalar(field, value)
-    if (normalized === undefined) invalidOperand(field)
-    return normalized
+    return scalarOperand(field, Operator.Comparison.In, value, false)
   })
 }
 
